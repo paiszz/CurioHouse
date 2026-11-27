@@ -30,7 +30,13 @@ This file defines the mandatory rules for all AI agents working in the **CurioHo
 
 ## 3. UI/UX & Aesthetic Lock (MANDATORY)
 * Apply `impeccable` UI/UX craft for clean spacing, responsive ergonomics (Mobile PWA + Desktop 2-column Command Center), and clear visual hierarchy.
-* **HARD AESTHETIC RULE:** The `CurioHouse` isometric office canvas, 6 pixel characters, speech bubbles, fire/working effects, and Top/Bottom Kairosoft HUD **MUST strictly preserve the retro pixel-art Kairosoft (*Game Dev Story*) aesthetic** (`image-rendering: pixelated`, crisp retro borders, retro pixel HUD feel). **NEVER** replace or dilute the Kairosoft pixel-art office/HUD into generic modern SaaS cards.
+* **VISUAL DIRECTION — MODERN ISOMETRIC CREATIVE OFFICE:**
+  * Preserve a **high-resolution pixel-art aesthetic** set inside a **Modern Isometric Creative Office** (warm, professional, and lively creative studio atmosphere).
+  * **Environment & Materials:** Light oak flooring, warm ivory walls, charcoal outer backdrop, modern minimalist wood & muted neutral furniture, large glass windows & glass partitions, natural lighting, and subtle ambient shadows.
+  * **Distinctive Workstations:** Unique, role-tailored creative workstations for all 6 AI employees (**Nolan, Tifa, Rohan, Marika, Ekko, Evelyn**) plus an executive **CEO/Boss** zone, common lounge area, and coffee corner.
+  * **Design Tokens:** Charcoal background (`#1E1F24`), light oak floor (`#DFC49F`), warm ivory wall (`#F6F1E7`), modern wood & muted neutral furniture (`#C29B70` / `#6E747E`), muted blue accent (`#4E7EA8`), approval yellow (`#E6B84C`), success green (`#4F9A6A`), and muted red error (`#C85A53`).
+  * **Typography Balance:** Use `Press Start 2P` strictly for limited pixel/display accents (studio title, compact badges, HUD counters, status tags); use `Plus Jakarta Sans` for all readable UI labels, scripts, storyboards, and captions, and `JetBrains Mono` for technical metadata/timestamps.
+  * **NEVER** degrade the studio into generic flat SaaS cards or lose the high-resolution pixel-art creative office identity.
 
 ---
 
