@@ -977,7 +977,7 @@ export function drawStaticCreativeOffice(
   // 8. Designer Indoor Plants (Ceramics + Layered Pixel Monstera)
   drawIndoorPlant(ctx, officeIsoToScreen(0.58, 7.0), pal);
   drawIndoorPlant(ctx, officeIsoToScreen(4.6, 0.52), pal);
-  drawIndoorPlant(ctx, officeIsoToScreen(11.3, 8.8), pal);
+  drawIndoorPlant(ctx, officeIsoToScreen(10.7, 8.1), pal);
 
   // 9. Zone 5 Common Area: Book/Trophy Credenza + Detailed Sofa + Oak Coffee Table
   drawIsoBox(
