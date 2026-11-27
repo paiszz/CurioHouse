@@ -1,11 +1,37 @@
 "use client";
 
-import type { ChannelSimulationData } from "@/lib/studio-mock";
+import type { AgentId, AgentState, ChannelSimulationData } from "@/lib/studio-mock";
 
 interface BottomHudProps {
   channel: ChannelSimulationData;
   onPrimaryAction: () => void;
   onOpenMenu: () => void;
+}
+
+const PIPELINE_STAGES: { id: AgentId; label: string }[] = [
+  { id: "nolan", label: "Riset" },
+  { id: "tifa", label: "Naskah" },
+  { id: "rohan", label: "Visual" },
+  { id: "marika", label: "Audio" },
+  { id: "ekko", label: "Render" },
+  { id: "evelyn", label: "Sosmed" },
+];
+
+function getStageColor(state: AgentState): string {
+  switch (state) {
+    case "done":
+      return "var(--ch-success-green)";
+    case "working":
+      return "var(--ch-accent-blue)";
+    case "on_fire":
+      return "var(--ch-error-red)";
+    case "waiting_approval":
+      return "var(--ch-approval-yellow)";
+    case "error":
+      return "var(--ch-error-red)";
+    default:
+      return "var(--ch-neutral-muted)";
+  }
 }
 
 export function BottomHud({
@@ -17,103 +43,133 @@ export function BottomHud({
 
   return (
     <section
-      aria-label="HUD Status Studio Kairosoft"
-      className="pixel-panel p-3 flex flex-col gap-2.5"
+      aria-label="HUD Produksi Studio CurioHouse"
+      className="ch-surface bg-[var(--ch-channel-surface)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-panel)] rounded-[var(--ch-radius-md)] px-3 py-2.5 flex flex-col gap-2"
     >
-      {/* Active Episode Progress Row */}
-      <div className="bg-[#2b211a] border-2 border-[#2b211a] px-2.5 py-2 text-[#fdf3dc]">
-        <div className="flex items-center justify-between gap-2 mb-1.5">
-          <span className="font-pixel text-[9px] text-[#f7c948] truncate">
-            {channel.episodeCode} · {channel.progressPercent}%
-          </span>
-          <span className="text-[11px] text-[#f5e6c8]/90 truncate max-w-[60%]">
-            {channel.episodeTitle}
-          </span>
+      {/* Row 1: Episode Progress + Real Workflow Pipeline Dots */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="ch-font-display text-[9px] text-[var(--ch-channel-accent)] shrink-0">
+                {channel.episodeCode}
+              </span>
+              <span className="text-xs font-medium text-[var(--ch-channel-text)] truncate">
+                {channel.episodeTitle}
+              </span>
+            </div>
+            <span className="ch-font-display text-[9px] text-[var(--ch-channel-text)] shrink-0">
+              {channel.progressPercent}%
+            </span>
+          </div>
+
+          <div className="w-full h-2 rounded-full bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all duration-300"
+              style={{
+                width: `${channel.progressPercent}%`,
+                backgroundColor: channel.waitingApproval
+                  ? "var(--ch-approval-yellow)"
+                  : "var(--ch-success-green)",
+              }}
+            />
+          </div>
         </div>
-        {/* Stepped Retro Progress Bar */}
-        <div className="w-full h-3 bg-[#3d2f24] border-2 border-[#6b5342] p-0.5">
-          <div
-            className="h-full transition-all duration-300"
-            style={{
-              width: `${channel.progressPercent}%`,
-              backgroundColor: channel.waitingApproval ? "#f7c948" : "#3fa35b",
-            }}
+
+        {/* 6-Stage Real Employee Activity Strip (Desktop / Tablet) */}
+        <div
+          className="hidden sm:flex items-center gap-1.5 pl-2 border-l border-[var(--ch-channel-border)] shrink-0"
+          aria-label="Status tahapan produksi"
+        >
+          {PIPELINE_STAGES.map((stage) => {
+            const emp = channel.employees[stage.id];
+            return (
+              <div
+                key={stage.id}
+                title={`${emp.name} (${stage.label}): ${emp.state}`}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)]"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: getStageColor(emp.state) }}
+                />
+                <span className="text-[10px] font-medium text-[var(--ch-channel-text-muted)]">
+                  {stage.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Row 2: Compact Metrics + Primary Action Controls */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        {/* 7 Real Studio Metrics in a compact scannable grid */}
+        <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5 flex-1">
+          <MetricChip label="Hook" value={`${metrics.hookScore}`} />
+          <MetricChip label="Ide" value={`${metrics.ideaStock}`} />
+          <MetricChip label="Scene" value={`${metrics.sceneCount}`} />
+          <MetricChip label="Durasi" value={`${metrics.durationSec}s`} />
+          <MetricChip label="Hype" value={`${metrics.hypeScore}%`} />
+          <MetricChip label="Tayang" value={`${metrics.publishedCount}`} />
+          <MetricChip
+            label="Revisi"
+            value={`${metrics.revisionCount}`}
+            danger={metrics.revisionCount > 0}
           />
         </div>
-      </div>
 
-      {/* 4 Top Metrics: Hook, Ide, Scene, Durasi */}
-      <div className="grid grid-cols-4 gap-1.5">
-        <MetricTile label="HOOK" value={`${metrics.hookScore}`} accent="#e0533c" />
-        <MetricTile label="IDE" value={`${metrics.ideaStock}`} accent="#3da5d9" />
-        <MetricTile label="SCENE" value={`${metrics.sceneCount}`} accent="#3fa35b" />
-        <MetricTile label="DURASI" value={`${metrics.durationSec}s`} accent="#f7c948" />
-      </div>
-
-      {/* 3 Bottom Metrics: Hype, Tayang, Revisi/Error */}
-      <div className="grid grid-cols-3 gap-1.5">
-        <MetricTile label="HYPE" value={`${metrics.hypeScore}%`} accent="#f7c948" />
-        <MetricTile label="TAYANG" value={`${metrics.publishedCount}`} accent="#3fa35b" />
-        <MetricTile
-          label="REVISI"
-          value={`${metrics.revisionCount}`}
-          accent={metrics.revisionCount > 0 ? "#e0533c" : "#8b735b"}
-          danger={metrics.revisionCount > 0}
-        />
-      </div>
-
-      {/* 2 Primary Action Buttons */}
-      <div className="grid grid-cols-[1fr_auto] gap-2 pt-0.5">
-        <button
-          type="button"
-          onClick={onPrimaryAction}
-          className={`pixel-btn min-h-[46px] px-3 font-pixel text-[10px] sm:text-[11px] cursor-pointer ${
-            channel.waitingApproval
-              ? "bg-[#f7c948] text-[#2b211a]"
-              : "bg-[#3fa35b] text-[#fdf3dc]"
-          }`}
-        >
-          {channel.waitingApproval ? "✓ REVIEW SEKARANG!" : "+ MISI BARU"}
-        </button>
-        <button
-          type="button"
-          onClick={onOpenMenu}
-          className="pixel-btn min-h-[46px] px-4 bg-[#f5e6c8] text-[#2b211a] font-pixel text-[10px] cursor-pointer"
-        >
-          MENU
-        </button>
+        {/* Primary Action & Menu */}
+        <div className="grid grid-cols-[1fr_auto] sm:flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onPrimaryAction}
+            className={`ch-btn min-h-[42px] sm:min-h-[38px] px-3.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
+              channel.waitingApproval
+                ? "bg-[var(--ch-approval-yellow)] text-[#1E1F24] hover:brightness-95"
+                : "bg-[var(--ch-success-green)] text-[#F6F1E7] hover:brightness-105"
+            }`}
+          >
+            {channel.waitingApproval ? "✓ Review Sekarang" : "+ Misi Baru"}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenMenu}
+            className="ch-btn min-h-[42px] sm:min-h-[38px] px-3.5 text-xs font-semibold bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] hover:border-[var(--ch-channel-accent)] cursor-pointer"
+          >
+            Menu
+          </button>
+        </div>
       </div>
     </section>
   );
 }
 
-function MetricTile({
+function MetricChip({
   label,
   value,
-  accent,
   danger = false,
 }: {
   label: string;
   value: string;
-  accent: string;
   danger?: boolean;
 }) {
   return (
     <div
-      className={`border-2 border-[#2b211a] px-2 py-1.5 flex flex-col items-center justify-center shadow-[2px_2px_0_#2b211a] ${
-        danger ? "bg-[#fce4df]" : "bg-[#fffaf0]"
+      className={`rounded-[var(--ch-radius-sm)] px-2 py-1 border flex flex-col items-center justify-center ${
+        danger
+          ? "bg-[var(--ch-error-red)]/14 border-[var(--ch-error-red)]/55"
+          : "bg-[var(--ch-channel-surface-alt)] border-[var(--ch-channel-border)]"
       }`}
     >
-      <div className="flex items-center gap-1">
-        <span
-          className="w-2 h-2 border border-[#2b211a] inline-block"
-          style={{ backgroundColor: accent }}
-        />
-        <span className="font-pixel text-[7px] text-[#5b4636]">{label}</span>
-      </div>
+      <span className="text-[10px] font-medium text-[var(--ch-channel-text-muted)] leading-none">
+        {label}
+      </span>
       <span
-        className={`font-pixel text-[10px] sm:text-[11px] mt-1 ${
-          danger ? "text-[#b92d1b]" : "text-[#2b211a]"
+        className={`ch-font-meta text-xs font-bold mt-1 leading-none ${
+          danger
+            ? "text-[var(--ch-channel-error)]"
+            : "text-[var(--ch-channel-text)]"
         }`}
       >
         {value}

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type {
   AgentId,
+  AgentState,
   ChannelSimulationData,
 } from "@/lib/studio-mock";
 import { PixelCharacterSprite } from "@/components/PixelSprites";
@@ -26,6 +27,48 @@ const AGENT_ORDER: AgentId[] = [
   "evelyn",
 ];
 
+const STATE_BADGE_MAP: Record<
+  AgentState,
+  { label: string; dot: string; bg: string; border: string }
+> = {
+  idle: {
+    label: "Idle",
+    dot: "var(--ch-neutral-muted)",
+    bg: "rgba(110, 116, 126, 0.14)",
+    border: "rgba(110, 116, 126, 0.42)",
+  },
+  working: {
+    label: "Working",
+    dot: "var(--ch-accent-blue)",
+    bg: "rgba(78, 126, 168, 0.16)",
+    border: "rgba(78, 126, 168, 0.48)",
+  },
+  on_fire: {
+    label: "On Fire",
+    dot: "var(--ch-error-red)",
+    bg: "rgba(200, 90, 83, 0.16)",
+    border: "rgba(200, 90, 83, 0.5)",
+  },
+  waiting_approval: {
+    label: "Waiting Approval",
+    dot: "var(--ch-approval-yellow)",
+    bg: "rgba(230, 184, 76, 0.2)",
+    border: "rgba(230, 184, 76, 0.6)",
+  },
+  done: {
+    label: "Done",
+    dot: "var(--ch-success-green)",
+    bg: "rgba(79, 154, 106, 0.16)",
+    border: "rgba(79, 154, 106, 0.48)",
+  },
+  error: {
+    label: "Error",
+    dot: "var(--ch-error-red)",
+    bg: "rgba(200, 90, 83, 0.2)",
+    border: "rgba(200, 90, 83, 0.6)",
+  },
+};
+
 export function InspectionPanel({
   channel,
   selectedAgentId,
@@ -36,31 +79,49 @@ export function InspectionPanel({
 }: InspectionPanelProps) {
   const [activePlatformIdx, setActivePlatformIdx] = useState(0);
   const employee = channel.employees[selectedAgentId];
+  const badge = STATE_BADGE_MAP[employee.state];
 
   return (
-    <aside className="pixel-panel p-4 flex flex-col gap-4 h-full">
-      {/* Header: Selected Employee Identity */}
-      <div className="pixel-panel-dark px-3.5 py-3 text-[#fdf3dc] flex items-center justify-between gap-3">
+    <aside
+      aria-label="Panel Inspeksi Karyawan"
+      className="ch-surface bg-[var(--ch-channel-surface)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-panel)] rounded-[var(--ch-radius-md)] p-3.5 flex flex-col gap-3 h-full overflow-hidden"
+    >
+      {/* Creative Employee Profile Header */}
+      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[var(--ch-channel-border)]">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="bg-[#fdf3dc] border-2 border-[#f7c948] p-1 shrink-0">
+          <div className="w-12 h-12 rounded-[var(--ch-radius-sm)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] flex items-center justify-center shrink-0">
             <PixelCharacterSprite
               id={employee.id}
               state={employee.state}
-              size={40}
+              size={38}
             />
           </div>
+
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-pixel text-[11px] text-[#f7c948] truncate">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2 className="text-sm font-bold text-[var(--ch-channel-text)] truncate">
                 {employee.name}
-              </span>
-              <span className="font-mono text-[10px] bg-[#2b211a] border border-[#f5e6c8]/50 px-1.5 py-0.5 text-[#f5e6c8]">
+              </h2>
+              <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]">
                 MEJA {employee.deskNumber}
               </span>
             </div>
-            <p className="text-xs text-[#f5e6c8]/90 mt-0.5 truncate">
+            <p className="text-xs text-[var(--ch-channel-text-muted)] mt-0.5 truncate">
               {employee.role}
             </p>
+            <span
+              className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold text-[var(--ch-channel-text)]"
+              style={{
+                backgroundColor: badge.bg,
+                border: `1px solid ${badge.border}`,
+              }}
+            >
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{ backgroundColor: badge.dot }}
+              />
+              {badge.label}
+            </span>
           </div>
         </div>
 
@@ -68,124 +129,156 @@ export function InspectionPanel({
           <button
             type="button"
             onClick={onCloseMobile}
-            className="pixel-btn min-h-[36px] px-2.5 bg-[#f5e6c8] text-[#2b211a] font-pixel text-[9px] cursor-pointer shrink-0"
+            className="ch-btn min-h-[34px] px-2.5 text-xs font-semibold bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] cursor-pointer shrink-0"
           >
-            TUTUP ✕
+            Tutup ✕
           </button>
         ) : null}
       </div>
 
-      {/* Quick Roster Strip */}
-      <div className="flex flex-wrap gap-1.5">
+      {/* Compact Studio Roster Switcher */}
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Pilih karyawan">
         {AGENT_ORDER.map((id) => {
           const item = channel.employees[id];
           const active = id === selectedAgentId;
+          const itemBadge = STATE_BADGE_MAP[item.state];
           return (
             <button
               key={id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => onSelectAgent(id)}
-              className={`pixel-btn px-2.5 py-1.5 font-pixel text-[8px] cursor-pointer ${
+              className={`ch-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold border cursor-pointer ${
                 active
-                  ? "bg-[#f7c948] text-[#2b211a]"
-                  : "bg-[#fffaf0] text-[#5b4636]"
+                  ? "bg-[var(--ch-accent-blue)] text-[#F6F1E7] border-[var(--ch-accent-blue)]"
+                  : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border-[var(--ch-channel-border)] hover:text-[var(--ch-channel-text)]"
               }`}
             >
-              {id === "boss" ? "BOS" : item.name}
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: active ? "#F6F1E7" : itemBadge.dot,
+                }}
+              />
+              {id === "boss" ? "Bos" : item.name}
             </button>
           );
         })}
       </div>
 
-      {/* Status Summary Banner */}
-      <div className="bg-[#f5e6c8] border-2 border-[#2b211a] px-3 py-2.5 text-xs text-[#2b211a]">
-        <p className="font-bold">
-          Status: &ldquo;{employee.bubbleText}&rdquo;
+      {/* Current Activity Note */}
+      <div className="rounded-[var(--ch-radius-sm)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-3 py-2 text-xs">
+        <p className="font-semibold text-[var(--ch-channel-text)]">
+          &ldquo;{employee.bubbleText}&rdquo;
         </p>
-        <p className="text-[#5b4636] mt-0.5 leading-relaxed">
+        <p className="text-[var(--ch-channel-text-muted)] mt-0.5 leading-relaxed">
           {employee.summary}
         </p>
       </div>
 
-      {/* Role-Specific Deliverable Content */}
-      <div className="flex-1 overflow-y-auto pr-1 space-y-3">
+      {/* Role-Specific Deliverables (Scrollable within fixed height on Desktop) */}
+      <div className="flex-1 min-h-0 overflow-y-auto pr-1 space-y-2.5">
         {selectedAgentId === "boss" ? (
-          <div className="space-y-3">
-            <div className="bg-[#fffaf0] border-2 border-[#2b211a] p-3.5 shadow-[2px_2px_0_#2b211a]">
-              <p className="font-pixel text-[9px] text-[#e0533c] mb-1.5">
+          <div className="space-y-2.5">
+            <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3.5">
+              <p className="ch-font-display text-[9px] text-[var(--ch-approval-yellow)] mb-1.5">
                 HUMAN-IN-THE-LOOP APPROVAL
               </p>
-              <p className="text-sm font-bold text-[#2b211a]">
+              <p className="text-sm font-bold text-[var(--ch-channel-text)]">
                 {channel.approvalCheckpoint}
               </p>
-              <p className="text-xs text-[#5b4636] mt-1 leading-relaxed">
-                Episode aktif: <strong>{channel.episodeCode}</strong> —{" "}
-                {channel.episodeTitle}
+              <p className="text-xs text-[var(--ch-channel-text-muted)] mt-1 leading-relaxed">
+                Episode aktif:{" "}
+                <strong className="text-[var(--ch-channel-text)]">
+                  {channel.episodeCode}
+                </strong>{" "}
+                — {channel.episodeTitle}
               </p>
-              <p className="text-xs text-[#5b4636] mt-1">
+              <p className="text-xs text-[var(--ch-channel-text-muted)] mt-1">
                 Style: {channel.styleLabel}
               </p>
 
-              <div className="grid grid-cols-2 gap-2.5 mt-4">
+              <div className="grid grid-cols-2 gap-2 mt-3.5">
                 <button
                   type="button"
                   onClick={onApprove}
                   disabled={!channel.waitingApproval}
-                  className="pixel-btn min-h-[44px] bg-[#3fa35b] text-[#fdf3dc] font-pixel text-[9px] cursor-pointer disabled:opacity-50"
+                  className="ch-btn min-h-[40px] bg-[var(--ch-success-green)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
                 >
-                  ✓ APPROVE
+                  ✓ Approve
                 </button>
                 <button
                   type="button"
                   onClick={onRequestRevision}
                   disabled={!channel.waitingApproval}
-                  className="pixel-btn min-h-[44px] bg-[#e0533c] text-[#fdf3dc] font-pixel text-[9px] cursor-pointer disabled:opacity-50"
+                  className="ch-btn min-h-[40px] bg-[var(--ch-error-red)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
                 >
-                  ↺ REVISI
+                  ↺ Revisi
                 </button>
               </div>
             </div>
 
-            <div className="bg-[#fffaf0] border-2 border-[#2b211a] p-3 text-xs text-[#5b4636]">
-              <p className="font-bold text-[#2b211a] mb-1">
-                Ringkasan Kualitas Episode:
+            <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs text-[var(--ch-channel-text-muted)]">
+              <p className="font-semibold text-[var(--ch-channel-text)] mb-1.5">
+                Ringkasan Kualitas Episode
               </p>
               <ul className="list-disc pl-4 space-y-1">
-                <li>Skor Hook terbaik (Tifa): <strong>{channel.metrics.hookScore}/100</strong></li>
-                <li>Total adegan storyboard (Rohan): <strong>{channel.metrics.sceneCount} scene</strong></li>
-                <li>Estimasi durasi: <strong>{channel.metrics.durationSec} detik</strong> (9:16)</li>
-                <li>Potensi retensi (Hype): <strong>{channel.metrics.hypeScore}%</strong></li>
+                <li>
+                  Skor Hook terbaik (Tifa):{" "}
+                  <strong className="text-[var(--ch-channel-text)]">
+                    {channel.metrics.hookScore}/100
+                  </strong>
+                </li>
+                <li>
+                  Total adegan storyboard (Rohan):{" "}
+                  <strong className="text-[var(--ch-channel-text)]">
+                    {channel.metrics.sceneCount} scene
+                  </strong>
+                </li>
+                <li>
+                  Estimasi durasi:{" "}
+                  <strong className="text-[var(--ch-channel-text)]">
+                    {channel.metrics.durationSec} detik
+                  </strong>{" "}
+                  (9:16)
+                </li>
+                <li>
+                  Potensi retensi (Hype):{" "}
+                  <strong className="text-[var(--ch-channel-text)]">
+                    {channel.metrics.hypeScore}%
+                  </strong>
+                </li>
               </ul>
             </div>
           </div>
         ) : null}
 
         {selectedAgentId === "nolan" ? (
-          <div className="space-y-2.5">
-            <h3 className="font-pixel text-[9px] text-[#2b211a]">
-              HASIL RISET ANTI-DUPLIKAT ({channel.deliverables.nolanIdeas.length} IDE)
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+              Hasil Riset Anti-Duplikat ({channel.deliverables.nolanIdeas.length} Ide)
             </h3>
             {channel.deliverables.nolanIdeas.map((idea, idx) => (
-              <div
-                key={idx}
-                className="bg-[#fffaf0] border-2 border-[#2b211a] p-3 shadow-[2px_2px_0_#2b211a]"
-              >
+              <div key={idx} className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3">
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <span
-                    className={`font-pixel text-[8px] px-1.5 py-0.5 border border-[#2b211a] ${
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                       idea.status === "Dipilih"
-                        ? "bg-[#3fa35b] text-[#fdf3dc]"
-                        : "bg-[#f5e6c8] text-[#2b211a]"
+                        ? "bg-[var(--ch-success-green)] text-[#F6F1E7]"
+                        : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)]"
                     }`}
                   >
-                    {idea.status.toUpperCase()}
+                    {idea.status}
                   </span>
-                  <span className="font-pixel text-[9px] text-[#3da5d9]">
-                    SKOR {idea.score}
+                  <span className="ch-font-meta text-xs font-bold text-[var(--ch-channel-accent)]">
+                    Skor {idea.score}
                   </span>
                 </div>
-                <p className="text-sm font-bold text-[#2b211a]">{idea.title}</p>
-                <p className="text-xs text-[#5b4636] mt-1 leading-relaxed">
+                <p className="text-sm font-semibold text-[var(--ch-channel-text)]">
+                  {idea.title}
+                </p>
+                <p className="text-xs text-[var(--ch-channel-text-muted)] mt-1 leading-relaxed">
                   {idea.angle}
                 </p>
               </div>
@@ -194,39 +287,49 @@ export function InspectionPanel({
         ) : null}
 
         {selectedAgentId === "tifa" ? (
-          <div className="space-y-3">
-            <h3 className="font-pixel text-[9px] text-[#2b211a]">
-              3 VERSI HOOK (A / B / C) + SCORING
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+              3 Versi Hook (A / B / C) + Scoring
             </h3>
             <div className="space-y-2">
               {channel.deliverables.tifaHooks.map((hook) => (
                 <div
                   key={hook.label}
-                  className={`border-2 border-[#2b211a] p-2.5 shadow-[2px_2px_0_#2b211a] ${
-                    hook.isWinner ? "bg-[#fff7d6]" : "bg-[#fffaf0]"
+                  className={`rounded-[var(--ch-radius-sm)] p-2.5 border ${
+                    hook.isWinner
+                      ? "bg-[var(--ch-approval-yellow)]/16 border-[var(--ch-approval-yellow)]/65"
+                      : "ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)]"
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1">
-                    <span className="font-pixel text-[9px] text-[#2b211a]">
-                      HOOK {hook.label} {hook.isWinner ? "★ PEMENANG" : ""}
+                    <span className="text-xs font-bold text-[var(--ch-channel-text)]">
+                      Hook {hook.label}{" "}
+                      {hook.isWinner ? (
+                        <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--ch-approval-yellow)] text-[#1E1F24]">
+                          ★ Pemenang
+                        </span>
+                      ) : null}
                     </span>
-                    <span className="font-pixel text-[9px] text-[#e0533c]">
+                    <span className="ch-font-meta text-xs font-bold text-[var(--ch-channel-accent)]">
                       {hook.score}/100
                     </span>
                   </div>
-                  <p className="text-xs text-[#2b211a] leading-relaxed">
+                  <p className="text-xs text-[var(--ch-channel-text)] leading-relaxed">
                     &ldquo;{hook.text}&rdquo;
                   </p>
                 </div>
               ))}
             </div>
 
-            <h3 className="font-pixel text-[9px] text-[#2b211a] pt-1">
-              SKRIP PENUH ({channel.metrics.durationSec} DETIK)
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)] pt-1">
+              Skrip Penuh ({channel.metrics.durationSec} Detik)
             </h3>
-            <div className="bg-[#fffaf0] border-2 border-[#2b211a] p-3 space-y-2 text-xs text-[#2b211a]">
+            <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 space-y-2 text-xs text-[var(--ch-channel-text)]">
               {channel.deliverables.tifaScript.map((line, i) => (
-                <p key={i} className="leading-relaxed border-b border-dashed border-[#d8c3a5] pb-1.5 last:border-b-0 last:pb-0">
+                <p
+                  key={i}
+                  className="leading-relaxed border-b border-dashed border-[var(--ch-channel-border)] pb-1.5 last:border-b-0 last:pb-0"
+                >
                   {line}
                 </p>
               ))}
@@ -235,28 +338,30 @@ export function InspectionPanel({
         ) : null}
 
         {selectedAgentId === "rohan" ? (
-          <div className="space-y-2.5">
-            <h3 className="font-pixel text-[9px] text-[#2b211a]">
-              JSON STORYBOARD (HARD CUT 1–3 DETIK)
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+              Storyboard (Hard Cut 1–3 Detik)
             </h3>
             {channel.deliverables.rohanScenes.map((scene, idx) => (
               <div
                 key={idx}
-                className="bg-[#fffaf0] border-2 border-[#2b211a] p-3 shadow-[2px_2px_0_#2b211a] text-xs space-y-1"
+                className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-1"
               >
                 <div className="flex items-center justify-between">
-                  <span className="font-pixel text-[8px] bg-[#2b211a] text-[#f7c948] px-1.5 py-0.5">
+                  <span className="ch-font-meta text-[11px] font-bold bg-[var(--ch-bg-charcoal)] text-[var(--ch-approval-yellow)] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)]">
                     {scene.timeRange}
                   </span>
-                  <span className="font-mono text-[11px] font-bold text-[#3fa35b]">
+                  <span className="ch-font-meta text-[11px] font-semibold text-[var(--ch-success-green)]">
                     {scene.camera}
                   </span>
                 </div>
-                <p className="font-bold text-[#2b211a]">
+                <p className="font-semibold text-[var(--ch-channel-text)]">
                   {scene.character} — {scene.expressionOrPose}
                 </p>
-                <p className="text-[#5b4636]">Latar: {scene.location}</p>
-                <p className="font-mono text-[11px] bg-[#f5e6c8] border border-[#2b211a] px-2 py-0.5 inline-block mt-1">
+                <p className="text-[var(--ch-channel-text-muted)]">
+                  Latar: {scene.location}
+                </p>
+                <p className="ch-font-meta text-[11px] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2 py-0.5 rounded-[var(--ch-radius-xs)] inline-block mt-1 text-[var(--ch-channel-text)]">
                   SUB: {scene.highlightText}
                 </p>
               </div>
@@ -265,30 +370,45 @@ export function InspectionPanel({
         ) : null}
 
         {selectedAgentId === "marika" ? (
-          <div className="bg-[#fffaf0] border-2 border-[#2b211a] p-3.5 shadow-[2px_2px_0_#2b211a] text-xs space-y-2.5">
-            <h3 className="font-pixel text-[9px] text-[#2b211a]">
-              ENGINE AUDIO (EDGE-TTS + FFMPEG)
+          <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3.5 text-xs space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+              Engine Audio (Edge-TTS + FFmpeg)
             </h3>
             <p>
-              <strong>Suara:</strong> {channel.deliverables.marikaAudio.voiceId}
+              <strong className="text-[var(--ch-channel-text)]">Suara:</strong>{" "}
+              <span className="text-[var(--ch-channel-text-muted)]">
+                {channel.deliverables.marikaAudio.voiceId}
+              </span>
             </p>
             <p>
-              <strong>Tempo:</strong> {channel.deliverables.marikaAudio.tempo}
+              <strong className="text-[var(--ch-channel-text)]">Tempo:</strong>{" "}
+              <span className="text-[var(--ch-channel-text-muted)]">
+                {channel.deliverables.marikaAudio.tempo}
+              </span>
             </p>
             <p>
-              <strong>BGM:</strong> {channel.deliverables.marikaAudio.bgm}
+              <strong className="text-[var(--ch-channel-text)]">BGM:</strong>{" "}
+              <span className="text-[var(--ch-channel-text-muted)]">
+                {channel.deliverables.marikaAudio.bgm}
+              </span>
             </p>
             <p>
-              <strong>Word Timestamps:</strong>{" "}
-              {channel.deliverables.marikaAudio.wordTimestampsCount} kata terindeks
+              <strong className="text-[var(--ch-channel-text)]">
+                Word Timestamps:
+              </strong>{" "}
+              <span className="ch-font-meta text-[var(--ch-channel-text-muted)]">
+                {channel.deliverables.marikaAudio.wordTimestampsCount} kata
+              </span>
             </p>
-            <div>
-              <p className="font-bold mb-1">SFX Mix:</p>
+            <div className="pt-1">
+              <p className="font-semibold text-[var(--ch-channel-text)] mb-1.5">
+                SFX Mix
+              </p>
               <div className="flex flex-wrap gap-1.5">
                 {channel.deliverables.marikaAudio.sfxList.map((sfx) => (
                   <span
                     key={sfx}
-                    className="bg-[#f5e6c8] border border-[#2b211a] px-2 py-0.5 font-mono text-[11px]"
+                    className="ch-font-meta text-[11px] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2 py-0.5 rounded-[var(--ch-radius-xs)] text-[var(--ch-channel-text)]"
                   >
                     {sfx}
                   </span>
@@ -299,32 +419,49 @@ export function InspectionPanel({
         ) : null}
 
         {selectedAgentId === "ekko" ? (
-          <div className="bg-[#fffaf0] border-2 border-[#2b211a] p-3.5 shadow-[2px_2px_0_#2b211a] text-xs space-y-2.5">
-            <h3 className="font-pixel text-[9px] text-[#2b211a]">
-              PIPELINE RENDER (REMOTION + THREE.JS)
+          <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3.5 text-xs space-y-2.5">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+              Pipeline Render (Remotion + Three.js)
             </h3>
             <p>
-              <strong>Resolusi:</strong> {channel.deliverables.ekkoRender.resolution}
+              <strong className="text-[var(--ch-channel-text)]">Resolusi:</strong>{" "}
+              <span className="ch-font-meta text-[var(--ch-channel-text-muted)]">
+                {channel.deliverables.ekkoRender.resolution}
+              </span>
             </p>
             <p>
-              <strong>Engine:</strong> {channel.deliverables.ekkoRender.engine}
+              <strong className="text-[var(--ch-channel-text)]">Engine:</strong>{" "}
+              <span className="text-[var(--ch-channel-text-muted)]">
+                {channel.deliverables.ekkoRender.engine}
+              </span>
             </p>
             <p>
-              <strong>Estimasi Ukuran:</strong> ~{channel.deliverables.ekkoRender.estimatedSizeMb} MB
+              <strong className="text-[var(--ch-channel-text)]">
+                Estimasi Ukuran:
+              </strong>{" "}
+              <span className="ch-font-meta text-[var(--ch-channel-text-muted)]">
+                ~{channel.deliverables.ekkoRender.estimatedSizeMb} MB
+              </span>
             </p>
             <div>
-              <div className="flex justify-between font-pixel text-[8px] mb-1">
-                <span>PROGRESS RENDER</span>
-                <span>{channel.deliverables.ekkoRender.progress}%</span>
+              <div className="flex justify-between text-[11px] font-semibold mb-1">
+                <span className="text-[var(--ch-channel-text-muted)]">
+                  Progress Render
+                </span>
+                <span className="ch-font-meta text-[var(--ch-channel-text)]">
+                  {channel.deliverables.ekkoRender.progress}%
+                </span>
               </div>
-              <div className="w-full h-3.5 bg-[#2b211a] p-0.5">
+              <div className="w-full h-2.5 rounded-full bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] overflow-hidden">
                 <div
-                  className="h-full bg-[#e0533c]"
-                  style={{ width: `${channel.deliverables.ekkoRender.progress}%` }}
+                  className="h-full rounded-full bg-[var(--ch-accent-blue)] transition-all duration-300"
+                  style={{
+                    width: `${channel.deliverables.ekkoRender.progress}%`,
+                  }}
                 />
               </div>
             </div>
-            <p className="text-[#5b4636] leading-relaxed">
+            <p className="text-[var(--ch-channel-text-muted)] leading-relaxed">
               {channel.deliverables.ekkoRender.statusNote}
             </p>
           </div>
@@ -332,8 +469,8 @@ export function InspectionPanel({
 
         {selectedAgentId === "evelyn" ? (
           <div className="space-y-2.5">
-            <h3 className="font-pixel text-[9px] text-[#2b211a]">
-              PAKET CAPTION 4 PLATFORM
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+              Paket Caption 4 Platform
             </h3>
             <div className="flex flex-wrap gap-1.5">
               {channel.deliverables.evelynCaptions.map((item, idx) => (
@@ -341,10 +478,10 @@ export function InspectionPanel({
                   key={item.platform}
                   type="button"
                   onClick={() => setActivePlatformIdx(idx)}
-                  className={`pixel-btn px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                  className={`ch-btn px-2.5 py-1 text-[11px] font-semibold border cursor-pointer ${
                     activePlatformIdx === idx
-                      ? "bg-[#9b6bff] text-[#fdf3dc]"
-                      : "bg-[#fffaf0] text-[#2b211a]"
+                      ? "bg-[var(--ch-accent-blue)] text-[#F6F1E7] border-[var(--ch-accent-blue)]"
+                      : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border-[var(--ch-channel-border)] hover:text-[var(--ch-channel-text)]"
                   }`}
                 >
                   {item.platform}
@@ -357,20 +494,26 @@ export function InspectionPanel({
                 channel.deliverables.evelynCaptions[0];
               if (!current) return null;
               return (
-                <div className="bg-[#fffaf0] border-2 border-[#2b211a] p-3 shadow-[2px_2px_0_#2b211a] text-xs space-y-2">
+                <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2">
                   {current.title ? (
                     <div>
-                      <p className="font-pixel text-[8px] text-[#5b4636]">JUDUL SEO</p>
-                      <p className="font-bold text-[#2b211a] mt-0.5">{current.title}</p>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+                        Judul SEO
+                      </p>
+                      <p className="font-semibold text-[var(--ch-channel-text)] mt-0.5">
+                        {current.title}
+                      </p>
                     </div>
                   ) : null}
                   <div>
-                    <p className="font-pixel text-[8px] text-[#5b4636]">CAPTION</p>
-                    <p className="text-[#2b211a] mt-0.5 leading-relaxed">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+                      Caption
+                    </p>
+                    <p className="text-[var(--ch-channel-text)] mt-0.5 leading-relaxed">
                       {current.caption}
                     </p>
                   </div>
-                  <p className="font-mono text-[11px] text-[#3da5d9]">
+                  <p className="ch-font-meta text-[11px] text-[var(--ch-channel-accent)]">
                     {current.hashtags}
                   </p>
                 </div>

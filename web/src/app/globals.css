@@ -117,10 +117,12 @@
   --ch-channel-error: #c85a53;
   --ch-channel-surface: #f6f1e7;
   --ch-channel-surface-alt: #eae2d3;
+  --ch-channel-card: #fffdfa;
   --ch-channel-text: #1e1f24;
   --ch-channel-text-muted: #4a4f57;
   --ch-channel-border: #d5cbb8;
   --ch-channel-ambient-light: rgba(255, 244, 214, 0.28);
+  --ch-channel-backdrop: #1e1f24;
 }
 
 /* --- Channel Identity 2: LunaVault (Dark Noir, WCAG AA Contrast Preserved) --- */
@@ -130,10 +132,12 @@
   --ch-channel-error: #e07a73;
   --ch-channel-surface: #25272e;
   --ch-channel-surface-alt: #2f323b;
+  --ch-channel-card: #1e2026;
   --ch-channel-text: #f6f1e7;
   --ch-channel-text-muted: #b8bdc7;
-  --ch-channel-border: #434752;
+  --ch-channel-border: #3e424e;
   --ch-channel-ambient-light: rgba(78, 126, 168, 0.18);
+  --ch-channel-backdrop: #14151a;
 }
 
 @theme inline {
@@ -178,6 +182,59 @@
 .ch-font-meta {
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   MODERN ISOMETRIC CREATIVE OFFICE SURFACE & CONTROL UTILITIES (Phase 1.4)
+   ========================================================================== */
+
+.ch-studio-shell {
+  background-color: var(--ch-channel-backdrop, var(--ch-bg-charcoal));
+  background-image: radial-gradient(
+    ellipse at 30% 10%,
+    var(--ch-channel-ambient-light),
+    transparent 62%
+  );
+  color: var(--ch-channel-text);
+  transition: background-color var(--ch-transition-base);
+}
+
+.ch-surface {
+  background-color: var(--ch-channel-surface);
+  border: 1px solid var(--ch-channel-border);
+  color: var(--ch-channel-text);
+  box-shadow: var(--ch-shadow-panel);
+}
+
+.ch-surface-alt {
+  background-color: var(--ch-channel-surface-alt);
+  border: 1px solid var(--ch-channel-border);
+  color: var(--ch-channel-text);
+}
+
+.ch-card {
+  background-color: var(--ch-channel-card, var(--ch-surface-card));
+  border: 1px solid var(--ch-channel-border);
+  color: var(--ch-channel-text);
+  box-shadow: var(--ch-shadow-card);
+}
+
+.ch-btn {
+  border-radius: var(--ch-radius-sm);
+  transition:
+    background-color var(--ch-transition-fast),
+    border-color var(--ch-transition-fast),
+    transform var(--ch-transition-fast),
+    opacity var(--ch-transition-fast);
+}
+
+.ch-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ch-btn:focus-visible {
+  outline: 2px solid var(--ch-approval-yellow);
+  outline-offset: 2px;
 }
 
 /* ==========================================================================

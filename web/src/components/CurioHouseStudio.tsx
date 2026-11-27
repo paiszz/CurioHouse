@@ -189,76 +189,85 @@ export function CurioHouseStudio() {
   function handleResetDemo() {
     setChannels(INITIAL_CHANNELS);
     setMenuOpen(false);
-    showToast("Simulasi Langkah 1C dikembalikan ke kondisi awal.");
+    showToast("Simulasi dikembalikan ke kondisi awal.");
   }
 
   return (
-    <div className="pixel-grid-bg min-h-dvh w-full px-2.5 py-2.5 sm:px-4 sm:py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+    <div
+      data-channel={activeSlug}
+      className="ch-studio-shell bg-[var(--ch-channel-backdrop,var(--ch-bg-charcoal))] text-[var(--ch-channel-text)] min-h-dvh lg:h-dvh lg:overflow-hidden w-full px-2.5 py-2.5 sm:px-3.5 sm:py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-col"
+    >
       {/* Live Feedback Toast */}
       {toast ? (
         <div
           role="status"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-[#2b211a] border-[3px] border-[#f7c948] px-4 py-2 text-xs font-semibold text-[#fdf3dc] shadow-[4px_4px_0_#17110d]"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-[var(--ch-bg-charcoal-elevated)] border border-[var(--ch-approval-yellow)] rounded-[var(--ch-radius-sm)] px-4 py-2 text-xs font-semibold text-[#F6F1E7] shadow-[var(--ch-shadow-floating)]"
         >
           {toast}
         </div>
       ) : null}
 
-      {/* Main Responsive Layout: Mobile 9:16 Stack | Desktop 2-Column Command Center */}
-      <div className="mx-auto w-full max-w-[1380px] grid grid-cols-1 lg:grid-cols-[minmax(0,1.15fr)_minmax(380px,0.85fr)] gap-3 sm:gap-4 items-start">
-        {/* LEFT COLUMN (Always Visible): Top HUD + Isometric Pixel Office + Bottom HUD */}
-        <div className="flex flex-col gap-2.5 sm:gap-3">
-          <TopHud
-            activeChannel={activeSlug}
-            totalFinishedVideos={activeChannel.totalFinishedVideos}
-            onSwitchChannel={(slug) => {
-              setActiveSlug(slug);
-              setSelectedAgentId(slug === "distriklol" ? "tifa" : "ekko");
-            }}
-          />
+      {/* Unified Studio Frame: Top HUD + Responsive 2-Column Creative Workspace */}
+      <div className="mx-auto w-full max-w-[1600px] flex-1 min-h-0 flex flex-col gap-2.5">
+        <TopHud
+          activeChannel={activeSlug}
+          channel={activeChannel}
+          onSwitchChannel={(slug) => {
+            setActiveSlug(slug);
+            setSelectedAgentId(slug === "distriklol" ? "tifa" : "ekko");
+          }}
+        />
 
-          <IsometricOfficeCanvas
-            channel={activeChannel}
-            selectedAgentId={selectedAgentId}
-            onSelectAgent={handleSelectAgent}
-            handoffSignal={handoffSignal}
-          />
+        {/* Workspace Grid: Mobile Tight Stack | Desktop 2-Column Fitted to Viewport */}
+        <div className="lg:flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] xl:grid-cols-[minmax(0,1fr)_420px] gap-2.5 items-stretch">
+          {/* LEFT: Main Office Canvas Stage + Compact Production Bottom HUD */}
+          <div className="flex flex-col min-h-0 gap-2.5">
+            <div className="lg:flex-1 min-h-0 flex items-center justify-center">
+              <IsometricOfficeCanvas
+                channel={activeChannel}
+                selectedAgentId={selectedAgentId}
+                onSelectAgent={handleSelectAgent}
+                handoffSignal={handoffSignal}
+                className="w-full lg:w-auto lg:h-full max-w-full max-h-full"
+              />
+            </div>
 
-          <BottomHud
-            channel={activeChannel}
-            onPrimaryAction={() => {
-              if (activeChannel.waitingApproval) {
-                setSelectedAgentId("boss");
-                setMobileSheetOpen(true);
-              } else {
-                handleStartNewMission();
-              }
-            }}
-            onOpenMenu={() => setMenuOpen(true)}
-          />
-        </div>
+            <BottomHud
+              channel={activeChannel}
+              onPrimaryAction={() => {
+                if (activeChannel.waitingApproval) {
+                  setSelectedAgentId("boss");
+                  setMobileSheetOpen(true);
+                } else {
+                  handleStartNewMission();
+                }
+              }}
+              onOpenMenu={() => setMenuOpen(true)}
+            />
+          </div>
 
-        {/* RIGHT COLUMN (Desktop Command Center — Always Visible on lg+) */}
-        <div className="hidden lg:block lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)]">
-          <InspectionPanel
-            channel={activeChannel}
-            selectedAgentId={selectedAgentId}
-            onSelectAgent={setSelectedAgentId}
-            onApprove={handleApprove}
-            onRequestRevision={handleRequestRevision}
-          />
+          {/* RIGHT (Desktop Command Center — Employee Profile & Deliverables) */}
+          <div className="hidden lg:block min-h-0 h-full">
+            <InspectionPanel
+              channel={activeChannel}
+              selectedAgentId={selectedAgentId}
+              onSelectAgent={setSelectedAgentId}
+              onApprove={handleApprove}
+              onRequestRevision={handleRequestRevision}
+            />
+          </div>
         </div>
       </div>
 
       {/* MOBILE PWA SLIDE-UP SHEET (< lg) */}
       {mobileSheetOpen ? (
         <div
-          className="fixed inset-0 z-50 lg:hidden bg-black/65 flex items-end justify-center p-2"
+          className="fixed inset-0 z-50 lg:hidden bg-black/65 backdrop-blur-[1px] flex items-end justify-center p-2"
           onClick={(e) => {
             if (e.target === e.currentTarget) setMobileSheetOpen(false);
           }}
         >
-          <div className="w-full max-w-lg max-h-[85dvh] overflow-y-auto">
+          <div className="w-full max-w-lg max-h-[85dvh] flex flex-col">
             <InspectionPanel
               channel={activeChannel}
               selectedAgentId={selectedAgentId}
@@ -271,32 +280,33 @@ export function CurioHouseStudio() {
         </div>
       ) : null}
 
-      {/* RETRO MENU MODAL */}
+      {/* STUDIO MENU MODAL */}
       {menuOpen ? (
         <div
-          className="fixed inset-0 z-[60] bg-black/65 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-black/65 backdrop-blur-[1px] flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setMenuOpen(false);
           }}
         >
-          <div className="pixel-panel w-full max-w-sm p-4 space-y-3">
-            <div className="pixel-panel-dark px-3 py-2 flex items-center justify-between text-[#fdf3dc]">
-              <span className="font-pixel text-[10px] text-[#f7c948]">
+          <div className="ch-surface bg-[var(--ch-channel-surface)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-panel)] rounded-[var(--ch-radius-md)] w-full max-w-sm p-4 space-y-3.5">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[var(--ch-channel-border)]">
+              <span className="ch-font-display text-[10px] text-[var(--ch-channel-accent)]">
                 MENU CURIOHOUSE
               </span>
               <button
                 type="button"
                 onClick={() => setMenuOpen(false)}
-                className="font-pixel text-[10px] text-[#fdf3dc] cursor-pointer"
+                className="ch-btn px-2 py-1 text-xs font-semibold text-[var(--ch-channel-text-muted)] hover:text-[var(--ch-channel-text)] cursor-pointer"
+                aria-label="Tutup menu"
               >
                 ✕
               </button>
             </div>
 
-            <p className="text-xs text-[#5b4636] leading-relaxed">
-              Mode <strong>Langkah 1C (Kantor Hidup v2)</strong>. Karyawan yang
-              santai akan jalan-jalan ke vending machine/sofa, dan aksi Bos
-              memicu estafet antar-meja!
+            <p className="text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
+              Mode <strong className="text-[var(--ch-channel-text)]">Simulasi Studio</strong>.
+              Karyawan yang selesai bekerja akan beristirahat di area lounge atau
+              coffee corner, dan aksi CEO memicu estafet langsung antar-meja.
             </p>
 
             <div className="grid grid-cols-1 gap-2">
@@ -306,16 +316,16 @@ export function CurioHouseStudio() {
                   setMenuOpen(false);
                   handleStartNewMission();
                 }}
-                className="pixel-btn min-h-[44px] bg-[#3fa35b] text-[#fdf3dc] font-pixel text-[9px] cursor-pointer"
+                className="ch-btn min-h-[42px] bg-[var(--ch-success-green)] text-[#F6F1E7] text-xs font-bold cursor-pointer hover:brightness-105"
               >
-                + SIMULASI MISI BARU
+                + Simulasi Misi Baru
               </button>
               <button
                 type="button"
                 onClick={handleResetDemo}
-                className="pixel-btn min-h-[44px] bg-[#f5e6c8] text-[#2b211a] font-pixel text-[9px] cursor-pointer"
+                className="ch-btn min-h-[42px] bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] text-xs font-semibold cursor-pointer hover:border-[var(--ch-channel-accent)]"
               >
-                ↺ RESET DATA DEMO
+                ↺ Reset Data Demo
               </button>
             </div>
           </div>

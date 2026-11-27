@@ -24,13 +24,13 @@ export function LogoutButton({ compact = false }: { compact?: boolean }) {
       disabled={loading}
       onClick={() => void handleLogout()}
       title="Kunci Kantor (Keluar Sesi CEO)"
-      className={`pixel-btn bg-[#e0533c] text-[#fdf3dc] font-pixel cursor-pointer disabled:opacity-50 ${
+      className={`ch-btn inline-flex items-center justify-center font-semibold border border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/12 text-[var(--ch-channel-error)] hover:bg-[var(--ch-error-red)] hover:text-[#F6F1E7] cursor-pointer disabled:opacity-50 ${
         compact
-          ? "min-h-[40px] px-2.5 text-[8px]"
-          : "min-h-[44px] px-4 text-[10px]"
+          ? "min-h-[36px] px-3 text-xs"
+          : "min-h-[42px] px-4 text-sm"
       }`}
     >
-      {loading ? "..." : compact ? "KUNCI" : "KUNCI KANTOR"}
+      {loading ? "Mengunci..." : compact ? "Kunci" : "Kunci Kantor"}
     </button>
   );
 }

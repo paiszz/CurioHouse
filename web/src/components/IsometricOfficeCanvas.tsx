@@ -38,6 +38,7 @@ interface IsometricOfficeCanvasProps {
   selectedAgentId: AgentId;
   onSelectAgent: (id: AgentId) => void;
   handoffSignal?: HandoffSignal | null;
+  className?: string;
 }
 
 interface ActorBrain {
@@ -109,6 +110,7 @@ export function IsometricOfficeCanvas({
   selectedAgentId,
   onSelectAgent,
   handoffSignal,
+  className = "",
 }: IsometricOfficeCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cacheRef = useRef(createStaticOfficeCache());
@@ -423,7 +425,9 @@ export function IsometricOfficeCanvas({
   }
 
   return (
-    <div className="relative w-full aspect-[640/520] overflow-hidden border-[3px] border-[#2b211a] bg-[#1e1f24] shadow-[4px_4px_0_#17110d] select-none">
+    <div
+      className={`relative aspect-[640/520] overflow-hidden rounded-[var(--ch-radius-md)] border border-[var(--ch-channel-border)] bg-[var(--ch-bg-charcoal)] shadow-[var(--ch-shadow-ambient)] select-none ${className}`}
+    >
       <canvas
         ref={canvasRef}
         width={OFFICE_LOGICAL_W}
@@ -434,12 +438,12 @@ export function IsometricOfficeCanvas({
       />
 
       {/* Top-Left Studio Plaque */}
-      <div className="pointer-events-none absolute top-2 left-2 z-20 bg-[#f6f1e7]/95 border-2 border-[#2b2d34] px-2 py-1 flex items-center gap-1.5 shadow-[2px_2px_0_#1e1f24]">
+      <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 bg-[var(--ch-channel-surface)]/95 border border-[var(--ch-channel-border)] rounded-[var(--ch-radius-sm)] px-2.5 py-1 flex items-center gap-1.5 shadow-[var(--ch-shadow-card)]">
         <span
-          className="w-2.5 h-2.5 border border-[#2b2d34] inline-block"
-          style={{ backgroundColor: channel.accentColor }}
+          className="w-2 h-2 rounded-[2px] inline-block"
+          style={{ backgroundColor: "var(--ch-channel-accent)" }}
         />
-        <span className="font-pixel text-[8px] sm:text-[9px] text-[#1e1f24]">
+        <span className="ch-font-display text-[8px] sm:text-[9px] text-[var(--ch-channel-text)]">
           {channel.name.toUpperCase()}
         </span>
       </div>
@@ -462,16 +466,18 @@ export function IsometricOfficeCanvas({
               top: `${pos.yPct}%`,
               zIndex: isSelected ? 35 : 30,
             }}
-            className={`absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 border-2 border-[#2b2d34] text-[10px] sm:text-[11px] font-semibold leading-tight whitespace-nowrap max-w-[160px] truncate shadow-[2px_2px_0_rgba(30,31,36,0.85)] cursor-pointer ${
+            className={`absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 rounded-[var(--ch-radius-sm)] border text-[10px] sm:text-[11px] font-semibold leading-tight whitespace-nowrap max-w-[164px] truncate shadow-[var(--ch-shadow-floating)] cursor-pointer ${
               isBossWaiting
-                ? "bg-[#fcf3d9] text-[#1e1f24]"
-                : "bg-[#fffdfa] text-[#1e1f24]"
+                ? "bg-[var(--ch-approval-bg)] border-[var(--ch-approval-yellow)] text-[#1E1F24]"
+                : "bg-[var(--ch-channel-card,var(--ch-surface-card))] border-[var(--ch-channel-border)] text-[var(--ch-channel-text)]"
             }`}
           >
             {emp.bubbleText}
             <span
-              className={`absolute left-1/2 -translate-x-1/2 -bottom-[5px] w-2 h-2 rotate-45 border-r-2 border-b-2 border-[#2b2d34] ${
-                isBossWaiting ? "bg-[#fcf3d9]" : "bg-[#fffdfa]"
+              className={`absolute left-1/2 -translate-x-1/2 -bottom-[5px] w-2 h-2 rotate-45 border-r border-b ${
+                isBossWaiting
+                  ? "bg-[var(--ch-approval-bg)] border-[var(--ch-approval-yellow)]"
+                  : "bg-[var(--ch-channel-card,var(--ch-surface-card))] border-[var(--ch-channel-border)]"
               }`}
               aria-hidden="true"
             />
@@ -479,8 +485,8 @@ export function IsometricOfficeCanvas({
         );
       })}
 
-      <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 bg-[#1e1f24]/90 border border-[#f6f1e7]/50 px-2.5 py-0.5 text-[9px] font-pixel text-[#f6f1e7] whitespace-nowrap">
-        TAP KARYAWAN: {channel.employees[selectedAgentId].name.toUpperCase()}
+      <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 z-20 bg-[#1E1F24]/88 border border-[#F6F1E7]/25 rounded-full px-3 py-0.5 text-[10px] font-medium text-[#F6F1E7] whitespace-nowrap">
+        Dipilih: <strong className="text-[var(--ch-approval-yellow)]">{channel.employees[selectedAgentId].name}</strong>
       </div>
     </div>
   );
