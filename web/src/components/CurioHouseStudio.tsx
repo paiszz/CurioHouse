@@ -8,7 +8,10 @@ import {
   type ChannelSlug,
 } from "@/lib/studio-mock";
 import { TopHud } from "@/components/TopHud";
-import { IsometricOfficeCanvas } from "@/components/IsometricOfficeCanvas";
+import {
+  IsometricOfficeCanvas,
+  type HandoffSignal,
+} from "@/components/IsometricOfficeCanvas";
 import { BottomHud } from "@/components/BottomHud";
 import { InspectionPanel } from "@/components/InspectionPanel";
 
@@ -20,8 +23,17 @@ export function CurioHouseStudio() {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [handoffSignal, setHandoffSignal] = useState<HandoffSignal | null>(null);
 
   const activeChannel = channels[activeSlug];
+
+  function triggerHandoff(
+    from: AgentId,
+    to: AgentId,
+    icon: HandoffSignal["icon"]
+  ) {
+    setHandoffSignal({ nonce: Date.now(), from, to, icon });
+  }
 
   function showToast(message: string) {
     setToast(message);
@@ -90,7 +102,8 @@ export function CurioHouseStudio() {
         },
       };
     });
-    showToast(`✓ Disetujui! Tim ${activeChannel.name} lanjut ke tahap berikutnya.`);
+    triggerHandoff("rohan", "ekko", "video");
+    showToast(`✓ Disetujui! Rohan mengantar storyboard ke Ekko.`);
   }
 
   function handleRequestRevision() {
@@ -122,7 +135,8 @@ export function CurioHouseStudio() {
         },
       };
     });
-    showToast("↺ Revisi dikirim ke Tifa! Counter Revisi bertambah +1.");
+    triggerHandoff("tifa", "boss", "script");
+    showToast("↺ Revisi dikirim! Tifa meluncur cek catatan Bos.");
   }
 
   function handleStartNewMission() {
@@ -168,7 +182,8 @@ export function CurioHouseStudio() {
       };
     });
     setSelectedAgentId("nolan");
-    showToast(`▶ Misi baru dimulai untuk ${activeChannel.name}!`);
+    triggerHandoff("nolan", "tifa", "idea");
+    showToast(`▶ Misi baru! Nolan mengantar ide ke meja Tifa.`);
   }
 
   function handleResetDemo() {
@@ -206,6 +221,7 @@ export function CurioHouseStudio() {
             channel={activeChannel}
             selectedAgentId={selectedAgentId}
             onSelectAgent={handleSelectAgent}
+            handoffSignal={handoffSignal}
           />
 
           <BottomHud
@@ -278,9 +294,9 @@ export function CurioHouseStudio() {
             </div>
 
             <p className="text-xs text-[#5b4636] leading-relaxed">
-              Mode <strong>Langkah 1C (Simulasi Visual)</strong>. Di Langkah 1D
-              nanti, semua status karyawan &amp; hasil kerja ini langsung
-              terhubung real-time ke Supabase + 3-Tier AI Fallback.
+              Mode <strong>Langkah 1C (Kantor Hidup v2)</strong>. Karyawan yang
+              santai akan jalan-jalan ke vending machine/sofa, dan aksi Bos
+              memicu estafet antar-meja!
             </p>
 
             <div className="grid grid-cols-1 gap-2">
