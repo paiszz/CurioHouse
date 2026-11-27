@@ -238,62 +238,12 @@
 }
 
 /* ==========================================================================
-   LEGACY KAIROSOFT UTILITY CLASSES (Preserved Untouched for Compatibility)
+   PIXEL-ART RENDERING & SPRITE ANIMATIONS (Actively used by Canvas & Sprites)
    ========================================================================== */
 
 .pixel-art {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-}
-
-.pixel-grid-bg {
-  background-color: #2b211a;
-  background-image:
-    linear-gradient(to right, rgba(245, 230, 200, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(245, 230, 200, 0.06) 1px, transparent 1px);
-  background-size: 24px 24px;
-}
-
-.pixel-panel {
-  background-color: var(--studio-cream);
-  border: 3px solid var(--studio-ink);
-  box-shadow:
-    inset 0 3px 0 rgba(255, 255, 255, 0.85),
-    inset 0 -3px 0 rgba(182, 152, 108, 0.45),
-    5px 5px 0 var(--studio-ink);
-}
-
-.pixel-panel-dark {
-  background-color: var(--studio-wood);
-  border: 3px solid var(--studio-ink);
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.14),
-    4px 4px 0 #17110d;
-}
-
-.pixel-btn {
-  border: 3px solid var(--studio-ink);
-  box-shadow:
-    inset 0 3px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -3px 0 rgba(43, 33, 26, 0.2),
-    3px 3px 0 var(--studio-ink);
-  transition: transform 60ms steps(2), box-shadow 60ms steps(2), background-color 80ms linear;
-}
-
-.pixel-btn:hover:not(:disabled) {
-  filter: brightness(1.04);
-}
-
-.pixel-btn:active:not(:disabled) {
-  transform: translate(2px, 2px);
-  box-shadow:
-    inset 0 2px 0 rgba(43, 33, 26, 0.25),
-    1px 1px 0 var(--studio-ink);
-}
-
-.pixel-btn:focus-visible {
-  outline: 3px solid var(--studio-gold);
-  outline-offset: 2px;
 }
 
 @keyframes pixel-work {

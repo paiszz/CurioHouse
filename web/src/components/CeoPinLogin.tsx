@@ -104,50 +104,53 @@ export function CeoPinLogin() {
   const slotCount = Math.max(6, pin.length);
 
   return (
-    <div className="w-full max-w-[390px] pixel-panel p-5 sm:p-6">
-      {/* Studio Header Bar */}
-      <div className="pixel-panel-dark px-3 py-3 mb-5 flex items-center gap-3 text-[#fdf3dc]">
+    <section
+      aria-label="Gerbang Login PIN CEO CurioHouse"
+      className="w-full max-w-[400px] bg-[var(--ch-wall-ivory)] text-[var(--ch-text-primary)] border border-[var(--ch-border-subtle)] rounded-[var(--ch-radius-lg)] shadow-[var(--ch-shadow-ambient)] p-5 sm:p-6"
+    >
+      {/* Studio Brand Header */}
+      <div className="bg-[var(--ch-bg-charcoal)] border border-[var(--ch-border-strong)] rounded-[var(--ch-radius-md)] px-3.5 py-3 mb-5 flex items-center gap-3 text-[#F6F1E7]">
         <svg
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 16 16"
-          width="40"
-          height="40"
+          width="38"
+          height="38"
           shapeRendering="crispEdges"
-          className="pixel-art shrink-0 border-2 border-[#f5e6c8] bg-[#2b211a]"
+          className="pixel-art shrink-0 rounded-[var(--ch-radius-xs)] border border-[var(--ch-neutral-dark)] bg-[#262830]"
           aria-hidden="true"
         >
-          <rect width="16" height="16" fill="#2b211a" />
-          <rect x="2" y="4" width="12" height="2" fill="#e0533c" />
-          <rect x="4" y="3" width="8" height="1" fill="#f27457" />
-          <rect x="3" y="6" width="10" height="7" fill="#fdf3dc" />
-          <rect x="5" y="8" width="2" height="2" fill="#3da5d9" />
-          <rect x="9" y="8" width="2" height="2" fill="#3da5d9" />
-          <rect x="7" y="10" width="2" height="3" fill="#c98a3a" />
-          <rect x="7" y="4" width="2" height="1" fill="#f7c948" />
+          <rect width="16" height="16" fill="#1E1F24" />
+          <rect x="2" y="4" width="12" height="2" fill="#4E7EA8" />
+          <rect x="4" y="3" width="8" height="1" fill="#6496C2" />
+          <rect x="3" y="6" width="10" height="7" fill="#F6F1E7" />
+          <rect x="5" y="8" width="2" height="2" fill="#4E7EA8" />
+          <rect x="9" y="8" width="2" height="2" fill="#4E7EA8" />
+          <rect x="7" y="10" width="2" height="3" fill="#C29B70" />
+          <rect x="7" y="4" width="2" height="1" fill="#E6B84C" />
         </svg>
         <div className="min-w-0">
-          <p className="font-pixel text-[11px] tracking-wider text-[#f7c948] leading-snug">
+          <p className="ch-font-display text-[11px] text-[var(--ch-approval-yellow)]">
             CURIOHOUSE
           </p>
-          <p className="text-xs text-[#f5e6c8]/90 mt-0.5 truncate">
-            Gerbang Akses CEO · Studio AI
+          <p className="text-xs text-[#B8BDC7] mt-0.5 truncate">
+            Modern Isometric Creative Office
           </p>
         </div>
       </div>
 
-      {/* Prompt */}
+      {/* Heading & Prompt */}
       <div className="text-center mb-4">
-        <h1 className="font-pixel text-[12px] text-[#2b211a] leading-relaxed">
-          MASUKKAN PIN CEO
+        <h1 className="text-base font-bold text-[var(--ch-text-primary)]">
+          Masukkan PIN CEO
         </h1>
-        <p className="text-xs text-[#5b4636] mt-1">
-          Akses khusus pemilik untuk membuka kantor &amp; 6 karyawan AI.
+        <p className="text-xs text-[var(--ch-text-secondary)] mt-1 leading-relaxed">
+          Akses khusus pemilik untuk membuka studio &amp; 6 karyawan AI.
         </p>
       </div>
 
-      {/* PIN Slots Display */}
+      {/* PIN Indicator Display */}
       <div
-        className="bg-[#2b211a] border-[3px] border-[#2b211a] px-3 py-3.5 mb-4 flex items-center justify-center gap-2.5"
+        className="bg-[var(--ch-bg-charcoal)] border border-[var(--ch-border-strong)] rounded-[var(--ch-radius-md)] px-3 py-3.5 mb-4 flex items-center justify-center gap-2.5"
         role="status"
         aria-label={`PIN terisi ${pin.length} digit`}
       >
@@ -156,14 +159,14 @@ export function CeoPinLogin() {
           return (
             <span
               key={idx}
-              className={`w-6 h-6 border-2 flex items-center justify-center transition-colors ${
+              className={`w-6 h-6 rounded-[var(--ch-radius-xs)] border flex items-center justify-center transition-colors ${
                 filled
-                  ? "bg-[#f7c948] border-[#fdf3dc]"
-                  : "bg-[#3d2f24] border-[#6b5342]"
+                  ? "bg-[var(--ch-approval-yellow)] border-[#F6F1E7]"
+                  : "bg-[#262830] border-[#4A4F57]"
               }`}
             >
               {filled ? (
-                <span className="w-2.5 h-2.5 bg-[#2b211a] block" />
+                <span className="w-2 h-2 rounded-[1px] bg-[#1E1F24] block" />
               ) : null}
             </span>
           );
@@ -174,14 +177,14 @@ export function CeoPinLogin() {
       {error ? (
         <div
           role="alert"
-          className="mb-4 bg-[#fce4df] border-2 border-[#b92d1b] px-3 py-2 text-xs font-semibold text-[#8c1f12] text-center"
+          className="mb-4 rounded-[var(--ch-radius-sm)] bg-[var(--ch-error-bg)] border border-[var(--ch-error-red)]/60 px-3 py-2 text-xs font-semibold text-[#8E2F29] text-center"
         >
           {error}
         </div>
       ) : null}
 
-      {/* Retro 3x4 Keypad */}
-      <div className="grid grid-cols-3 gap-2.5 mb-4">
+      {/* Modern Tactile 3x4 Keypad */}
+      <div className="grid grid-cols-3 gap-2 mb-4">
         {KEYPAD_KEYS.map((key) => {
           const isClear = key === "CLR";
           const isDelete = key === "DEL";
@@ -204,12 +207,12 @@ export function CeoPinLogin() {
                     ? "Hapus satu digit"
                     : `Angka ${key}`
               }
-              className={`pixel-btn min-h-[52px] flex items-center justify-center font-pixel text-sm select-none cursor-pointer disabled:opacity-50 ${
+              className={`ch-btn min-h-[50px] flex items-center justify-center font-semibold border select-none cursor-pointer disabled:opacity-50 ${
                 isClear
-                  ? "bg-[#f2c6b8] text-[#7a1e12] text-[10px]"
+                  ? "bg-[var(--ch-error-bg)] text-[#8E2F29] border-[var(--ch-error-red)]/40 hover:bg-[var(--ch-error-red)]/18 text-xs"
                   : isDelete
-                    ? "bg-[#e8d5b5] text-[#2b211a] text-base"
-                    : "bg-[#fffaf0] text-[#2b211a]"
+                    ? "bg-[var(--ch-wall-ivory-shaded)] text-[var(--ch-text-primary)] border-[var(--ch-border-subtle)] hover:border-[var(--ch-neutral-muted)] text-base"
+                    : "bg-[#FFFDFA] text-[var(--ch-text-primary)] border-[var(--ch-border-subtle)] hover:border-[var(--ch-accent-blue)] hover:bg-white ch-font-meta text-base shadow-[var(--ch-shadow-card)]"
               }`}
             >
               {label}
@@ -223,18 +226,18 @@ export function CeoPinLogin() {
         type="button"
         disabled={isSubmitting || pin.length < MIN_PIN_LENGTH}
         onClick={() => void submitPin()}
-        className="pixel-btn w-full min-h-[50px] bg-[#3fa35b] text-[#fdf3dc] font-pixel text-[11px] tracking-wide cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        className="ch-btn w-full min-h-[46px] bg-[var(--ch-accent-blue)] hover:bg-[var(--ch-accent-blue-hover)] text-[#F6F1E7] text-sm font-bold tracking-wide cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
       >
-        {isSubmitting ? "MEMERIKSA..." : "BUKA KANTOR ▶"}
+        {isSubmitting ? "Memeriksa PIN..." : "Buka Kantor"}
       </button>
 
       {/* Studio Footer */}
-      <div className="mt-4 pt-3 border-t-2 border-dashed border-[#c7b08e] flex items-center justify-between text-[11px] text-[#5b4636]">
-        <span className="font-semibold">Distriklol · LunaVault</span>
-        <span className="font-mono text-[10px] bg-[#f5e6c8] border border-[#2b211a] px-1.5 py-0.5">
+      <div className="mt-4 pt-3 border-t border-[var(--ch-border-subtle)] flex items-center justify-between text-xs text-[var(--ch-text-secondary)]">
+        <span className="font-medium">Distriklol · LunaVault</span>
+        <span className="ch-font-meta text-[10px] font-semibold bg-[var(--ch-wall-ivory-shaded)] border border-[var(--ch-border-subtle)] rounded-[var(--ch-radius-xs)] px-2 py-0.5 text-[var(--ch-text-primary)]">
           CEO GATE
         </span>
       </div>
-    </div>
+    </section>
   );
 }

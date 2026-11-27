@@ -28,7 +28,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "CurioHouse — Kantor AI Studio",
   description:
-    "Studio produksi konten AI pixel-art ala Kairosoft untuk Distriklol & LunaVault.",
+    "Modern Isometric Creative Office untuk produksi konten video pendek Distriklol & LunaVault.",
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,
@@ -45,7 +45,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#2b211a",
+  themeColor: "#1E1F24",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -54,7 +54,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="id"
       className={`${pressStart2P.variable} ${plusJakartaSans.variable} ${jetbrainsMono.variable} h-full`}
     >
-      <body className="min-h-dvh flex flex-col overflow-x-hidden bg-[#2b211a] text-[#2b211a] font-sans antialiased selection:bg-[#f7c948] selection:text-[#2b211a]">
+      <body className="min-h-dvh flex flex-col overflow-x-hidden bg-[#1E1F24] text-[#F6F1E7] font-sans antialiased selection:bg-[#E6B84C] selection:text-[#1E1F24]">
         {children}
       </body>
     </html>
