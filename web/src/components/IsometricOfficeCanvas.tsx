@@ -11,6 +11,7 @@ import {
   drawDesk,
   drawFloatingStat,
   drawNameplate,
+  drawOfficeChair,
   drawOfficeRoom,
   isoToScreen,
   type FloatingStat,
@@ -251,7 +252,14 @@ export function IsometricOfficeCanvas({
           const anchor = DESK_ANCHORS[id];
           const emp = currentChannel.employees[id];
           const brain = brains[id];
+          const seatPt = getSeatScreen(id);
           const deskPt = getDeskScreen(id);
+
+          // Permanent office chair drawn slightly behind seated character
+          queue.push({
+            y: seatPt.y - 1,
+            draw: () => drawOfficeChair(ctx, anchor),
+          });
 
           queue.push({
             y: deskPt.y + 4,
@@ -302,13 +310,16 @@ export function IsometricOfficeCanvas({
         const nextCoords = {} as Record<AgentId, { xPct: number; yPct: number }>;
         for (const id of ALL_AGENTS) {
           const b = brains[id];
+          const emp = currentChannel.employees[id];
           const extraTop =
-            id === "boss" && currentChannel.employees.boss.state === "waiting_approval"
-              ? 38
-              : 32;
+            id === "boss" && emp.state === "waiting_approval"
+              ? 36
+              : emp.state === "on_fire"
+                ? 34
+                : 27;
           nextCoords[id] = {
-            xPct: Math.max(15, Math.min(85, (b.x / CANVAS_W) * 100)),
-            yPct: Math.max(8, Math.min(86, ((b.y - extraTop) / CANVAS_H) * 100)),
+            xPct: Math.max(12, Math.min(88, (b.x / CANVAS_W) * 100)),
+            yPct: Math.max(7, Math.min(86, ((b.y - extraTop) / CANVAS_H) * 100)),
           };
         }
         setBubbleCoords(nextCoords);
@@ -393,13 +404,19 @@ export function IsometricOfficeCanvas({
               top: `${pos.yPct}%`,
               zIndex: isSelected ? 35 : 30,
             }}
-            className={`absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 border-2 border-[#2b211a] text-[10px] sm:text-[11px] font-bold leading-tight whitespace-nowrap max-w-[165px] truncate shadow-[2px_2px_0_rgba(43,33,26,0.85)] cursor-pointer ${
+            className={`absolute -translate-x-1/2 -translate-y-full px-1.5 py-0.5 border-2 border-[#2b211a] text-[9px] sm:text-[10px] font-bold leading-tight whitespace-nowrap max-w-[138px] truncate shadow-[2px_2px_0_rgba(43,33,26,0.85)] cursor-pointer ${
               isBossWaiting
                 ? "bg-[#fff4c2] text-[#2b211a]"
                 : "bg-[#ffffff] text-[#1d3557]"
             }`}
           >
             {emp.bubbleText}
+            <span
+              className={`absolute left-1/2 -translate-x-1/2 -bottom-[5px] w-2 h-2 rotate-45 border-r-2 border-b-2 border-[#2b211a] ${
+                isBossWaiting ? "bg-[#fff4c2]" : "bg-[#ffffff]"
+              }`}
+              aria-hidden="true"
+            />
           </button>
         );
       })}

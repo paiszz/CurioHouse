@@ -45,50 +45,50 @@ export const DESK_ANCHORS: Record<AgentId, DeskAnchor> = {
   },
   nolan: {
     id: "nolan",
-    seatU: 2.4,
-    seatV: 5.4,
-    deskU: 3.4,
-    deskV: 5.4,
+    seatU: 1.5,
+    seatV: 4.2,
+    deskU: 2.4,
+    deskV: 4.2,
     seatFacing: 1,
     deskType: "standard",
     shortLabel: "Nolan",
   },
   tifa: {
     id: "tifa",
-    seatU: 2.4,
-    seatV: 7.2,
-    deskU: 3.4,
-    deskV: 7.2,
+    seatU: 2.5,
+    seatV: 7.0,
+    deskU: 3.5,
+    deskV: 7.0,
     seatFacing: 1,
     deskType: "standard",
     shortLabel: "Tifa",
   },
   marika: {
     id: "marika",
-    seatU: 6.3,
-    seatV: 5.1,
-    deskU: 6.3,
-    deskV: 6.1,
+    seatU: 6.4,
+    seatV: 4.2,
+    deskU: 6.4,
+    deskV: 5.2,
     seatFacing: -1,
     deskType: "standard",
     shortLabel: "Marika",
   },
   rohan: {
     id: "rohan",
-    seatU: 6.3,
-    seatV: 7.2,
-    deskU: 6.3,
-    deskV: 8.2,
+    seatU: 6.4,
+    seatV: 7.4,
+    deskU: 6.4,
+    deskV: 8.4,
     seatFacing: -1,
     deskType: "standard",
     shortLabel: "Rohan",
   },
   ekko: {
     id: "ekko",
-    seatU: 8.4,
-    seatV: 6.2,
-    deskU: 8.4,
-    deskV: 7.2,
+    seatU: 9.2,
+    seatV: 7.8,
+    deskU: 9.2,
+    deskV: 8.8,
     seatFacing: -1,
     deskType: "standard",
     shortLabel: "Ekko",
@@ -106,12 +106,12 @@ export const DESK_ANCHORS: Record<AgentId, DeskAnchor> = {
 };
 
 export const ROAM_WAYPOINTS: Record<string, Point2D> = {
-  vendingFront: isoToScreen(1.7, 7.9),
-  aisleCenter: isoToScreen(4.7, 5.2),
-  loungeFront: isoToScreen(7.5, 3.6),
+  vendingFront: isoToScreen(1.8, 8.2),
+  aisleCenter: isoToScreen(4.6, 5.4),
+  loungeFront: isoToScreen(7.8, 3.8),
   lobbyCenter: isoToScreen(3.3, 10.8),
-  bossFront: isoToScreen(3.6, 2.7),
-  podGap: isoToScreen(5.1, 8.6),
+  bossFront: isoToScreen(3.8, 2.5),
+  podGap: isoToScreen(7.4, 9.6),
 };
 
 export interface LiveActor {
@@ -581,6 +581,51 @@ function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number) {
   px(ctx, x + 3, y - 3, 3, 3, "#166534");
 }
 
+/** Draw permanent pixel-art swivel office chair at every workstation */
+export function drawOfficeChair(
+  ctx: CanvasRenderingContext2D,
+  anchor: DeskAnchor
+) {
+  const seat = isoToScreen(anchor.seatU, anchor.seatV);
+  const x = seat.x;
+  const y = seat.y;
+  const isBoss = anchor.deskType === "boss";
+
+  // Floor shadow + 3-point swivel wheel base
+  px(ctx, x - 6, y + 2, 12, 2, "rgba(25,18,14,0.35)");
+  px(ctx, x - 5, y + 1, 10, 2, "#1e293b");
+  px(ctx, x - 6, y + 2, 2, 2, "#0f172a");
+  px(ctx, x + 4, y + 2, 2, 2, "#0f172a");
+  px(ctx, x - 1, y - 2, 2, 4, "#334155");
+
+  // Seat cushion
+  px(ctx, x - 6, y - 5, 12, 4, "#2b211a");
+  px(ctx, x - 5, y - 4, 10, 2, isBoss ? "#7f1d1d" : "#475569");
+
+  // High backrest + side armrests (shifted slightly behind facing direction)
+  const backShift = anchor.seatFacing === 1 ? -2 : 2;
+  px(ctx, x - 6 + backShift, y - 16, 12, 11, "#2b211a");
+  px(
+    ctx,
+    x - 5 + backShift,
+    y - 15,
+    10,
+    9,
+    isBoss ? "#991b1b" : "#334155"
+  );
+  px(
+    ctx,
+    x - 4 + backShift,
+    y - 14,
+    8,
+    7,
+    isBoss ? "#b91c1c" : "#475569"
+  );
+  // Armrest accents
+  px(ctx, x - 7, y - 8, 2, 4, "#1e293b");
+  px(ctx, x + 5, y - 8, 2, 4, "#1e293b");
+}
+
 /** Draw an isometric 2:1 desk aligned cleanly on (deskU, deskV) */
 export function drawDesk(
   ctx: CanvasRenderingContext2D,
@@ -766,13 +811,8 @@ export function drawCharacter(
     drawBigOnFireAura(ctx, x, y, tick);
   }
 
-  // Rolling office chair behind seated character
-  if (!actor.isWalking) {
-    px(ctx, x - 6, y - 12, 12, 10, "#334155");
-    px(ctx, x - 5, y - 11, 10, 8, "#475569");
-    px(ctx, x - 2, y - 1, 4, 4, "#1e293b");
-    px(ctx, x - 5, y + 2, 10, 2, "#1e293b");
-  } else {
+  // Soft shadow under feet when walking (seated chair is rendered permanently at desk)
+  if (actor.isWalking) {
     px(ctx, x - 5, y + 1, 10, 3, "rgba(25,18,14,0.35)");
   }
 
@@ -919,7 +959,7 @@ export function drawCharacter(
   }
 }
 
-/** Crisp pixel nameplate drawn above/below cleanly in top pass */
+/** Compact pixel nameplate drawn cleanly under feet without overlapping neighbors */
 export function drawNameplate(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -927,23 +967,16 @@ export function drawNameplate(
   label: string,
   isSelected: boolean
 ) {
-  ctx.font = "bold 7px monospace";
+  ctx.font = "bold 6px monospace";
   const textW = ctx.measureText(label).width;
-  const boxW = Math.ceil(textW) + 6;
+  const boxW = Math.ceil(textW) + 4;
   const bx = Math.round(x - boxW / 2);
-  const by = Math.round(y + 5);
+  const by = Math.round(y + 6);
 
-  px(ctx, bx - 1, by - 1, boxW + 2, 10, "#2b211a");
-  px(
-    ctx,
-    bx,
-    by,
-    boxW,
-    8,
-    isSelected ? "#f7c948" : "#2b211a"
-  );
+  px(ctx, bx - 1, by - 1, boxW + 2, 8, "#2b211a");
+  px(ctx, bx, by, boxW, 6, isSelected ? "#f7c948" : "rgba(43,33,26,0.92)");
   ctx.fillStyle = isSelected ? "#2b211a" : "#fdf3dc";
-  ctx.fillText(label, bx + 3, by + 6);
+  ctx.fillText(label, bx + 2, by + 5);
 }
 
 /** Draw Kairosoft floating stat popup (+2, +3, +7 with tiny pixel icon) */
