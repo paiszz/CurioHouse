@@ -112,7 +112,7 @@ CurioHouse/
 ### Checklist Keamanan Wajib
 * **Autentikasi CEO:** Middleware proteksi halaman & seluruh endpoint `/api/*` dengan PIN/Auth CEO (cookie `HttpOnly`, `Secure`, `SameSite=Lax`).
 * **Rahasia `.env`:** File `.env.local` wajib masuk `.gitignore`. Hanya `.env.example` (kosong) yang boleh masuk GitHub.
-* **Supabase RLS:** Aktifkan *Row Level Security* pada semua tabel; operasi tulis dari server memakai `SUPABASE_SERVICE_ROLE_KEY` hanya di sisi server.
+* **Supabase RLS:** Aktifkan *Row Level Security* pada semua tabel; operasi server memakai `SUPABASE_SECRET_KEY` (fallback kompatibilitas `SUPABASE_SERVICE_ROLE_KEY`) hanya di sisi server.
 * **Anti *Command Injection* (`yt-dlp` & `FFmpeg`):**
   * URL yang dikirim ke `yt-dlp` wajib divalidasi dengan *allowlist* domain (`youtube.com`, `youtu.be`, `tiktok.com`, `instagram.com`) dan dijalankan dengan `execFile` / `spawn` (argumen array, **bukan** shell string concatenation).
 * **Rate Limiting:** Batasi jumlah klik *generate* per menit agar kuota 3 API key tidak terkuras.
@@ -142,7 +142,7 @@ CurioHouse/
 1. Hubungkan repo GitHub **`CurioHouse`** ke **Vercel** (set *Root Directory* ke `web`).
 2. Masukkan Environment Variables di Vercel:
    * `CEO_PIN_HASH` (atau Auth secret)
-   * `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
+   * `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SECRET_KEY` *(fallback kompatibilitas: `SUPABASE_SERVICE_ROLE_KEY`)*
    * `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`
 3. Di menu **Domains** Vercel, tambahkan `curiohouse.ridwanfaiz.web.id`.
 4. Di pengaturan DNS domain `ridwanfaiz.web.id`, tambahkan 1 record:

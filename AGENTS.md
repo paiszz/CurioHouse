@@ -55,6 +55,6 @@ This file defines the mandatory rules for all AI agents working in the **CurioHo
 
 ## 5. Security Standards (`security-audit` — MANDATORY)
 * **CEO Gate:** Every page and `/api/*` endpoint must be protected by CEO PIN/Auth using `HttpOnly`, `Secure`, `SameSite=Lax` cookies.
-* **Zero Secret Leakage:** Never commit `.env` or `.env.local`, and never expose `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` to client-side code.
+* **Zero Secret Leakage:** Never commit `.env` or `.env.local`, and never expose `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `SUPABASE_SECRET_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` to client-side code.
 * **Database Safety:** Enforce Supabase Row Level Security (RLS) on all tables.
 * **Command Injection Prevention:** Any invocation of `yt-dlp` or `FFmpeg` in `worker/` must validate URLs against a strict domain allowlist (`youtube.com`, `youtu.be`, `tiktok.com`, `instagram.com`) and execute via argument arrays (`execFile` / `spawn`)—never interpolated shell strings.

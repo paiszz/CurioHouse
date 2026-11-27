@@ -12,7 +12,7 @@ Isi variabel berikut di `web/.env.local` (lokal, diabaikan `.gitignore`) dan di 
 | :--- | :--- | :--- | :--- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Browser & Server | Ya | Project URL dari Supabase Dashboard (`https://<ref>.supabase.co`) |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Browser & Server | Ya | Anon/Publishable key publik dari Supabase Dashboard (tunduk pada RLS) |
-| `SUPABASE_SERVICE_ROLE_KEY` | **Server-Only** | Ya | Secret key admin (`service_role`) — **JANGAN** pernah dipakai di Client Component atau diberi prefix `NEXT_PUBLIC_` |
+| `SUPABASE_SECRET_KEY` | **Server-Only** | Ya | Secret key server Supabase (`sb_secret_...`, prioritas utama; fallback kompatibilitas: `SUPABASE_SERVICE_ROLE_KEY`). **JANGAN** pernah dipakai di Client Component atau diberi prefix `NEXT_PUBLIC_` |
 
 *Template kosong tersedia di `web/.env.example`.*
 
@@ -64,7 +64,7 @@ Implikasi keamanannya (Defense-in-Depth — Privilege + RLS):
 - Browser client (`web/src/lib/supabase/client.ts`) yang memakai `NEXT_PUBLIC_SUPABASE_ANON_KEY` terhubung ke PostgreSQL sebagai role **`anon`** (`auth.uid() IS NULL`).
 - Migrasi 002 secara eksplisit menjalankan `REVOKE ALL` pada seluruh 5 tabel dan fungsi `set_updated_at()` dari `PUBLIC`, `anon`, dan `authenticated`, serta mengaktifkan **RLS default-deny** (nol policy publik). Dengan demikian, pemegang `NEXT_PUBLIC_SUPABASE_ANON_KEY` **tidak memiliki hak akses SQL maupun RLS** untuk membaca ataupun mengubah data.
 - Migrasi 002 secara eksplisit memberikan `GRANT SELECT, INSERT, UPDATE, DELETE` hanya kepada `service_role` (plus policy `to service_role`).
-- Seluruh operasi baca/tulis database dari aplikasi web wajib melewati **Next.js Route Handlers / Server Actions** yang sudah terlindungi CEO PIN Gate (`web/src/proxy.ts` + validasi sesi server), lalu mengakses database melalui `createSupabaseAdminClient()` (`web/src/lib/supabase/server.ts`) menggunakan `SUPABASE_SERVICE_ROLE_KEY`.
+- Seluruh operasi baca/tulis database dari aplikasi web wajib melewati **Next.js Route Handlers / Server Actions** yang sudah terlindungi CEO PIN Gate (`web/src/proxy.ts` + validasi sesi server), lalu mengakses database melalui `createSupabaseAdminClient()` (`web/src/lib/supabase/server.ts`) menggunakan `SUPABASE_SECRET_KEY` (atau fallback `SUPABASE_SERVICE_ROLE_KEY`).
 
 ### Keputusan Arsitektur untuk Phase 1D.2 (Live Realtime)
 Karena `anon` diblokir oleh RLS (demi keamanan), browser client tidak akan menerima event `postgres_changes` dari Supabase Realtime secara langsung sebelum kita memilih salah satu dari dua opsi aman berikut di **Phase 1D.2**:
