@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="512" height="512" shape-rendering="crispEdges">
+  <rect width="16" height="16" fill="#2b211a"/>
+  <rect x="1" y="1" width="14" height="14" fill="#f5e6c8"/>
+  <rect x="2" y="2" width="12" height="12" fill="#3d2f24"/>
+  <!-- Pixel Roof -->
+  <rect x="3" y="4" width="10" height="2" fill="#e0533c"/>
+  <rect x="4" y="3" width="8" height="1" fill="#f27457"/>
+  <!-- Studio Wall -->
+  <rect x="4" y="6" width="8" height="6" fill="#fdf3dc"/>
+  <!-- Windows & Door -->
+  <rect x="5" y="7" width="2" height="2" fill="#3da5d9"/>
+  <rect x="9" y="7" width="2" height="2" fill="#3da5d9"/>
+  <rect x="7" y="9" width="2" height="3" fill="#c98a3a"/>
+  <!-- Gold Star Badge -->
+  <rect x="7" y="4" width="2" height="1" fill="#f7c948"/>
+</svg>
