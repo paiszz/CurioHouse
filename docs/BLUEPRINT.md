@@ -80,6 +80,8 @@ Semua panggilan AI di `web/src/lib/ai/router.ts` dibungkus dalam satu fungsi ter
 4. **`agent_states`**: Status *real-time* 6 karyawan untuk animasi kantor Kairosoft (`agent_id`, `name`, `state`: `idle | working | on_fire | waiting_approval | error`, `bubble_text`, `current_episode_id`, `updated_at`).
 5. **`worker_jobs`**: Antrean tugas untuk laptop worker (`id`, `episode_id`, `job_type`: `yt_dlp | audio | render`, `payload_json`, `status`, `logs`, `created_at`).
 
+*Skema SQL *version-controlled*, kebijakan RLS default-deny, seed fondasi, dan panduan eksekusi tersedia di `supabase/migrations/`, `supabase/seed.sql`, serta [docs/SUPABASE_SETUP.md](./SUPABASE_SETUP.md).*
+
 ---
 
 ## 6. Struktur Folder Proyek (Monorepo)

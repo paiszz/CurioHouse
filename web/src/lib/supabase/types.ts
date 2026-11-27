@@ -1,0 +1,267 @@
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[];
+
+export type ChannelStyleType = "hybrid_25d" | "documentary_collage";
+export type IdeaStatus = "new" | "selected" | "used" | "rejected";
+export type EpisodeStatus =
+  | "draft"
+  | "researching"
+  | "scripting"
+  | "storyboarding"
+  | "waiting_script_approval"
+  | "producing_audio"
+  | "rendering"
+  | "waiting_final_approval"
+  | "approved"
+  | "published"
+  | "error";
+export type DbAgentId =
+  | "boss"
+  | "nolan"
+  | "tifa"
+  | "rohan"
+  | "marika"
+  | "ekko"
+  | "evelyn";
+export type DbAgentState =
+  | "idle"
+  | "working"
+  | "on_fire"
+  | "waiting_approval"
+  | "done"
+  | "error";
+export type WorkerJobType = "yt_dlp" | "audio" | "render";
+export type WorkerJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface Database {
+  public: {
+    Tables: {
+      channels: {
+        Row: {
+          id: string;
+          slug: string;
+          name: string;
+          style_type: ChannelStyleType;
+          tone_prompt: string;
+          voice_id: string;
+          character_manifest_json: Json;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          slug: string;
+          name: string;
+          style_type: ChannelStyleType;
+          tone_prompt: string;
+          voice_id: string;
+          character_manifest_json?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          slug?: string;
+          name?: string;
+          style_type?: ChannelStyleType;
+          tone_prompt?: string;
+          voice_id?: string;
+          character_manifest_json?: Json;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      ideas_ledger: {
+        Row: {
+          id: string;
+          channel_id: string;
+          title: string;
+          summary: string;
+          source_url: string | null;
+          status: IdeaStatus;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          channel_id: string;
+          title: string;
+          summary?: string;
+          source_url?: string | null;
+          status?: IdeaStatus;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          channel_id?: string;
+          title?: string;
+          summary?: string;
+          source_url?: string | null;
+          status?: IdeaStatus;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "ideas_ledger_channel_id_fkey";
+            columns: ["channel_id"];
+            isOneToOne: false;
+            referencedRelation: "channels";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      episodes: {
+        Row: {
+          id: string;
+          channel_id: string;
+          episode_number: number;
+          status: EpisodeStatus;
+          hooks_json: Json;
+          selected_script: string | null;
+          storyboard_json: Json;
+          captions_json: Json;
+          audio_url: string | null;
+          video_url: string | null;
+          hook_score: number;
+          hype_score: number;
+          error_count: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          channel_id: string;
+          episode_number: number;
+          status?: EpisodeStatus;
+          hooks_json?: Json;
+          selected_script?: string | null;
+          storyboard_json?: Json;
+          captions_json?: Json;
+          audio_url?: string | null;
+          video_url?: string | null;
+          hook_score?: number;
+          hype_score?: number;
+          error_count?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          channel_id?: string;
+          episode_number?: number;
+          status?: EpisodeStatus;
+          hooks_json?: Json;
+          selected_script?: string | null;
+          storyboard_json?: Json;
+          captions_json?: Json;
+          audio_url?: string | null;
+          video_url?: string | null;
+          hook_score?: number;
+          hype_score?: number;
+          error_count?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "episodes_channel_id_fkey";
+            columns: ["channel_id"];
+            isOneToOne: false;
+            referencedRelation: "channels";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      agent_states: {
+        Row: {
+          agent_id: DbAgentId;
+          name: string;
+          state: DbAgentState;
+          bubble_text: string;
+          current_episode_id: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          agent_id: DbAgentId;
+          name: string;
+          state?: DbAgentState;
+          bubble_text?: string;
+          current_episode_id?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          agent_id?: DbAgentId;
+          name?: string;
+          state?: DbAgentState;
+          bubble_text?: string;
+          current_episode_id?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "agent_states_current_episode_id_fkey";
+            columns: ["current_episode_id"];
+            isOneToOne: false;
+            referencedRelation: "episodes";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      worker_jobs: {
+        Row: {
+          id: string;
+          episode_id: string;
+          job_type: WorkerJobType;
+          payload_json: Json;
+          status: WorkerJobStatus;
+          logs: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          episode_id: string;
+          job_type: WorkerJobType;
+          payload_json?: Json;
+          status?: WorkerJobStatus;
+          logs?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          episode_id?: string;
+          job_type?: WorkerJobType;
+          payload_json?: Json;
+          status?: WorkerJobStatus;
+          logs?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "worker_jobs_episode_id_fkey";
+            columns: ["episode_id"];
+            isOneToOne: false;
+            referencedRelation: "episodes";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+    };
+    Views: Record<string, never>;
+    Functions: Record<string, never>;
+    Enums: Record<string, never>;
+    CompositeTypes: Record<string, never>;
+  };
+}
