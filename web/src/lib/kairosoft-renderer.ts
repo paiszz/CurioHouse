@@ -8,34 +8,110 @@ export interface Point2D {
   y: number;
 }
 
+/**
+ * Unified 2:1 isometric grid projection.
+ * +u moves down-right (+16x, +8y), +v moves down-left (-16x, +8y).
+ * (u=0, v=0) is the exact floor apex at (160, 56).
+ */
+export function isoToScreen(u: number, v: number): Point2D {
+  return {
+    x: Math.round(160 + (u - v) * 16),
+    y: Math.round(56 + (u + v) * 8),
+  };
+}
+
 export interface DeskAnchor {
   id: AgentId;
-  /** Seated character anchor (feet center) */
-  seatX: number;
-  seatY: number;
-  /** Facing direction while seated: 1 = facing right-down, -1 = facing left-down */
+  seatU: number;
+  seatV: number;
+  deskU: number;
+  deskV: number;
+  /** Facing direction: 1 = down-right (+u), -1 = down-left (+v) */
   seatFacing: 1 | -1;
   deskType: "boss" | "standard" | "counter";
+  shortLabel: string;
 }
 
 export const DESK_ANCHORS: Record<AgentId, DeskAnchor> = {
-  boss: { id: "boss", seatX: 196, seatY: 94, seatFacing: -1, deskType: "boss" },
-  nolan: { id: "nolan", seatX: 88, seatY: 128, seatFacing: 1, deskType: "standard" },
-  tifa: { id: "tifa", seatX: 126, seatY: 148, seatFacing: -1, deskType: "standard" },
-  rohan: { id: "rohan", seatX: 176, seatY: 170, seatFacing: 1, deskType: "standard" },
-  marika: { id: "marika", seatX: 214, seatY: 152, seatFacing: -1, deskType: "standard" },
-  ekko: { id: "ekko", seatX: 244, seatY: 186, seatFacing: -1, deskType: "standard" },
-  evelyn: { id: "evelyn", seatX: 98, seatY: 204, seatFacing: 1, deskType: "counter" },
+  boss: {
+    id: "boss",
+    seatU: 2.2,
+    seatV: 1.7,
+    deskU: 2.2,
+    deskV: 2.8,
+    seatFacing: -1,
+    deskType: "boss",
+    shortLabel: "BOS",
+  },
+  nolan: {
+    id: "nolan",
+    seatU: 2.4,
+    seatV: 5.4,
+    deskU: 3.4,
+    deskV: 5.4,
+    seatFacing: 1,
+    deskType: "standard",
+    shortLabel: "Nolan",
+  },
+  tifa: {
+    id: "tifa",
+    seatU: 2.4,
+    seatV: 7.2,
+    deskU: 3.4,
+    deskV: 7.2,
+    seatFacing: 1,
+    deskType: "standard",
+    shortLabel: "Tifa",
+  },
+  marika: {
+    id: "marika",
+    seatU: 6.3,
+    seatV: 5.1,
+    deskU: 6.3,
+    deskV: 6.1,
+    seatFacing: -1,
+    deskType: "standard",
+    shortLabel: "Marika",
+  },
+  rohan: {
+    id: "rohan",
+    seatU: 6.3,
+    seatV: 7.2,
+    deskU: 6.3,
+    deskV: 8.2,
+    seatFacing: -1,
+    deskType: "standard",
+    shortLabel: "Rohan",
+  },
+  ekko: {
+    id: "ekko",
+    seatU: 8.4,
+    seatV: 6.2,
+    deskU: 8.4,
+    deskV: 7.2,
+    seatFacing: -1,
+    deskType: "standard",
+    shortLabel: "Ekko",
+  },
+  evelyn: {
+    id: "evelyn",
+    seatU: 5.5,
+    seatV: 10.6,
+    deskU: 5.5,
+    deskV: 11.7,
+    seatFacing: -1,
+    deskType: "counter",
+    shortLabel: "Evelyn",
+  },
 };
 
 export const ROAM_WAYPOINTS: Record<string, Point2D> = {
-  vending: { x: 48, y: 126 },
-  aisleCenter: { x: 154, y: 120 },
-  lounge: { x: 246, y: 136 },
-  entrance: { x: 46, y: 192 },
-  bossFront: { x: 172, y: 112 },
-  podLeftMid: { x: 112, y: 162 },
-  podRightMid: { x: 202, y: 194 },
+  vendingFront: isoToScreen(1.7, 7.9),
+  aisleCenter: isoToScreen(4.7, 5.2),
+  loungeFront: isoToScreen(7.5, 3.6),
+  lobbyCenter: isoToScreen(3.3, 10.8),
+  bossFront: isoToScreen(3.6, 2.7),
+  podGap: isoToScreen(5.1, 8.6),
 };
 
 export interface LiveActor {
@@ -54,8 +130,7 @@ export interface FloatingStat {
   y: number;
   text: string;
   color: string;
-  icon: "idea" | "fire" | "art" | "note" | "render" | "heart";
-  age: number; // 0..1
+  age: number;
 }
 
 function px(
@@ -77,9 +152,9 @@ function poly(
   stroke?: string
 ) {
   ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
+  ctx.moveTo(Math.round(pts[0][0]), Math.round(pts[0][1]));
   for (let i = 1; i < pts.length; i++) {
-    ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.lineTo(Math.round(pts[i][0]), Math.round(pts[i][1]));
   }
   ctx.closePath();
   ctx.fillStyle = fill;
@@ -91,6 +166,62 @@ function poly(
   }
 }
 
+/** Draw an isometric box given grid top-face bounds [u0..u1, v0..v1] and height */
+function drawIsoBox(
+  ctx: CanvasRenderingContext2D,
+  u0: number,
+  u1: number,
+  v0: number,
+  v1: number,
+  heightPx: number,
+  topColor: string,
+  leftColor: string,
+  rightColor: string,
+  outline = "#2b211a"
+) {
+  const pTop = isoToScreen(u0, v0);
+  const pRight = isoToScreen(u1, v0);
+  const pBottom = isoToScreen(u1, v1);
+  const pLeft = isoToScreen(u0, v1);
+
+  // Top face (raised by heightPx)
+  poly(
+    ctx,
+    [
+      [pTop.x, pTop.y - heightPx],
+      [pRight.x, pRight.y - heightPx],
+      [pBottom.x, pBottom.y - heightPx],
+      [pLeft.x, pLeft.y - heightPx],
+    ],
+    topColor,
+    outline
+  );
+  // Left-front face (v1 edge)
+  poly(
+    ctx,
+    [
+      [pLeft.x, pLeft.y - heightPx],
+      [pBottom.x, pBottom.y - heightPx],
+      [pBottom.x, pBottom.y],
+      [pLeft.x, pLeft.y],
+    ],
+    leftColor,
+    outline
+  );
+  // Right-front face (u1 edge)
+  poly(
+    ctx,
+    [
+      [pBottom.x, pBottom.y - heightPx],
+      [pRight.x, pRight.y - heightPx],
+      [pRight.x, pRight.y],
+      [pBottom.x, pBottom.y],
+    ],
+    rightColor,
+    outline
+  );
+}
+
 /** Draw the zoomed-in edge-to-edge Kairosoft isometric office room */
 export function drawOfficeRoom(
   ctx: CanvasRenderingContext2D,
@@ -99,179 +230,204 @@ export function drawOfficeRoom(
 ) {
   const isNoir = slug === "lunavault";
 
-  // 1. Sky + City Skyline backdrop at top corners
-  px(ctx, 0, 0, CANVAS_W, 110, isNoir ? "#1c2038" : "#89e0f5");
-  // Distant pixel clouds / stars
+  // 1. Sky + City Skyline backdrop above walls
+  px(ctx, 0, 0, CANVAS_W, 140, isNoir ? "#1c2038" : "#8ce2f7");
   if (isNoir) {
-    px(ctx, 22, 16, 2, 2, "#f7c948");
-    px(ctx, 74, 10, 2, 2, "#fdf3dc");
+    px(ctx, 26, 16, 2, 2, "#f7c948");
+    px(ctx, 74, 12, 2, 2, "#fdf3dc");
     px(ctx, 248, 14, 2, 2, "#f7c948");
     px(ctx, 294, 24, 2, 2, "#fdf3dc");
   } else {
-    px(ctx, 18, 14, 26, 5, "#d8f8ff");
-    px(ctx, 24, 11, 14, 4, "#ffffff");
-    px(ctx, 242, 12, 30, 5, "#d8f8ff");
-    px(ctx, 250, 9, 16, 4, "#ffffff");
+    px(ctx, 20, 16, 26, 5, "#d8f8ff");
+    px(ctx, 26, 13, 14, 4, "#ffffff");
+    px(ctx, 246, 14, 30, 5, "#d8f8ff");
+    px(ctx, 254, 11, 16, 4, "#ffffff");
   }
 
-  // City skyline silhouettes behind the walls
   const skyColor = isNoir ? "#2d3254" : "#67c3d8";
   const buildings: [number, number, number, number][] = [
-    [4, 40, 16, 42],
-    [22, 32, 18, 50],
-    [44, 44, 14, 38],
-    [62, 26, 20, 56],
-    [88, 36, 16, 46],
-    [224, 32, 18, 50],
-    [246, 24, 22, 58],
-    [272, 38, 16, 44],
-    [292, 30, 24, 52],
+    [4, 42, 16, 58],
+    [22, 34, 18, 66],
+    [44, 46, 14, 54],
+    [62, 28, 20, 72],
+    [88, 38, 16, 62],
+    [224, 34, 18, 66],
+    [246, 26, 22, 74],
+    [272, 40, 16, 60],
+    [292, 32, 24, 68],
   ];
   for (const [bx, by, bw, bh] of buildings) {
     px(ctx, bx, by, bw, bh, skyColor);
   }
 
-  // 2. Main Carpeted Isometric Floor (fills entire lower viewport edge-to-edge!)
-  px(ctx, 0, 88, CANVAS_W, CANVAS_H - 88, isNoir ? "#5a4942" : "#8c694a");
+  // 2. Carpeted Floor Polygon — exact match to wall bases (0,136)->(160,56)->(320,136) -> ZERO sky leaks!
+  const floorPolygon: [number, number][] = [
+    [0, 136],
+    [160, 56],
+    [320, 136],
+    [320, CANVAS_H],
+    [0, CANVAS_H],
+  ];
 
-  // Subtle isometric carpet diamond weave & dither dots (warm Game Dev Story floor)
-  ctx.strokeStyle = isNoir ? "rgba(42,32,29,0.42)" : "rgba(104,74,48,0.45)";
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(floorPolygon[0][0], floorPolygon[0][1]);
+  for (let i = 1; i < floorPolygon.length; i++) {
+    ctx.lineTo(floorPolygon[i][0], floorPolygon[i][1]);
+  }
+  ctx.closePath();
+  ctx.fillStyle = isNoir ? "#5a4942" : "#8c694a";
+  ctx.fill();
+  ctx.clip();
+
+  // Isometric carpet grid aligned to (u, v)
+  ctx.strokeStyle = isNoir ? "rgba(42,32,29,0.45)" : "rgba(104,74,48,0.42)";
   ctx.lineWidth = 1;
-  for (let i = -8; i <= 14; i++) {
+  for (let i = 0; i <= 18; i++) {
+    const uA = isoToScreen(i, 0);
+    const uB = isoToScreen(i, 18);
     ctx.beginPath();
-    ctx.moveTo(i * 32, 84);
-    ctx.lineTo(i * 32 + 240, 204);
+    ctx.moveTo(uA.x, uA.y);
+    ctx.lineTo(uB.x, uB.y);
     ctx.stroke();
 
+    const vA = isoToScreen(0, i);
+    const vB = isoToScreen(18, i);
     ctx.beginPath();
-    ctx.moveTo(i * 32 + 120, 84);
-    ctx.lineTo(i * 32 - 120, 204);
+    ctx.moveTo(vA.x, vA.y);
+    ctx.lineTo(vB.x, vB.y);
     ctx.stroke();
   }
 
-  // Subtle pixel floor speckle
+  // Subtle floor weave pixels
   const dotColor = isNoir ? "#6c5950" : "#9c7856";
-  for (let y = 104; y < CANVAS_H; y += 10) {
-    for (let x = (y % 20 === 0 ? 6 : 14); x < CANVAS_W; x += 18) {
+  for (let y = 72; y < CANVAS_H; y += 10) {
+    for (let x = y % 20 === 0 ? 6 : 14; x < CANVAS_W; x += 18) {
       px(ctx, x, y, 1, 1, dotColor);
     }
   }
 
-  // 3. Tiled Entrance Lobby Floor (Bottom-Left, just like Game Dev Story!)
-  poly(
-    ctx,
-    [
-      [0, 174],
-      [62, 144],
-      [112, 170],
-      [48, 258],
-      [0, 258],
-    ],
-    "#b8bec4",
-    "#6c727a"
-  );
-  // Checkered lobby tiles
-  for (let row = 0; row < 6; row++) {
-    for (let col = 0; col < 5; col++) {
-      if ((row + col) % 2 === 0) {
-        const tx = 8 + col * 16 - row * 6;
-        const ty = 176 + row * 12 + col * 6;
-        if (tx >= -8 && tx < 94 && ty >= 152 && ty < 252) {
-          poly(
-            ctx,
-            [
-              [tx, ty],
-              [tx + 12, ty - 6],
-              [tx + 24, ty],
-              [tx + 12, ty + 6],
-            ],
-            "#99a0a8"
-          );
-        }
+  // 3. Checkered Entrance Lobby Floor (clipped cleanly inside iso bounds!)
+  const l0 = isoToScreen(0, 9.0);
+  const l1 = isoToScreen(4.3, 9.0);
+  const l2 = isoToScreen(4.3, 15.2);
+  const l3 = isoToScreen(0, 15.2);
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(l0.x, l0.y);
+  ctx.lineTo(l1.x, l1.y);
+  ctx.lineTo(l2.x, l2.y);
+  ctx.lineTo(l3.x, l3.y);
+  ctx.closePath();
+  ctx.fillStyle = "#bcc2c9";
+  ctx.fill();
+  ctx.clip();
+
+  for (let u = 0; u < 5; u++) {
+    for (let v = 9; v < 16; v++) {
+      if ((u + v) % 2 === 0) {
+        const t0 = isoToScreen(u, v);
+        const t1 = isoToScreen(u + 1, v);
+        const t2 = isoToScreen(u + 1, v + 1);
+        const t3 = isoToScreen(u, v + 1);
+        poly(
+          ctx,
+          [
+            [t0.x, t0.y],
+            [t1.x, t1.y],
+            [t2.x, t2.y],
+            [t3.x, t3.y],
+          ],
+          "#98a0a8"
+        );
       }
     }
   }
+  ctx.restore();
+  // Crisp lobby border edge
+  ctx.strokeStyle = "#5b5146";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(l0.x, l0.y);
+  ctx.lineTo(l1.x, l1.y);
+  ctx.lineTo(l2.x, l2.y);
+  ctx.stroke();
 
-  // 4. Left & Right Isometric Walls with thick Kairosoft top trim
-  // Left wall
+  ctx.restore(); // end floor clip
+
+  // 4. Left & Right Isometric Walls (exact apex at 160,56)
   poly(
     ctx,
     [
-      [0, 134],
-      [158, 56],
-      [158, 18],
-      [0, 96],
+      [0, 136],
+      [160, 56],
+      [160, 18],
+      [0, 98],
     ],
     isNoir ? "#3a3545" : "#d8ccb8",
     "#2b211a"
   );
-  // Left wall top cap
   poly(
     ctx,
     [
-      [0, 96],
-      [158, 18],
-      [158, 12],
-      [0, 90],
+      [0, 98],
+      [160, 18],
+      [160, 12],
+      [0, 92],
     ],
     isNoir ? "#524a61" : "#f5ece0",
     "#2b211a"
   );
-  // Left wall baseboard
   poly(
     ctx,
     [
-      [0, 134],
-      [158, 56],
-      [158, 49],
-      [0, 127],
+      [0, 136],
+      [160, 56],
+      [160, 49],
+      [0, 129],
     ],
     isNoir ? "#231e2b" : "#8b7258"
   );
 
-  // Right wall
   poly(
     ctx,
     [
-      [158, 56],
+      [160, 56],
       [320, 136],
       [320, 98],
-      [158, 18],
+      [160, 18],
     ],
     isNoir ? "#2d2838" : "#c5b7a0",
     "#2b211a"
   );
-  // Right wall top cap
   poly(
     ctx,
     [
-      [158, 18],
+      [160, 18],
       [320, 98],
       [320, 92],
-      [158, 12],
+      [160, 12],
     ],
     isNoir ? "#463f54" : "#ece0ce",
     "#2b211a"
   );
-  // Right wall baseboard
   poly(
     ctx,
     [
-      [158, 56],
+      [160, 56],
       [320, 136],
       [320, 129],
-      [158, 49],
+      [160, 49],
     ],
     isNoir ? "#1c1824" : "#755f49"
   );
 
-  // 5. Panoramic Pixel Windows along BOTH upper walls!
+  // 5. Panoramic Pixel Windows along BOTH walls
   const winGlass = isNoir ? "#35446b" : "#99e2f5";
   const winHighlight = isNoir ? "#4b5e8f" : "#d9f7ff";
-  // Left wall windows (3 panes)
   for (let i = 0; i < 3; i++) {
-    const x1 = 56 + i * 30;
-    const y1 = 80 - i * 15;
+    const x1 = 54 + i * 32;
+    const y1 = 81 - i * 16;
     poly(
       ctx,
       [
@@ -294,10 +450,9 @@ export function drawOfficeRoom(
       winHighlight
     );
   }
-  // Right wall windows (4 panes)
   for (let i = 0; i < 4; i++) {
-    const x1 = 172 + i * 32;
-    const y1 = 36 + i * 16;
+    const x1 = 172 + i * 33;
+    const y1 = 36 + i * 16.5;
     poly(
       ctx,
       [
@@ -321,379 +476,233 @@ export function drawOfficeRoom(
     );
   }
 
-  // 6. Strategy Whiteboard behind Boss (just like Game Dev Story!)
+  // 6. Strategy Whiteboard (mounted cleanly to the left of Boss!)
   poly(
     ctx,
     [
-      [112, 66],
-      [158, 43],
-      [158, 70],
-      [112, 93],
+      [96, 74],
+      [142, 51],
+      [142, 77],
+      [96, 100],
     ],
     "#f8fafc",
     "#334155"
   );
-  // Whiteboard stand legs
-  px(ctx, 114, 92, 2, 10, "#475569");
-  px(ctx, 154, 72, 2, 10, "#475569");
-  // Red & blue chart lines on whiteboard
-  px(ctx, 120, 72, 14, 2, "#e0533c");
-  px(ctx, 126, 76, 18, 2, "#3da5d9");
-  px(ctx, 138, 60, 12, 2, "#e0533c");
-  px(ctx, 122, 82, 10, 2, "#3fa35b");
+  px(ctx, 98, 99, 2, 9, "#475569");
+  px(ctx, 138, 79, 2, 9, "#475569");
+  px(ctx, 104, 80, 14, 2, "#e0533c");
+  px(ctx, 110, 84, 18, 2, "#3da5d9");
+  px(ctx, 122, 68, 12, 2, "#e0533c");
+  px(ctx, 106, 90, 10, 2, "#3fa35b");
 
-  // 7. Red Vending Machine (Far-Left wall, iconic Game Dev Story prop!)
+  // 7. Red Vending Machine (hugging left wall at u=0.2, v=8.0)
+  drawIsoBox(ctx, 0.2, 1.0, 7.6, 9.0, 24, "#f26b55", "#e0533c", "#b83823");
+  // Vending front glass on right-facing edge (u1)
+  const vmTop = isoToScreen(1.0, 7.6);
   poly(
     ctx,
     [
-      [4, 108],
-      [28, 96],
-      [28, 128],
-      [4, 140],
-    ],
-    "#e0533c",
-    "#2b211a"
-  );
-  // Vending display window
-  poly(
-    ctx,
-    [
-      [8, 112],
-      [24, 104],
-      [24, 118],
-      [8, 126],
+      [vmTop.x + 1, vmTop.y - 20],
+      [vmTop.x - 16, vmTop.y - 12],
+      [vmTop.x - 16, vmTop.y + 1],
+      [vmTop.x + 1, vmTop.y - 7],
     ],
     "#fdf3dc",
     "#2b211a"
   );
-  // Tiny colorful drink cans inside vending machine
-  px(ctx, 10, 114, 3, 4, "#3da5d9");
-  px(ctx, 15, 111, 3, 4, "#f7c948");
-  px(ctx, 20, 109, 3, 4, "#3fa35b");
-  px(ctx, 10, 120, 3, 3, "#e0533c");
-  px(ctx, 15, 118, 3, 3, "#9b6bff");
-  // Dispenser slot
-  px(ctx, 12, 129, 10, 4, "#2b211a");
+  // Drinks inside
+  px(ctx, vmTop.x - 13, vmTop.y - 12, 3, 4, "#3da5d9");
+  px(ctx, vmTop.x - 8, vmTop.y - 14, 3, 4, "#f7c948");
+  px(ctx, vmTop.x - 3, vmTop.y - 16, 3, 4, "#3fa35b");
 
-  // 8. Twin Potted Pixel Plants beside vending machine
-  drawPlant(ctx, 34, 118);
-  drawPlant(ctx, 48, 111);
+  // 8. Twin Potted Plants along left wall (u=0.5, v=5.4 & v=6.5)
+  const plant1 = isoToScreen(0.6, 6.4);
+  const plant2 = isoToScreen(0.6, 5.2);
+  drawPlant(ctx, plant1.x - 6, plant1.y - 6);
+  drawPlant(ctx, plant2.x - 6, plant2.y - 6);
 
-  // 9. Trophy & Bookshelf Cabinet on Far-Right Wall
-  poly(
-    ctx,
-    [
-      [272, 112],
-      [314, 133],
-      [314, 152],
-      [272, 131],
-    ],
-    "#5c4636",
-    "#2b211a"
-  );
-  poly(
-    ctx,
-    [
-      [272, 112],
-      [280, 108],
-      [320, 128],
-      [314, 133],
-    ],
-    "#7d604b",
-    "#2b211a"
-  );
-  // Books & Golden Trophy on cabinet
-  px(ctx, 278, 104, 4, 8, "#3fa35b");
-  px(ctx, 283, 106, 4, 7, "#3da5d9");
+  // 9. Trophy & Bookshelf Cabinet along right wall (u=5.5..7.5, v=0.2..1.0)
+  drawIsoBox(ctx, 5.4, 7.6, 0.2, 1.0, 14, "#856a52", "#69513d", "#523d2d");
+  const cabTop = isoToScreen(6.2, 0.6);
+  px(ctx, cabTop.x - 10, cabTop.y - 21, 4, 7, "#3fa35b");
+  px(ctx, cabTop.x - 5, cabTop.y - 19, 4, 6, "#3da5d9");
   // Golden Kairosoft Trophy!
-  px(ctx, 294, 104, 8, 9, "#f7c948");
-  px(ctx, 296, 102, 4, 3, "#fff3a1");
-  px(ctx, 295, 113, 6, 3, "#b47b16");
+  px(ctx, cabTop.x + 4, cabTop.y - 22, 8, 8, "#f7c948");
+  px(ctx, cabTop.x + 6, cabTop.y - 24, 4, 3, "#fff3a1");
+  px(ctx, cabTop.x + 5, cabTop.y - 14, 6, 3, "#b47b16");
 
-  // 10. Lounge Sofa + Coffee Table (Right-Center, just like reference!)
+  // 10. Lounge Sofa + Coffee Table + Bench (cleanly aligned on grid, no overlap!)
   // Back sofa
-  poly(
-    ctx,
-    [
-      [226, 118],
-      [266, 98],
-      [276, 104],
-      [236, 124],
-    ],
-    "#8b6b4d",
-    "#2b211a"
-  );
-  poly(
-    ctx,
-    [
-      [236, 124],
-      [276, 104],
-      [276, 112],
-      [236, 132],
-    ],
-    "#6b4f37",
-    "#2b211a"
-  );
+  drawIsoBox(ctx, 6.8, 8.6, 1.4, 2.2, 8, "#947456", "#755940", "#5e4631");
   // Coffee table with pale blue cloth
-  poly(
-    ctx,
-    [
-      [246, 130],
-      [276, 115],
-      [296, 125],
-      [266, 140],
-    ],
-    "#cfe8f7",
-    "#2b211a"
-  );
-  poly(
-    ctx,
-    [
-      [246, 130],
-      [266, 140],
-      [266, 146],
-      [246, 136],
-    ],
-    "#8fb4c9",
-    "#2b211a"
-  );
+  drawIsoBox(ctx, 7.0, 8.6, 2.5, 3.6, 6, "#d4ecfa", "#9cc0d6", "#7da3ba");
   // Front bench
-  poly(
-    ctx,
-    [
-      [266, 146],
-      [304, 127],
-      [314, 132],
-      [276, 151],
-    ],
-    "#8b6b4d",
-    "#2b211a"
-  );
+  drawIsoBox(ctx, 7.2, 9.0, 3.9, 4.6, 6, "#947456", "#755940", "#5e4631");
 
-  // 11. Umbrella Stand at Entrance (Bottom-Left)
-  px(ctx, 6, 168, 18, 12, "#d8dee4");
-  px(ctx, 5, 167, 20, 2, "#475569");
-  px(ctx, 8, 161, 3, 9, "#e0533c");
-  px(ctx, 13, 160, 3, 10, "#f7c948");
-  px(ctx, 18, 162, 3, 8, "#3da5d9");
+  // 11. Umbrella Stand inside Tiled Lobby (iso(3.0, 11.8))
+  const umb = isoToScreen(3.0, 11.8);
+  px(ctx, umb.x - 8, umb.y - 8, 16, 10, "#dce2e8");
+  px(ctx, umb.x - 9, umb.y - 9, 18, 2, "#475569");
+  px(ctx, umb.x - 6, umb.y - 15, 3, 8, "#e0533c");
+  px(ctx, umb.x - 1, umb.y - 16, 3, 9, "#f7c948");
+  px(ctx, umb.x + 4, umb.y - 14, 3, 7, "#3da5d9");
 
-  // 12. Bottom-Right Bookshelves (Framing lower-right edge)
+  // 12. Bottom-Right Low Bookshelves framing corner
   for (let i = 0; i < 3; i++) {
-    const bx = 250 + i * 24;
-    const by = 236 - i * 12;
-    poly(
+    const uBase = 10.5 + i * 1.4;
+    const vBase = 11.8 - i * 1.4;
+    drawIsoBox(
       ctx,
-      [
-        [bx, by],
-        [bx + 22, by - 11],
-        [bx + 22, by + 10],
-        [bx, by + 21],
-      ],
+      uBase,
+      uBase + 1.3,
+      vBase,
+      vBase + 0.8,
+      14,
+      "#e2d5c1",
       "#6b513e",
-      "#2b211a"
+      "#543e2e"
     );
-    poly(
-      ctx,
-      [
-        [bx, by],
-        [bx + 8, by - 4],
-        [bx + 30, by - 15],
-        [bx + 22, by - 11],
-      ],
-      "#d8cbb8",
-      "#2b211a"
-    );
-    // Colorful binders
-    px(ctx, bx + 4, by - 2, 4, 8, "#f5e6c8");
-    px(ctx, bx + 10, by - 5, 4, 8, "#3da5d9");
-    px(ctx, bx + 16, by - 8, 4, 8, "#e0533c");
+    const bPos = isoToScreen(uBase + 0.6, vBase + 0.4);
+    px(ctx, bPos.x - 6, bPos.y - 11, 3, 7, "#f5e6c8");
+    px(ctx, bPos.x - 1, bPos.y - 12, 3, 7, "#3da5d9");
+    px(ctx, bPos.x + 4, bPos.y - 13, 3, 7, "#e0533c");
   }
 
-  // Animated subtle sunbeam/monitor ambience shimmer
   if (tick % 8 < 4 && !isNoir) {
-    px(ctx, 180, 48, 2, 2, "#ffffff");
+    px(ctx, 184, 52, 2, 2, "#ffffff");
   }
 }
 
 function drawPlant(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  px(ctx, x + 2, y + 6, 8, 6, "#b45309");
-  px(ctx, x + 1, y + 5, 10, 2, "#d97706");
-  px(ctx, x, y - 3, 12, 8, "#2eab57");
-  px(ctx, x + 2, y - 6, 8, 5, "#4ade80");
-  px(ctx, x + 3, y - 2, 3, 3, "#166534");
+  px(ctx, x + 2, y + 4, 8, 6, "#b45309");
+  px(ctx, x + 1, y + 3, 10, 2, "#d97706");
+  px(ctx, x, y - 4, 12, 8, "#2eab57");
+  px(ctx, x + 2, y - 7, 8, 5, "#4ade80");
+  px(ctx, x + 3, y - 3, 3, 3, "#166534");
 }
 
-/** Draw an isometric 2:1 desk with monitor, keyboard, and rolling chair */
+/** Draw an isometric 2:1 desk aligned cleanly on (deskU, deskV) */
 export function drawDesk(
   ctx: CanvasRenderingContext2D,
   anchor: DeskAnchor,
   state: AgentState,
   tick: number
 ) {
-  const { seatX: x, seatY: y, deskType, id } = anchor;
+  const { deskU, deskV, deskType, id } = anchor;
+  const center = isoToScreen(deskU, deskV);
+  const activeScreen = state === "working" || state === "on_fire";
 
   if (deskType === "boss") {
-    // Executive Dark Mahogany Isometric Desk (in front of Boss)
-    poly(
+    drawIsoBox(
       ctx,
-      [
-        [x - 32, y + 2],
-        [x - 4, y - 12],
-        [x + 18, y - 1],
-        [x - 10, y + 13],
-      ],
-      "#9e6b43",
-      "#2b211a"
+      deskU - 0.85,
+      deskU + 0.85,
+      deskV - 0.55,
+      deskV + 0.55,
+      9,
+      "#a67046",
+      "#73492c",
+      "#59361f"
     );
-    // Front face
-    poly(
+    // Boss laptop / gold-trimmed display
+    px(ctx, center.x - 6, center.y - 16, 13, 8, "#1e293b");
+    px(
       ctx,
-      [
-        [x - 32, y + 2],
-        [x - 10, y + 13],
-        [x - 10, y + 23],
-        [x - 32, y + 12],
-      ],
-      "#6e472b",
-      "#2b211a"
+      center.x - 5,
+      center.y - 15,
+      11,
+      6,
+      tick % 4 < 2 ? "#3da5d9" : "#60c3f0"
     );
-    poly(
-      ctx,
-      [
-        [x - 10, y + 13],
-        [x + 18, y - 1],
-        [x + 18, y + 9],
-        [x - 10, y + 23],
-      ],
-      "#573620",
-      "#2b211a"
-    );
-    // Boss Laptop / Gold Monitor
-    px(ctx, x - 16, y - 4, 14, 9, "#1e293b");
-    px(ctx, x - 15, y - 3, 12, 7, tick % 4 < 2 ? "#3da5d9" : "#60c3f0");
-    px(ctx, x - 13, y - 1, 6, 2, "#f7c948");
+    px(ctx, center.x - 3, center.y - 13, 6, 2, "#f7c948");
     return;
   }
 
   if (deskType === "counter") {
-    // Evelyn's White Reception / Social Command Counter (Bottom-Left)
-    poly(
+    // Evelyn's White Social Command Counter
+    drawIsoBox(
       ctx,
-      [
-        [x - 36, y + 8],
-        [x - 6, y - 7],
-        [x + 36, y + 14],
-        [x + 6, y + 29],
-      ],
+      deskU - 1.15,
+      deskU + 1.15,
+      deskV - 0.6,
+      deskV + 0.6,
+      11,
       "#f1f5f9",
-      "#2b211a"
-    );
-    poly(
-      ctx,
-      [
-        [x - 36, y + 8],
-        [x + 6, y + 29],
-        [x + 6, y + 42],
-        [x - 36, y + 21],
-      ],
       "#cbd5e1",
-      "#2b211a"
+      "#94a3b8"
     );
-    poly(
-      ctx,
-      [
-        [x + 6, y + 29],
-        [x + 36, y + 14],
-        [x + 36, y + 27],
-        [x + 6, y + 42],
-      ],
-      "#94a3b8",
-      "#2b211a"
-    );
-    // 4 Social Platform Mini Screens on Counter (YT, TT, IG, FB)
-    px(ctx, x - 22, y + 3, 10, 8, "#1e1b2e");
-    px(ctx, x - 21, y + 4, 4, 6, "#ef4444");
-    px(ctx, x - 17, y + 4, 4, 6, "#22d3ee");
+    // 4 Social Screens on counter (YT, TT, IG, FB)
+    px(ctx, center.x - 16, center.y - 18, 10, 7, "#1e1b2e");
+    px(ctx, center.x - 15, center.y - 17, 4, 5, "#ef4444");
+    px(ctx, center.x - 11, center.y - 17, 4, 5, "#22d3ee");
 
-    px(ctx, x + 8, y + 14, 12, 9, "#1e1b2e");
-    px(ctx, x + 9, y + 15, 5, 7, "#ec4899");
-    px(ctx, x + 14, y + 15, 5, 7, "#3b82f6");
+    px(ctx, center.x + 6, center.y - 15, 10, 7, "#1e1b2e");
+    px(ctx, center.x + 7, center.y - 14, 4, 5, "#ec4899");
+    px(ctx, center.x + 11, center.y - 14, 4, 5, "#3b82f6");
     return;
   }
 
-  // Standard Isometric Studio Desk (paired cluster style)
-  const dx = anchor.seatFacing === 1 ? x + 8 : x - 8;
-  const dy = y + 4;
-
-  // Desk top surface (isometric diamond)
-  poly(
+  // Standard Studio Desk (sized to cluster tightly into pods!)
+  drawIsoBox(
     ctx,
-    [
-      [dx - 20, dy],
-      [dx + 4, dy - 12],
-      [dx + 22, dy - 3],
-      [dx - 2, dy + 9],
-    ],
-    "#c9a278",
-    "#2b211a"
-  );
-  // Left bevel
-  poly(
-    ctx,
-    [
-      [dx - 20, dy],
-      [dx - 2, dy + 9],
-      [dx - 2, dy + 17],
-      [dx - 20, dy + 8],
-    ],
-    "#8b6848",
-    "#2b211a"
-  );
-  // Right bevel
-  poly(
-    ctx,
-    [
-      [dx - 2, dy + 9],
-      [dx + 22, dy - 3],
-      [dx + 22, dy + 5],
-      [dx - 2, dy + 17],
-    ],
-    "#6e5035",
-    "#2b211a"
+    deskU - 0.65,
+    deskU + 0.65,
+    deskV - 0.55,
+    deskV + 0.55,
+    8,
+    "#cfa77c",
+    "#8e6a49",
+    "#705136"
   );
 
-  // Role-specific workstation monitor / equipment
-  const activeScreen = state === "working" || state === "on_fire";
+  // Monitor / Equipment placed cleanly on desk top
   if (id === "marika") {
-    // Audio Mixer with animated EQ bars
-    px(ctx, dx - 6, dy - 6, 14, 8, "#1e293b");
+    px(ctx, center.x - 7, center.y - 14, 14, 7, "#1e293b");
     const h1 = activeScreen ? 2 + (tick % 4) : 2;
     const h2 = activeScreen ? 2 + ((tick + 2) % 4) : 3;
-    px(ctx, dx - 4, dy - h1, 2, h1, "#3fa35b");
-    px(ctx, dx - 1, dy - h2, 2, h2, "#f7c948");
-    px(ctx, dx + 2, dy - h1, 2, h1, "#3da5d9");
-    px(ctx, dx + 5, dy - h2, 2, h2, "#e0533c");
+    px(ctx, center.x - 5, center.y - 8 - h1, 2, h1, "#3fa35b");
+    px(ctx, center.x - 2, center.y - 8 - h2, 2, h2, "#f7c948");
+    px(ctx, center.x + 1, center.y - 8 - h1, 2, h1, "#3da5d9");
+    px(ctx, center.x + 4, center.y - 8 - h2, 2, h2, "#e0533c");
   } else if (id === "ekko") {
-    // Dual Timeline Monitors
-    px(ctx, dx - 11, dy - 11, 11, 9, "#1e293b");
-    px(ctx, dx - 10, dy - 10, 9, 7, "#0f172a");
-    px(ctx, dx - 9, dy - 7, activeScreen ? 4 + (tick % 4) : 6, 2, "#e0533c");
-    px(ctx, dx + 2, dy - 9, 11, 9, "#1e293b");
-    px(ctx, dx + 3, dy - 8, 9, 7, activeScreen ? "#3da5d9" : "#334155");
+    px(ctx, center.x - 11, center.y - 16, 10, 8, "#1e293b");
+    px(ctx, center.x - 10, center.y - 15, 8, 6, "#0f172a");
+    px(
+      ctx,
+      center.x - 9,
+      center.y - 12,
+      activeScreen ? 3 + (tick % 4) : 5,
+      2,
+      "#e0533c"
+    );
+    px(ctx, center.x + 1, center.y - 15, 10, 8, "#1e293b");
+    px(
+      ctx,
+      center.x + 2,
+      center.y - 14,
+      8,
+      6,
+      activeScreen ? "#3da5d9" : "#334155"
+    );
   } else {
-    // Crisp Isometric CRT/LCD Monitor + Keyboard
-    px(ctx, dx - 5, dy - 11, 13, 10, "#334155");
-    px(ctx, dx - 4, dy - 10, 11, 8, activeScreen ? "#60c3f0" : "#475569");
+    px(ctx, center.x - 5, center.y - 16, 11, 8, "#334155");
+    px(
+      ctx,
+      center.x - 4,
+      center.y - 15,
+      9,
+      6,
+      activeScreen ? "#60c3f0" : "#475569"
+    );
     if (activeScreen) {
-      px(ctx, dx - 3, dy - 8, 5 + (tick % 4), 1, "#ffffff");
-      px(ctx, dx - 3, dy - 5, 7, 1, "#f7c948");
+      px(ctx, center.x - 3, center.y - 13, 4 + (tick % 4), 1, "#ffffff");
+      px(ctx, center.x - 3, center.y - 11, 6, 1, "#f7c948");
     }
-    // Keyboard
-    px(ctx, dx - 8, dy + 1, 9, 3, "#e2e8f0");
+    px(ctx, center.x - 6, center.y - 7, 8, 2, "#e2e8f0");
   }
 }
 
-/** Draw huge Kairosoft roaring pixel flame aura (wrapping chair & character!) */
+/** Big Kairosoft roaring pixel flame aura */
 function drawBigOnFireAura(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -701,34 +710,31 @@ function drawBigOnFireAura(
   tick: number
 ) {
   const f = tick % 2;
-  // Outer crimson/orange flames
   const outer: [number, number, number, number][] = [
-    [x - 13, y - 24 + f, 5, 18],
-    [x - 9, y - 31 - f, 6, 26],
-    [x - 3, y - 35 + f, 7, 30],
-    [x + 4, y - 30 - f, 6, 25],
-    [x + 9, y - 22 + f, 5, 17],
-    [x - 11, y - 8, 22, 10],
+    [x - 12, y - 24 + f, 4, 18],
+    [x - 8, y - 30 - f, 5, 25],
+    [x - 3, y - 34 + f, 6, 29],
+    [x + 3, y - 29 - f, 5, 24],
+    [x + 8, y - 22 + f, 4, 17],
+    [x - 10, y - 8, 20, 9],
   ];
   for (const [rx, ry, rw, rh] of outer) {
     px(ctx, rx, ry, rw, rh, "#e03119");
   }
-  // Mid bright orange flames
   const mid: [number, number, number, number][] = [
-    [x - 10, y - 20 - f, 4, 15],
-    [x - 5, y - 29 + f, 10, 24],
-    [x + 5, y - 23 - f, 5, 18],
+    [x - 9, y - 20 - f, 4, 14],
+    [x - 4, y - 28 + f, 9, 23],
+    [x + 4, y - 23 - f, 4, 17],
   ];
   for (const [rx, ry, rw, rh] of mid) {
     px(ctx, rx, ry, rw, rh, "#ff7b1a");
   }
-  // Inner yellow sparks
-  px(ctx, x - 3, y - 24 - f, 6, 12, "#ffd43b");
-  px(ctx, x - 8, y - 14 + f, 3, 6, "#fff3a1");
-  px(ctx, x + 6, y - 16 - f, 3, 6, "#fff3a1");
+  px(ctx, x - 3, y - 23 - f, 6, 11, "#ffd43b");
+  px(ctx, x - 7, y - 14 + f, 3, 5, "#fff3a1");
+  px(ctx, x + 5, y - 16 - f, 3, 5, "#fff3a1");
 }
 
-/** Draw chunky Kairosoft chibi pixel character (approx 16x22 px native) */
+/** Draw chunky Kairosoft chibi pixel character + crisp mini nameplate */
 export function drawCharacter(
   ctx: CanvasRenderingContext2D,
   actor: LiveActor,
@@ -737,60 +743,48 @@ export function drawCharacter(
 ) {
   const x = Math.round(actor.x);
   const y = Math.round(actor.y);
-  const isWorking = !actor.isWalking && (actor.state === "working" || actor.state === "on_fire");
+  const isWorking =
+    !actor.isWalking &&
+    (actor.state === "working" || actor.state === "on_fire");
   const isOnFire = !actor.isWalking && actor.state === "on_fire";
 
-  // Selection golden diamond under feet
   if (isSelected) {
     poly(
       ctx,
       [
-        [x, y - 4],
-        [x + 14, y + 3],
-        [x, y + 10],
-        [x - 14, y + 3],
+        [x, y - 3],
+        [x + 12, y + 3],
+        [x, y + 9],
+        [x - 12, y + 3],
       ],
-      "rgba(247,201,72,0.38)",
+      "rgba(247,201,72,0.42)",
       "#f7c948"
     );
   }
 
-  // Big roaring Kairosoft flame behind/around character when On Fire!
   if (isOnFire) {
     drawBigOnFireAura(ctx, x, y, tick);
   }
 
   // Rolling office chair behind seated character
   if (!actor.isWalking) {
-    px(ctx, x - 7, y - 11, 14, 11, "#334155");
-    px(ctx, x - 6, y - 10, 12, 8, "#475569");
-    px(ctx, x - 2, y, 4, 4, "#1e293b");
-    px(ctx, x - 6, y + 3, 12, 2, "#1e293b");
+    px(ctx, x - 6, y - 12, 12, 10, "#334155");
+    px(ctx, x - 5, y - 11, 10, 8, "#475569");
+    px(ctx, x - 2, y - 1, 4, 4, "#1e293b");
+    px(ctx, x - 5, y + 2, 10, 2, "#1e293b");
   } else {
-    // Soft shadow when walking
-    px(ctx, x - 6, y + 1, 12, 3, "rgba(25,18,14,0.35)");
+    px(ctx, x - 5, y + 1, 10, 3, "rgba(25,18,14,0.35)");
   }
 
-  // Vertical bobbing when working or walking
-  const bobY = actor.isWalking
-    ? tick % 2 === 0
-      ? -1
-      : 0
-    : isWorking
-      ? tick % 2 === 0
-        ? -1
-        : 0
-      : 0;
-
+  const bobY =
+    actor.isWalking || isWorking ? (tick % 2 === 0 ? -1 : 0) : 0;
   const by = y + bobY;
   const stride = actor.isWalking ? (tick % 2 === 0 ? 1 : -1) : 0;
 
-  // Palette per character matching docs/PRD.md
   const palettes: Record<
     AgentId,
     {
       hair: string;
-      hairAccent?: string;
       skin: string;
       shirt: string;
       accent: string;
@@ -838,7 +832,6 @@ export function drawCharacter(
     },
     ekko: {
       hair: "#f1f5f9",
-      hairAccent: "#e0533c",
       skin: "#d9a06c",
       shirt: "#334155",
       accent: "#e0533c",
@@ -857,38 +850,37 @@ export function drawCharacter(
 
   const p = palettes[actor.id];
 
-  // Legs (animated walk stride!)
+  // Legs
   px(ctx, x - 4, by - 3 + (stride > 0 ? -1 : 0), 3, 5, p.pants);
   px(ctx, x + 1, by - 3 + (stride < 0 ? -1 : 0), 3, 5, p.pants);
 
-  // Torso / Outfit + dark pixel outline
+  // Torso
   px(ctx, x - 6, by - 11, 12, 9, "#2b211a");
   px(ctx, x - 5, by - 10, 10, 7, p.shirt);
   px(ctx, x - 2, by - 10, 4, 7, p.accent);
 
-  // Arms (animated typing when working!)
+  // Arms
   const armOffset = isWorking && tick % 2 === 0 ? -1 : 0;
   px(ctx, x - 7, by - 9 + armOffset, 2, 5, p.shirt);
   px(ctx, x + 5, by - 9 - armOffset, 2, 5, p.shirt);
 
-  // Head + Outline
+  // Head
   px(ctx, x - 6, by - 21, 12, 11, "#2b211a");
   px(ctx, x - 5, by - 20, 10, 9, p.skin);
 
   // Hair
   px(ctx, x - 6, by - 22, 12, 5, p.hair);
   if (actor.id === "tifa" || actor.id === "evelyn" || actor.id === "marika") {
-    // Longer side hair
     px(ctx, x - 6, by - 18, 2, 7, p.hair);
     px(ctx, x + 4, by - 18, 2, 7, p.hair);
   }
 
-  // Eyes (shift slightly toward facing direction!)
+  // Eyes
   const eyeShift = actor.facing === 1 ? 1 : -1;
   px(ctx, x - 3 + eyeShift, by - 15, 2, 2, "#2b211a");
   px(ctx, x + 1 + eyeShift, by - 15, 2, 2, "#2b211a");
 
-  // Signature Accessories
+  // Accessories
   if (p.accessory === "crown") {
     px(ctx, x - 4, by - 25, 8, 3, "#f7c948");
     px(ctx, x - 1, by - 26, 2, 2, "#fff3a1");
@@ -917,7 +909,7 @@ export function drawCharacter(
     px(ctx, x + actor.facing * 7 - 1, by - 11, 3, 4, ic);
   }
 
-  // Boss blinking yellow ! alert when waiting approval
+  // Boss blinking yellow ! alert
   if (actor.id === "boss" && actor.state === "waiting_approval") {
     const blinkY = tick % 4 < 2 ? -35 : -33;
     px(ctx, x - 4, by + blinkY, 9, 10, "#2b211a");
@@ -927,24 +919,49 @@ export function drawCharacter(
   }
 }
 
+/** Crisp pixel nameplate drawn above/below cleanly in top pass */
+export function drawNameplate(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  isSelected: boolean
+) {
+  ctx.font = "bold 7px monospace";
+  const textW = ctx.measureText(label).width;
+  const boxW = Math.ceil(textW) + 6;
+  const bx = Math.round(x - boxW / 2);
+  const by = Math.round(y + 5);
+
+  px(ctx, bx - 1, by - 1, boxW + 2, 10, "#2b211a");
+  px(
+    ctx,
+    bx,
+    by,
+    boxW,
+    8,
+    isSelected ? "#f7c948" : "#2b211a"
+  );
+  ctx.fillStyle = isSelected ? "#2b211a" : "#fdf3dc";
+  ctx.fillText(label, bx + 3, by + 6);
+}
+
 /** Draw Kairosoft floating stat popup (+2, +3, +7 with tiny pixel icon) */
 export function drawFloatingStat(
   ctx: CanvasRenderingContext2D,
   stat: FloatingStat
 ) {
   const x = Math.round(stat.x);
-  const y = Math.round(stat.y - stat.age * 18);
+  const y = Math.round(stat.y - stat.age * 16);
   const alpha = stat.age > 0.75 ? Math.max(0, 1 - (stat.age - 0.75) * 4) : 1;
 
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // Tiny pixel badge icon
   px(ctx, x - 11, y - 5, 7, 7, "#2b211a");
   px(ctx, x - 10, y - 4, 5, 5, stat.color);
   px(ctx, x - 9, y - 3, 2, 2, "#ffffff");
 
-  // Crisp pixel number with dark outline
   ctx.font = "bold 8px monospace";
   ctx.fillStyle = "#2b211a";
   ctx.fillText(stat.text, x - 1, y + 2);

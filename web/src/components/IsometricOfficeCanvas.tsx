@@ -1,10 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type {
-  AgentId,
-  ChannelSimulationData,
-} from "@/lib/studio-mock";
+import type { AgentId, ChannelSimulationData } from "@/lib/studio-mock";
 import {
   CANVAS_H,
   CANVAS_W,
@@ -13,7 +10,9 @@ import {
   drawCharacter,
   drawDesk,
   drawFloatingStat,
+  drawNameplate,
   drawOfficeRoom,
+  isoToScreen,
   type FloatingStat,
   type LiveActor,
   type Point2D,
@@ -53,37 +52,44 @@ const ALL_AGENTS: AgentId[] = [
 ];
 
 const ROAM_SPOTS: Point2D[] = [
-  ROAM_WAYPOINTS.vending,
+  ROAM_WAYPOINTS.vendingFront,
   ROAM_WAYPOINTS.aisleCenter,
-  ROAM_WAYPOINTS.lounge,
-  ROAM_WAYPOINTS.entrance,
-  ROAM_WAYPOINTS.podLeftMid,
-  ROAM_WAYPOINTS.podRightMid,
+  ROAM_WAYPOINTS.loungeFront,
+  ROAM_WAYPOINTS.lobbyCenter,
+  ROAM_WAYPOINTS.podGap,
 ];
 
-const STAT_META: Record<
-  AgentId,
-  { text: string; color: string; icon: FloatingStat["icon"] }
-> = {
-  boss: { text: "+1", color: "#f7c948", icon: "idea" },
-  nolan: { text: "+3", color: "#3da5d9", icon: "idea" },
-  tifa: { text: "+7", color: "#ff5a1f", icon: "fire" },
-  rohan: { text: "+2", color: "#3fa35b", icon: "art" },
-  marika: { text: "+4", color: "#f7c948", icon: "note" },
-  ekko: { text: "+5", color: "#ff7b1a", icon: "render" },
-  evelyn: { text: "+2", color: "#c084fc", icon: "heart" },
+const STAT_META: Record<AgentId, { text: string; color: string }> = {
+  boss: { text: "+1", color: "#f7c948" },
+  nolan: { text: "+3", color: "#3da5d9" },
+  tifa: { text: "+7", color: "#ff5a1f" },
+  rohan: { text: "+2", color: "#3fa35b" },
+  marika: { text: "+4", color: "#f7c948" },
+  ekko: { text: "+5", color: "#ff7b1a" },
+  evelyn: { text: "+2", color: "#c084fc" },
 };
+
+function getSeatScreen(id: AgentId): Point2D {
+  const a = DESK_ANCHORS[id];
+  return isoToScreen(a.seatU, a.seatV);
+}
+
+function getDeskScreen(id: AgentId): Point2D {
+  const a = DESK_ANCHORS[id];
+  return isoToScreen(a.deskU, a.deskV);
+}
 
 function createInitialBrains(): Record<AgentId, ActorBrain> {
   const result = {} as Record<AgentId, ActorBrain>;
   for (const id of ALL_AGENTS) {
     const a = DESK_ANCHORS[id];
+    const seat = getSeatScreen(id);
     result[id] = {
-      x: a.seatX,
-      y: a.seatY,
+      x: seat.x,
+      y: seat.y,
       facing: a.seatFacing,
       waypoints: [],
-      pauseTicks: 18 + Math.floor(Math.random() * 40),
+      pauseTicks: 22 + Math.floor(Math.random() * 42),
       carryingIcon: null,
     };
   }
@@ -108,10 +114,10 @@ export function IsometricOfficeCanvas({
   >(() => {
     const init = {} as Record<AgentId, { xPct: number; yPct: number }>;
     for (const id of ALL_AGENTS) {
-      const a = DESK_ANCHORS[id];
+      const seat = getSeatScreen(id);
       init[id] = {
-        xPct: (a.seatX / CANVAS_W) * 100,
-        yPct: ((a.seatY - 26) / CANVAS_H) * 100,
+        xPct: (seat.x / CANVAS_W) * 100,
+        yPct: ((seat.y - 32) / CANVAS_H) * 100,
       };
     }
     return init;
@@ -125,47 +131,43 @@ export function IsometricOfficeCanvas({
     selectedRef.current = selectedAgentId;
   }, [selectedAgentId]);
 
-  // Trigger handoff walk whenever CEO approves / requests revision / starts mission
   useEffect(() => {
     if (!handoffSignal) return;
     const fromBrain = brainsRef.current[handoffSignal.from];
-    const fromSeat = DESK_ANCHORS[handoffSignal.from];
-    const targetSeat = DESK_ANCHORS[handoffSignal.to];
-    if (!fromBrain || !fromSeat || !targetSeat) return;
+    const fromSeat = getSeatScreen(handoffSignal.from);
+    if (!fromBrain) return;
 
     const visitPoint: Point2D =
       handoffSignal.to === "boss"
         ? ROAM_WAYPOINTS.bossFront
-        : {
-            x: Math.max(32, Math.min(288, targetSeat.seatX - 18)),
-            y: Math.max(106, Math.min(224, targetSeat.seatY + 10)),
-          };
+        : handoffSignal.to === "tifa" || handoffSignal.to === "nolan"
+          ? ROAM_WAYPOINTS.aisleCenter
+          : ROAM_WAYPOINTS.podGap;
 
     fromBrain.carryingIcon = handoffSignal.icon;
     fromBrain.pauseTicks = 0;
     fromBrain.waypoints = [
       ROAM_WAYPOINTS.aisleCenter,
       visitPoint,
-      { x: fromSeat.seatX, y: fromSeat.seatY },
+      { x: fromSeat.x, y: fromSeat.y },
     ];
   }, [handoffSignal]);
 
-  // Stepped Kairosoft ~10 FPS animation loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = 0;
     let tick = 0;
-    const STEP_MS = 105; // crisp retro pixel-step feel
+    const STEP_MS = 105;
 
     const stepSimulation = () => {
       tick += 1;
       const currentChannel = channelRef.current;
       const brains = brainsRef.current;
 
-      // 1. Update each character's movement & roaming AI
       for (const id of ALL_AGENTS) {
         const brain = brains[id];
         const anchor = DESK_ANCHORS[id];
+        const seat = getSeatScreen(id);
         const emp = currentChannel.employees[id];
 
         if (brain.waypoints.length > 0) {
@@ -173,81 +175,72 @@ export function IsometricOfficeCanvas({
           const dx = target.x - brain.x;
           const dy = target.y - brain.y;
           const dist = Math.hypot(dx, dy);
-          const speed = 3.2;
+          const speed = 3.0;
 
           if (dist <= speed) {
             brain.x = target.x;
             brain.y = target.y;
             brain.waypoints.shift();
 
-            // Arrived back at seat
             if (brain.waypoints.length === 0) {
               brain.facing = anchor.seatFacing;
               brain.carryingIcon = null;
-              brain.pauseTicks = 35 + Math.floor(Math.random() * 55);
+              brain.pauseTicks = 40 + Math.floor(Math.random() * 55);
             } else if (brain.waypoints.length === 1) {
-              // Brief pause at destination (vending machine / sofa / teammate)
               brain.pauseTicks = 16;
             }
-          } else {
-            if (brain.pauseTicks > 0) {
-              brain.pauseTicks -= 1;
-            } else {
-              brain.x += (dx / dist) * speed;
-              brain.y += (dy / dist) * speed;
-              if (Math.abs(dx) > 0.4) {
-                brain.facing = dx > 0 ? 1 : -1;
-              }
-            }
-          }
-        } else {
-          // Seated at desk: occasionally roam if idle/done (except Boss who stays at executive desk)
-          if (id !== "boss" && (emp.state === "idle" || emp.state === "done")) {
+          } else if (brain.pauseTicks > 0) {
             brain.pauseTicks -= 1;
-            if (brain.pauseTicks <= 0) {
-              const spot =
-                ROAM_SPOTS[Math.floor(Math.random() * ROAM_SPOTS.length)];
-              brain.waypoints = [
-                spot,
-                { x: anchor.seatX, y: anchor.seatY },
-              ];
-              brain.pauseTicks = 0;
-            }
           } else {
-            // Working / On Fire: stay at desk and periodically emit Kairosoft +stat popups!
-            if (
-              (emp.state === "working" || emp.state === "on_fire") &&
-              tick % (emp.state === "on_fire" ? 14 : 26) ===
-                (ALL_AGENTS.indexOf(id) * 3) % 14
-            ) {
-              const meta = STAT_META[id];
-              statsRef.current.push({
-                id: nextStatIdRef.current++,
-                x: brain.x + (Math.random() * 12 - 6),
-                y: brain.y - 24,
-                text: meta.text,
-                color: meta.color,
-                icon: meta.icon,
-                age: 0,
-              });
+            brain.x += (dx / dist) * speed;
+            brain.y += (dy / dist) * speed;
+            if (Math.abs(dx) > 0.4) {
+              brain.facing = dx > 0 ? 1 : -1;
             }
           }
+        } else if (
+          id !== "boss" &&
+          (emp.state === "idle" || emp.state === "done")
+        ) {
+          brain.pauseTicks -= 1;
+          if (brain.pauseTicks <= 0) {
+            const spot =
+              ROAM_SPOTS[Math.floor(Math.random() * ROAM_SPOTS.length)];
+            brain.waypoints = [
+              ROAM_WAYPOINTS.aisleCenter,
+              spot,
+              ROAM_WAYPOINTS.aisleCenter,
+              { x: seat.x, y: seat.y },
+            ];
+            brain.pauseTicks = 0;
+          }
+        } else if (
+          (emp.state === "working" || emp.state === "on_fire") &&
+          tick % (emp.state === "on_fire" ? 16 : 28) ===
+            (ALL_AGENTS.indexOf(id) * 3) % 16
+        ) {
+          const meta = STAT_META[id];
+          statsRef.current.push({
+            id: nextStatIdRef.current++,
+            x: brain.x + (Math.random() * 10 - 5),
+            y: brain.y - 24,
+            text: meta.text,
+            color: meta.color,
+            age: 0,
+          });
         }
       }
 
-      // 2. Advance floating Kairosoft stat popups
       statsRef.current = statsRef.current
         .map((s) => ({ ...s, age: s.age + 0.055 }))
         .filter((s) => s.age < 1);
 
-      // 3. Render full 320x260 pixel-art scene to canvas
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext("2d");
       if (ctx) {
         ctx.imageSmoothingEnabled = false;
         drawOfficeRoom(ctx, currentChannel.slug, tick);
 
-        // Depth-sort desks and characters by Y so overlapping looks authentic!
         type RenderItem = {
           y: number;
           draw: () => void;
@@ -258,9 +251,10 @@ export function IsometricOfficeCanvas({
           const anchor = DESK_ANCHORS[id];
           const emp = currentChannel.employees[id];
           const brain = brains[id];
+          const deskPt = getDeskScreen(id);
 
           queue.push({
-            y: anchor.seatY + (anchor.deskType === "counter" ? 14 : 4),
+            y: deskPt.y + 4,
             draw: () => drawDesk(ctx, anchor, emp.state, tick),
           });
 
@@ -275,7 +269,7 @@ export function IsometricOfficeCanvas({
           };
 
           queue.push({
-            y: brain.y + 1,
+            y: brain.y,
             draw: () =>
               drawCharacter(ctx, actor, selectedRef.current === id, tick),
           });
@@ -286,20 +280,35 @@ export function IsometricOfficeCanvas({
           item.draw();
         }
 
-        // Draw floating +stat popups on top
+        // Draw crisp nameplates on top so every character is easy to identify
+        for (const id of ALL_AGENTS) {
+          const brain = brains[id];
+          const anchor = DESK_ANCHORS[id];
+          drawNameplate(
+            ctx,
+            brain.x,
+            brain.y,
+            anchor.shortLabel,
+            selectedRef.current === id
+          );
+        }
+
         for (const stat of statsRef.current) {
           drawFloatingStat(ctx, stat);
         }
       }
 
-      // 4. Sync speech bubble coordinates every 3 ticks (~3.3 Hz) for smooth DOM bubbles
       if (tick % 3 === 0) {
         const nextCoords = {} as Record<AgentId, { xPct: number; yPct: number }>;
         for (const id of ALL_AGENTS) {
           const b = brains[id];
+          const extraTop =
+            id === "boss" && currentChannel.employees.boss.state === "waiting_approval"
+              ? 38
+              : 32;
           nextCoords[id] = {
-            xPct: Math.max(14, Math.min(86, (b.x / CANVAS_W) * 100)),
-            yPct: Math.max(8, Math.min(88, ((b.y - 28) / CANVAS_H) * 100)),
+            xPct: Math.max(15, Math.min(85, (b.x / CANVAS_W) * 100)),
+            yPct: Math.max(8, Math.min(86, ((b.y - extraTop) / CANVAS_H) * 100)),
           };
         }
         setBubbleCoords(nextCoords);
@@ -314,7 +323,6 @@ export function IsometricOfficeCanvas({
       rafId = window.requestAnimationFrame(loop);
     };
 
-    // Draw initial frame immediately
     stepSimulation();
     rafId = window.requestAnimationFrame(loop);
 
@@ -329,7 +337,7 @@ export function IsometricOfficeCanvas({
     const cy = ((event.clientY - rect.top) / rect.height) * CANVAS_H;
 
     let closestId: AgentId | null = null;
-    let closestDist = 28; // generous tap radius in native 320x260 pixels
+    let closestDist = 28;
 
     for (const id of ALL_AGENTS) {
       const b = brainsRef.current[id];
@@ -347,7 +355,6 @@ export function IsometricOfficeCanvas({
 
   return (
     <div className="relative w-full aspect-[320/260] overflow-hidden border-[3px] border-[#2b211a] bg-[#8c694a] shadow-[4px_4px_0_#17110d] select-none">
-      {/* Crisp Pixel-Art Game Canvas */}
       <canvas
         ref={canvasRef}
         width={CANVAS_W}
@@ -368,15 +375,12 @@ export function IsometricOfficeCanvas({
         </span>
       </div>
 
-      {/* Crisp Kairosoft White Speech Bubbles synced to live character positions */}
+      {/* Speech Bubbles: show Selected Character + Boss alert without clutter */}
       {ALL_AGENTS.map((id) => {
         const emp = channel.employees[id];
         const isSelected = selectedAgentId === id;
-        const showBubble =
-          isSelected ||
-          emp.state === "on_fire" ||
-          emp.state === "waiting_approval";
-        if (!showBubble) return null;
+        const isBossWaiting = id === "boss" && emp.state === "waiting_approval";
+        if (!isSelected && !isBossWaiting) return null;
 
         const pos = bubbleCoords[id];
         return (
@@ -387,9 +391,10 @@ export function IsometricOfficeCanvas({
             style={{
               left: `${pos.xPct}%`,
               top: `${pos.yPct}%`,
+              zIndex: isSelected ? 35 : 30,
             }}
-            className={`absolute -translate-x-1/2 -translate-y-full z-30 px-2 py-0.5 border-2 border-[#2b211a] text-[10px] sm:text-[11px] font-bold leading-tight whitespace-nowrap max-w-[165px] truncate shadow-[2px_2px_0_rgba(43,33,26,0.85)] cursor-pointer ${
-              emp.state === "waiting_approval"
+            className={`absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 border-2 border-[#2b211a] text-[10px] sm:text-[11px] font-bold leading-tight whitespace-nowrap max-w-[165px] truncate shadow-[2px_2px_0_rgba(43,33,26,0.85)] cursor-pointer ${
+              isBossWaiting
                 ? "bg-[#fff4c2] text-[#2b211a]"
                 : "bg-[#ffffff] text-[#1d3557]"
             }`}
@@ -399,7 +404,6 @@ export function IsometricOfficeCanvas({
         );
       })}
 
-      {/* Bottom-Right Subtle Roster Hint Bar for Quick Tap on Mobile */}
       <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 bg-[#2b211a]/85 border border-[#f5e6c8]/70 px-2 py-0.5 text-[9px] font-pixel text-[#fdf3dc] whitespace-nowrap">
         TAP KARYAWAN: {channel.employees[selectedAgentId].name.toUpperCase()}
       </div>
