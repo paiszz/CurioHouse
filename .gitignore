@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Next.js / Build outputs
+.next/
+out/
+dist/
+build/
+.vercel/
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.local
+.env.*.local
+
+# Rendered media / temporary worker files
+*.mp4
+*.mp3
+*.wav
+worker/tmp/
+video/out/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.log
