@@ -75,3 +75,64 @@
   outline: 3px solid var(--studio-gold);
   outline-offset: 2px;
 }
+
+@keyframes pixel-work {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes pixel-idle {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-1px);
+  }
+}
+
+@keyframes pixel-fire {
+  0%,
+  100% {
+    transform: translate(-50%, 0px) scaleY(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: translate(-50%, -2px) scaleY(1.12);
+    opacity: 1;
+  }
+}
+
+@keyframes pixel-blink {
+  0%,
+  49% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+  50%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(-2px);
+  }
+}
+
+.animate-pixel-work {
+  animation: pixel-work 420ms steps(2) infinite;
+}
+
+.animate-pixel-idle {
+  animation: pixel-idle 1800ms steps(2) infinite;
+}
+
+.animate-pixel-fire {
+  animation: pixel-fire 320ms steps(2) infinite;
+}
+
+.animate-pixel-blink {
+  animation: pixel-blink 750ms steps(2) infinite;
+}

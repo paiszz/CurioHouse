@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-export function LogoutButton() {
+export function LogoutButton({ compact = false }: { compact?: boolean }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
 
@@ -23,9 +23,14 @@ export function LogoutButton() {
       type="button"
       disabled={loading}
       onClick={() => void handleLogout()}
-      className="pixel-btn min-h-[44px] px-4 bg-[#e0533c] text-[#fdf3dc] font-pixel text-[10px] cursor-pointer disabled:opacity-50"
+      title="Kunci Kantor (Keluar Sesi CEO)"
+      className={`pixel-btn bg-[#e0533c] text-[#fdf3dc] font-pixel cursor-pointer disabled:opacity-50 ${
+        compact
+          ? "min-h-[40px] px-2.5 text-[8px]"
+          : "min-h-[44px] px-4 text-[10px]"
+      }`}
     >
-      {loading ? "KELUAR..." : "KUNCI KANTOR"}
+      {loading ? "..." : compact ? "KUNCI" : "KUNCI KANTOR"}
     </button>
   );
 }
