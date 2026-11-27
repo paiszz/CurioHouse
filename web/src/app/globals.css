@@ -1,6 +1,105 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   CURIOHOUSE — PHASE 1.1: MODERN ISOMETRIC CREATIVE OFFICE DESIGN TOKENS
+   ========================================================================== */
+
 :root {
+  /* --- Core Palette Tokens (AGENTS.md & docs/PRD.md) --- */
+  --ch-bg-charcoal: #1e1f24;
+  --ch-bg-charcoal-elevated: #262830;
+
+  --ch-floor-oak: #dfc49f;
+  --ch-floor-oak-deep: #d3b389;
+
+  --ch-wall-ivory: #f6f1e7;
+  --ch-wall-ivory-shaded: #eae2d3;
+
+  --ch-wood-furniture: #c29b70;
+  --ch-wood-furniture-deep: #a67e53;
+
+  --ch-neutral-muted: #6e747e;
+  --ch-neutral-dark: #4a4f57;
+
+  --ch-accent-blue: #4e7ea8;
+  --ch-accent-blue-hover: #3f6c94;
+
+  --ch-approval-yellow: #e6b84c;
+  --ch-approval-bg: #fcf3d9;
+
+  --ch-success-green: #4f9a6a;
+  --ch-success-bg: #e5f4eb;
+
+  --ch-error-red: #c85a53;
+  --ch-error-bg: #fbe9e7;
+
+  /* --- Semantic Surface, Text, Border & Divider Tokens --- */
+  --ch-surface-canvas: var(--ch-bg-charcoal);
+  --ch-surface-panel: var(--ch-wall-ivory);
+  --ch-surface-panel-alt: var(--ch-wall-ivory-shaded);
+  --ch-surface-card: #fffdfa;
+  --ch-surface-dark: var(--ch-bg-charcoal-elevated);
+  --ch-surface-glass: rgba(246, 241, 231, 0.72);
+
+  --ch-text-primary: #1e1f24;
+  --ch-text-secondary: #4a4f57;
+  --ch-text-muted: #5f656f;
+  --ch-text-on-dark: #f6f1e7;
+  --ch-text-on-accent: #f6f1e7;
+
+  --ch-border-strong: #2c2f38;
+  --ch-border-subtle: #d5cbb8;
+  --ch-divider: rgba(74, 79, 87, 0.22);
+
+  /* --- Shadow Tokens --- */
+  --ch-shadow-ambient: 0 10px 28px rgba(15, 16, 20, 0.24);
+  --ch-shadow-panel: 0 4px 16px rgba(15, 16, 20, 0.16);
+  --ch-shadow-card: 0 2px 6px rgba(30, 31, 36, 0.08);
+  --ch-shadow-floating: 0 6px 14px rgba(15, 16, 20, 0.22);
+  --ch-shadow-pixel-crisp: 3px 3px 0 rgba(30, 31, 36, 0.88);
+
+  /* --- Spacing Tokens (4px Grid) --- */
+  --ch-space-1: 0.25rem;
+  --ch-space-2: 0.5rem;
+  --ch-space-3: 0.75rem;
+  --ch-space-4: 1rem;
+  --ch-space-5: 1.25rem;
+  --ch-space-6: 1.5rem;
+  --ch-space-8: 2rem;
+
+  /* --- Radius Tokens --- */
+  --ch-radius-none: 0px;
+  --ch-radius-xs: 2px;
+  --ch-radius-sm: 4px;
+  --ch-radius-md: 8px;
+  --ch-radius-lg: 12px;
+  --ch-radius-pill: 9999px;
+
+  /* --- Z-Index Layers --- */
+  --ch-z-canvas: 10;
+  --ch-z-hud: 20;
+  --ch-z-bubbles: 30;
+  --ch-z-sheet: 50;
+  --ch-z-modal: 60;
+  --ch-z-toast: 70;
+
+  /* --- Transition Tokens --- */
+  --ch-transition-fast: 120ms ease-out;
+  --ch-transition-base: 180ms ease-out;
+  --ch-transition-pixel: 75ms steps(2);
+
+  /* --- Default Channel Theme Variables (Distriklol / Warm Bright Creative) --- */
+  --ch-channel-accent: var(--ch-accent-blue);
+  --ch-channel-pop: var(--ch-approval-yellow);
+  --ch-channel-error: var(--ch-error-red);
+  --ch-channel-surface: var(--ch-wall-ivory);
+  --ch-channel-surface-alt: var(--ch-wall-ivory-shaded);
+  --ch-channel-text: var(--ch-text-primary);
+  --ch-channel-text-muted: var(--ch-text-secondary);
+  --ch-channel-border: var(--ch-border-subtle);
+  --ch-channel-ambient-light: rgba(255, 244, 214, 0.24);
+
+  /* --- Legacy Tokens (Preserved 100% for Backward Compatibility) --- */
   --studio-ink: #2b211a;
   --studio-wood: #3d2f24;
   --studio-cream: #fdf3dc;
@@ -11,15 +110,79 @@
   --studio-emerald: #3fa35b;
 }
 
+/* --- Channel Identity 1: Distriklol (Bright, Playful, Expressive) --- */
+[data-channel="distriklol"] {
+  --ch-channel-accent: #4e7ea8;
+  --ch-channel-pop: #e6b84c;
+  --ch-channel-error: #c85a53;
+  --ch-channel-surface: #f6f1e7;
+  --ch-channel-surface-alt: #eae2d3;
+  --ch-channel-text: #1e1f24;
+  --ch-channel-text-muted: #4a4f57;
+  --ch-channel-border: #d5cbb8;
+  --ch-channel-ambient-light: rgba(255, 244, 214, 0.28);
+}
+
+/* --- Channel Identity 2: LunaVault (Dark Noir, WCAG AA Contrast Preserved) --- */
+[data-channel="lunavault"] {
+  --ch-channel-accent: #7ba7cc;
+  --ch-channel-pop: #e6b84c;
+  --ch-channel-error: #e07a73;
+  --ch-channel-surface: #25272e;
+  --ch-channel-surface-alt: #2f323b;
+  --ch-channel-text: #f6f1e7;
+  --ch-channel-text-muted: #b8bdc7;
+  --ch-channel-border: #434752;
+  --ch-channel-ambient-light: rgba(78, 126, 168, 0.18);
+}
+
 @theme inline {
   --font-pixel: var(--font-pixel);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
+
+  /* Modern Isometric Creative Office Tailwind Token Mappings */
+  --color-ch-charcoal: var(--ch-bg-charcoal);
+  --color-ch-charcoal-elevated: var(--ch-bg-charcoal-elevated);
+  --color-ch-oak: var(--ch-floor-oak);
+  --color-ch-oak-deep: var(--ch-floor-oak-deep);
+  --color-ch-ivory: var(--ch-wall-ivory);
+  --color-ch-ivory-shaded: var(--ch-wall-ivory-shaded);
+  --color-ch-wood: var(--ch-wood-furniture);
+  --color-ch-neutral: var(--ch-neutral-muted);
+  --color-ch-neutral-dark: var(--ch-neutral-dark);
+  --color-ch-blue: var(--ch-accent-blue);
+  --color-ch-approval: var(--ch-approval-yellow);
+  --color-ch-success: var(--ch-success-green);
+  --color-ch-error: var(--ch-error-red);
 }
 
-.font-pixel {
+/* ==========================================================================
+   TYPOGRAPHY HELPERS (Limited Pixel Display + Readable UI + Technical Mono)
+   ========================================================================== */
+
+.font-pixel,
+.ch-font-display {
   font-family: var(--font-pixel), monospace;
 }
+
+.ch-font-display {
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.ch-font-ui {
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+}
+
+.ch-font-meta {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   LEGACY KAIROSOFT UTILITY CLASSES (Preserved Untouched for Compatibility)
+   ========================================================================== */
 
 .pixel-art {
   image-rendering: pixelated;
