@@ -1,0 +1,159 @@
+"""Environment configuration loader for the CurioHouse worker."""
+
+from __future__ import annotations
+
+import os
+import socket
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+ALLOWED_JOB_TYPES = frozenset({"audio", "render", "yt_dlp"})
+
+
+def _parse_int(
+    env: Mapping[str, str],
+    key: str,
+    default: int,
+    minimum: int,
+    maximum: int,
+) -> int:
+    raw = env.get(key, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"Environment variable {key} must be an integer.") from exc
+    if value < minimum or value > maximum:
+        raise ValueError(
+            f"Environment variable {key} must be between {minimum} and {maximum}."
+        )
+    return value
+
+
+def _parse_float(
+    env: Mapping[str, str],
+    key: str,
+    default: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    raw = env.get(key, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"Environment variable {key} must be a number.") from exc
+    if value < minimum or value > maximum:
+        raise ValueError(
+            f"Environment variable {key} must be between {minimum} and {maximum}."
+        )
+    return value
+
+
+def _generate_worker_id() -> str:
+    host = socket.gethostname().strip().lower() or "local"
+    safe_host = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in host)[:32]
+    return f"curiohouse-{safe_host}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    supabase_url: str
+    supabase_secret_key: str = field(repr=False)
+    worker_id: str
+    poll_interval_sec: float = 5.0
+    heartbeat_interval_sec: float = 30.0
+    heartbeat_max_failures: int = 3
+    lease_timeout_sec: int = 300
+    job_timeout_sec: float = 600.0
+    stale_recovery_interval_sec: float = 60.0
+    job_types: tuple[str, ...] = ("audio", "render", "yt_dlp")
+    temp_root: Path = Path("tmp")
+    storage_bucket: str = "curiohouse-media"
+
+    @classmethod
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        worker_root: Path | None = None,
+    ) -> "WorkerConfig":
+        source = env if env is not None else os.environ
+        base_dir = worker_root or Path(__file__).resolve().parent.parent
+
+        supabase_url = (
+            source.get("SUPABASE_URL") or source.get("NEXT_PUBLIC_SUPABASE_URL") or ""
+        ).strip()
+        secret_key = (
+            source.get("SUPABASE_SECRET_KEY")
+            or source.get("SUPABASE_SERVICE_ROLE_KEY")
+            or ""
+        ).strip()
+
+        if not supabase_url or not supabase_url.startswith(("https://", "http://")):
+            raise ValueError(
+                "SUPABASE_URL is required and must start with http:// or https://."
+            )
+        if not secret_key:
+            raise ValueError(
+                "SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) is required."
+            )
+
+        worker_id = source.get("WORKER_ID", "").strip() or _generate_worker_id()
+        if len(worker_id) > 120:
+            raise ValueError("WORKER_ID must be at most 120 characters.")
+
+        poll_interval = _parse_float(
+            source, "WORKER_POLL_INTERVAL_SEC", 5.0, 0.05, 300.0
+        )
+        heartbeat_interval = _parse_float(
+            source, "WORKER_HEARTBEAT_INTERVAL_SEC", 30.0, 0.05, 300.0
+        )
+        heartbeat_max_failures = _parse_int(
+            source, "WORKER_HEARTBEAT_MAX_FAILURES", 3, 1, 20
+        )
+        lease_timeout = _parse_int(
+            source, "WORKER_LEASE_TIMEOUT_SEC", 300, 30, 86400
+        )
+        job_timeout = _parse_float(
+            source, "WORKER_JOB_TIMEOUT_SEC", 600.0, 1.0, 7200.0
+        )
+        stale_interval = _parse_float(
+            source, "WORKER_STALE_RECOVERY_INTERVAL_SEC", 60.0, 1.0, 3600.0
+        )
+
+        if heartbeat_interval >= lease_timeout:
+            raise ValueError(
+                "WORKER_HEARTBEAT_INTERVAL_SEC must be strictly less than WORKER_LEASE_TIMEOUT_SEC."
+            )
+
+        raw_types = source.get("WORKER_JOB_TYPES", "audio,render,yt_dlp").strip()
+        parsed_types = tuple(
+            t.strip().lower() for t in raw_types.split(",") if t.strip()
+        )
+        if not parsed_types or any(t not in ALLOWED_JOB_TYPES for t in parsed_types):
+            raise ValueError(
+                "WORKER_JOB_TYPES must contain only: audio, render, yt_dlp."
+            )
+
+        raw_temp = source.get("WORKER_TEMP_ROOT", "tmp").strip() or "tmp"
+        temp_path = Path(raw_temp)
+        if not temp_path.is_absolute():
+            temp_path = (base_dir / temp_path).resolve()
+
+        return cls(
+            supabase_url=supabase_url,
+            supabase_secret_key=secret_key,
+            worker_id=worker_id,
+            poll_interval_sec=poll_interval,
+            heartbeat_interval_sec=heartbeat_interval,
+            heartbeat_max_failures=heartbeat_max_failures,
+            lease_timeout_sec=lease_timeout,
+            job_timeout_sec=job_timeout,
+            stale_recovery_interval_sec=stale_interval,
+            job_types=parsed_types,
+            temp_root=temp_path,
+        )

@@ -1,0 +1,1 @@
+"""CurioHouse Worker root package."""

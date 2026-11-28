@@ -230,6 +230,12 @@ export interface Database {
           payload_json: Json;
           status: WorkerJobStatus;
           logs: string;
+          locked_by: string | null;
+          locked_at: string | null;
+          heartbeat_at: string | null;
+          attempts: number;
+          max_attempts: number;
+          last_error: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -240,6 +246,12 @@ export interface Database {
           payload_json?: Json;
           status?: WorkerJobStatus;
           logs?: string;
+          locked_by?: string | null;
+          locked_at?: string | null;
+          heartbeat_at?: string | null;
+          attempts?: number;
+          max_attempts?: number;
+          last_error?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -250,6 +262,12 @@ export interface Database {
           payload_json?: Json;
           status?: WorkerJobStatus;
           logs?: string;
+          locked_by?: string | null;
+          locked_at?: string | null;
+          heartbeat_at?: string | null;
+          attempts?: number;
+          max_attempts?: number;
+          last_error?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -280,6 +298,63 @@ export interface Database {
       };
       studio_reset_agents_idle: {
         Args: Record<string, never>;
+        Returns: Json;
+      };
+      worker_enqueue_job: {
+        Args: {
+          p_episode_id: string;
+          p_job_type: string;
+          p_payload_json?: Json;
+          p_channel_slug?: string | null;
+          p_max_attempts?: number;
+        };
+        Returns: Json;
+      };
+      worker_claim_next_job: {
+        Args: {
+          p_worker_id: string;
+          p_job_types?: string[];
+        };
+        Returns: Json;
+      };
+      worker_heartbeat_job: {
+        Args: {
+          p_job_id: string;
+          p_worker_id: string;
+          p_log_line?: string | null;
+        };
+        Returns: Json;
+      };
+      worker_complete_job: {
+        Args: {
+          p_job_id: string;
+          p_worker_id: string;
+          p_result_json?: Json;
+          p_log_line?: string | null;
+        };
+        Returns: Json;
+      };
+      worker_fail_job: {
+        Args: {
+          p_job_id: string;
+          p_worker_id: string;
+          p_error: string;
+          p_retryable?: boolean;
+          p_log_line?: string | null;
+        };
+        Returns: Json;
+      };
+      worker_cancel_job: {
+        Args: {
+          p_job_id: string;
+          p_reason?: string | null;
+        };
+        Returns: Json;
+      };
+      worker_recover_stale_jobs: {
+        Args: {
+          p_lease_timeout_seconds?: number;
+        };
         Returns: Json;
       };
     };

@@ -1,0 +1,60 @@
+"""Single manual entry point for the CurioHouse local Python worker.
+
+Usage (from repository root):
+    worker\\.venv\\Scripts\\python -m worker.main
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+# Ensure repository root is on sys.path when invoked as `python worker/main.py`
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from worker.src.config import WorkerConfig  # noqa: E402
+from worker.src.dispatcher import JobDispatcher  # noqa: E402
+from worker.src.logging_utils import configure_worker_logger  # noqa: E402
+from worker.src.poller import WorkerPoller  # noqa: E402
+from worker.src.supabase_queue import (  # noqa: E402
+    WorkerQueueClient,
+    create_supabase_worker_client,
+)
+
+
+def main() -> int:
+    worker_dir = Path(__file__).resolve().parent
+    env_file = worker_dir / ".env"
+    if env_file.exists():
+        try:
+            from dotenv import load_dotenv
+
+            load_dotenv(dotenv_path=env_file, override=False)
+        except ImportError:
+            pass
+
+    config = WorkerConfig.from_env(worker_root=worker_dir)
+    logger = configure_worker_logger(secrets=(config.supabase_secret_key,))
+
+    supabase_client = create_supabase_worker_client(
+        supabase_url=config.supabase_url,
+        supabase_secret_key=config.supabase_secret_key,
+    )
+    queue = WorkerQueueClient(supabase_client)
+    dispatcher = JobDispatcher(register_default_stubs=True)
+
+    poller = WorkerPoller(
+        config=config,
+        queue=queue,
+        dispatcher=dispatcher,
+        logger=logger,
+    )
+    poller.install_signal_handlers()
+    poller.run_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
