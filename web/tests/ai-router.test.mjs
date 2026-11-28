@@ -59,7 +59,7 @@ const { generateStructuredJson } = loadTsModule(
   path.join(SRC_ROOT, "lib/ai/router.ts")
 );
 const { getAiEnvStatus } = loadTsModule(path.join(SRC_ROOT, "lib/ai/env.ts"));
-const { createAiRateLimiter } = loadTsModule(
+const { createAiRateLimiter, deriveAiRateLimitKey } = loadTsModule(
   path.join(SRC_ROOT, "lib/ai/rate-limit.ts")
 );
 
@@ -537,6 +537,367 @@ async function run() {
       assert.equal(res.code, "INVALID_ROUTER_INPUT");
       assert.equal(fetchCalled, false);
       assert.equal(res.metadata.attempts.length, 0);
+    });
+  });
+
+  // --- HARDENING TESTS (16 - 27) ---
+
+  // 16. HTTP 401/403 classified as auth_error & triggers fallback
+  await test("16. HTTP 401/403 diklasifikasikan sebagai auth_error dan memicu fallback", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      const mockFetch = async (url) => {
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          return makeJsonResponse(401, { error: "invalid key" });
+        }
+        if (String(url).includes("api.groq.com")) {
+          return makeJsonResponse(403, { error: "forbidden" });
+        }
+        return openAiSuccessResponse(JSON.stringify({ title: "Fallback Auth OK" }));
+      };
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji 401/403.",
+        validate: sampleValidator,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.metadata.providerUsed, "openrouter");
+      assert.equal(res.metadata.attempts[0].reason, "auth_error");
+      assert.equal(res.metadata.attempts[0].statusCode, 401);
+      assert.equal(res.metadata.attempts[1].reason, "auth_error");
+      assert.equal(res.metadata.attempts[1].statusCode, 403);
+    });
+  });
+
+  // 17. HTTP 400 classified as bad_request
+  await test("17. HTTP 400 diklasifikasikan sebagai bad_request", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      const mockFetch = async (url) => {
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          return makeJsonResponse(400, { error: "bad request" });
+        }
+        return openAiSuccessResponse(JSON.stringify({ title: "Recovered from 400" }));
+      };
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji 400.",
+        validate: sampleValidator,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.metadata.attempts[0].reason, "bad_request");
+      assert.equal(res.metadata.attempts[0].statusCode, 400);
+      assert.equal(res.metadata.providerUsed, "groq");
+    });
+  });
+
+  // 18. Timeout during body read after HTTP 200 -> classified as timeout (NOT unreadable_response)
+  await test("18. Timeout saat membaca body setelah HTTP 200 diklasifikasikan sebagai timeout", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      const mockFetch = async (_url, init) => ({
+        ok: true,
+        status: 200,
+        bodyUsed: false,
+        body: null,
+        json: () =>
+          new Promise((_, reject) => {
+            init.signal.addEventListener("abort", () => {
+              const err = new Error("Body read aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          }),
+      });
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji body timeout.",
+        validate: sampleValidator,
+        timeoutMs: 25,
+        providers: ["gemini"],
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, false);
+      assert.equal(res.metadata.attempts[0].reason, "timeout");
+    });
+  });
+
+  // 19. Response body is cancelled safely on HTTP non-2xx
+  await test("19. Response body dibatalkan pada HTTP non-2xx", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      let cancelledCalls = 0;
+      const mockFetch = async (url) => {
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          return {
+            ok: false,
+            status: 429,
+            bodyUsed: false,
+            body: {
+              cancel: async () => {
+                cancelledCalls += 1;
+              },
+            },
+          };
+        }
+        return openAiSuccessResponse(JSON.stringify({ title: "Body Cancelled OK" }));
+      };
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji cancel body.",
+        validate: sampleValidator,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(cancelledCalls, 1, "Non-2xx response.body.cancel() must be invoked");
+    });
+  });
+
+  // 20. Groq & OpenRouter accept message.content as array of text parts
+  await test("20. Groq dan OpenRouter menerima message.content berbentuk array text parts", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      const groqFetch = async () =>
+        makeJsonResponse(200, {
+          choices: [
+            {
+              message: {
+                content: [
+                  { type: "text", text: '{"title":' },
+                  { type: "image_url", url: "ignored" },
+                  { type: "text", text: '"Groq Array Parts"}' },
+                ],
+              },
+            },
+          ],
+        });
+
+      const groqRes = await generateStructuredJson({
+        systemPrompt: "Tulis ringkasan.",
+        userPrompt: "Uji Groq array parts.",
+        validate: sampleValidator,
+        providers: ["groq"],
+        fetchImpl: groqFetch,
+      });
+      assert.equal(groqRes.ok, true);
+      assert.equal(groqRes.data.title, "Groq Array Parts");
+
+      const orFetch = async () =>
+        makeJsonResponse(200, {
+          choices: [
+            {
+              message: {
+                content: [{ type: "text", text: '{"title":"OpenRouter Array Parts"}' }],
+              },
+            },
+          ],
+        });
+
+      const orRes = await generateStructuredJson({
+        systemPrompt: "Tulis ringkasan.",
+        userPrompt: "Uji OpenRouter array parts.",
+        validate: sampleValidator,
+        providers: ["openrouter"],
+        fetchImpl: orFetch,
+      });
+      assert.equal(orRes.ok, true);
+      assert.equal(orRes.data.title, "OpenRouter Array Parts");
+    });
+  });
+
+  // 21. Empty or unreadable content handled safely
+  await test("21. Respons kosong atau content tidak terbaca ditangani aman", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      const mockFetch = async (url) => {
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          return makeJsonResponse(200, { candidates: [] });
+        }
+        if (String(url).includes("api.groq.com")) {
+          return makeJsonResponse(200, {
+            choices: [{ message: { content: { unexpected: 123 } } }],
+          });
+        }
+        return makeJsonResponse(200, { choices: [] });
+      };
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji empty content.",
+        validate: sampleValidator,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, false);
+      assert.equal(res.code, "ALL_PROVIDERS_FAILED");
+      assert.deepEqual(
+        res.metadata.attempts.map((a) => a.reason),
+        ["unreadable_response", "unreadable_response", "unreadable_response"]
+      );
+    });
+  });
+
+  // 22. Fenced JSON block with leading & trailing prose is extracted cleanly
+  await test("22. JSON fenced block dengan teks pengantar dan penutup dapat diekstrak", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      const mockFetch = async () =>
+        geminiSuccessResponse(
+          'Berikut adalah hasil JSON yang diminta:\n\n```json\n{"title":"Diekstrak Dari Fence"}\n```\n\nSemoga membantu!'
+        );
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji prose + fence.",
+        validate: sampleValidator,
+        providers: ["gemini"],
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.data.title, "Diekstrak Dari Fence");
+    });
+  });
+
+  // 23. Internal exception inside options.validate() -> INVALID_ROUTER_INPUT & NO fallback
+  await test("23. Exception internal dalam options.validate() tidak memicu fallback", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      let fetchCalls = 0;
+      const mockFetch = async () => {
+        fetchCalls += 1;
+        return geminiSuccessResponse(JSON.stringify({ title: "Valid JSON" }));
+      };
+
+      const res = await generateStructuredJson({
+        systemPrompt: "Balas JSON.",
+        userPrompt: "Uji validator throw.",
+        validate: () => {
+          throw new TypeError("Unexpected caller bug");
+        },
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, false);
+      assert.equal(res.code, "INVALID_ROUTER_INPUT");
+      assert.equal(fetchCalls, 1, "Must NOT fall back to Groq/OpenRouter on caller validator bug");
+    });
+  });
+
+  // 24. Rate limiter never exceeds maxBuckets (prunes expired + LRU eviction)
+  await test("24. Rate limiter tidak pernah melampaui maxBuckets", async () => {
+    const limiter = createAiRateLimiter({
+      maxRequests: 5,
+      windowMs: 60_000,
+      maxBuckets: 3,
+    });
+    const t0 = 1_700_000_000_000;
+
+    limiter.consume("actor-1", t0);
+    limiter.consume("actor-2", t0 + 10);
+    limiter.consume("actor-3", t0 + 20);
+    assert.equal(limiter.size(), 3);
+
+    // Refresh actor-1 so actor-2 becomes the least-recently-active bucket
+    limiter.consume("actor-1", t0 + 30);
+
+    // Adding actor-4 must evict actor-2, keeping size <= 3
+    limiter.consume("actor-4", t0 + 40);
+    assert.equal(limiter.size(), 3);
+
+    // Adding actor-5..actor-20 must never exceed maxBuckets (3)
+    for (let i = 5; i <= 20; i += 1) {
+      limiter.consume(`actor-${i}`, t0 + 40 + i);
+      assert.ok(limiter.size() <= 3, `Bucket size exceeded maxBuckets: ${limiter.size()}`);
+    }
+  });
+
+  // 25. deriveAiRateLimitKey produces consistent SHA-256 hash & hides raw session ID
+  await test("25. deriveAiRateLimitKey menghasilkan hash konsisten dan tidak mengembalikan raw session ID", async () => {
+    const rawSession = "curiohouse-raw-session-token-secret-123456";
+    const k1 = deriveAiRateLimitKey(rawSession);
+    const k2 = deriveAiRateLimitKey(`  ${rawSession}  `);
+    const kOther = deriveAiRateLimitKey("other-session-token");
+
+    assert.equal(k1, k2);
+    assert.notEqual(k1, kOther);
+    assert.ok(k1.startsWith("ceo-ai:"));
+    assert.ok(!k1.includes(rawSession), "Derived key must NEVER contain raw session ID");
+    assert.equal(deriveAiRateLimitKey("   "), "");
+  });
+
+  // 26. OpenRouter targeted retry (max 1) ONLY on response_format unsupported 400 (never generic 400)
+  await test("26. OpenRouter retry 1x hanya saat HTTP 400 menolak response_format, bukan 400 generik", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      // Case A: response_format unsupported -> retries once without response_format and succeeds
+      const bodiesA = [];
+      const mockFetchA = async (_url, init) => {
+        const parsedBody = JSON.parse(init.body);
+        bodiesA.push(parsedBody);
+        if (bodiesA.length === 1) {
+          return makeJsonResponse(400, {
+            error: { message: "response_format json_object is not supported by this model" },
+          });
+        }
+        return openAiSuccessResponse(JSON.stringify({ title: "OpenRouter Retry OK" }));
+      };
+
+      const resA = await generateStructuredJson({
+        systemPrompt: "Buat judul.",
+        userPrompt: "Uji OR retry.",
+        validate: sampleValidator,
+        providers: ["openrouter"],
+        fetchImpl: mockFetchA,
+      });
+      assert.equal(resA.ok, true);
+      assert.equal(resA.data.title, "OpenRouter Retry OK");
+      assert.equal(bodiesA.length, 2);
+      assert.ok("response_format" in bodiesA[0]);
+      assert.ok(!("response_format" in bodiesA[1]));
+
+      // Case B: unrelated HTTP 400 -> NO retry
+      let callsB = 0;
+      const mockFetchB = async () => {
+        callsB += 1;
+        return makeJsonResponse(400, { error: { message: "context length exceeded" } });
+      };
+
+      const resB = await generateStructuredJson({
+        systemPrompt: "Buat judul.",
+        userPrompt: "Uji OR no-retry 400.",
+        validate: sampleValidator,
+        providers: ["openrouter"],
+        fetchImpl: mockFetchB,
+      });
+      assert.equal(resB.ok, false);
+      assert.equal(callsB, 1, "Unrelated HTTP 400 must NOT be retried");
+      assert.equal(resB.metadata.attempts[0].reason, "bad_request");
+    });
+  });
+
+  // 27. Groq non-destructively ensures JSON instruction in system prompt without modifying user prompt
+  await test("27. Groq memastikan instruksi JSON di system prompt tanpa mengubah user prompt", async () => {
+    await withEnv(DUMMY_KEYS, async () => {
+      let sentBody = null;
+      const mockFetch = async (_url, init) => {
+        sentBody = JSON.parse(init.body);
+        return openAiSuccessResponse(JSON.stringify({ title: "Groq JSON Prompt OK" }));
+      };
+
+      const originalUserPrompt = "Buatkan satu ide komedi tentang Kiko.";
+      const res = await generateStructuredJson({
+        systemPrompt: "Kamu adalah penulis kreatif CurioHouse.",
+        userPrompt: originalUserPrompt,
+        validate: sampleValidator,
+        providers: ["groq"],
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.ok, true);
+      assert.match(sentBody.messages[0].content, /json/i);
+      assert.equal(sentBody.messages[1].content, originalUserPrompt);
     });
   });
 

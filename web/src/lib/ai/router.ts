@@ -28,8 +28,14 @@ const PROVIDER_ADAPTERS: Record<
 };
 
 /**
- * Parses JSON text from an LLM response, safely stripping optional
- * markdown ```json ... ``` fences without executing or eval-ing anything.
+ * Parses JSON text from an LLM response in strict order:
+ * 1. Direct `JSON.parse()` on the full trimmed response.
+ * 2. If direct parse fails, extracts fenced markdown code blocks (preferring
+ *    explicit ```json fences before generic ``` fences), even when surrounded
+ *    by leading/trailing prose, and parses the extracted block.
+ * 3. Returns `{ ok: false }` (`invalid_json`) if no valid JSON is found.
+ *
+ * Caller's `validate()` function still enforces the final output schema.
  */
 export function parseJsonFromModelText(
   rawText: string
@@ -37,14 +43,39 @@ export function parseJsonFromModelText(
   const trimmed = rawText.trim();
   if (!trimmed) return { ok: false };
 
-  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
-
+  // 1. Direct parse first
   try {
-    return { ok: true, value: JSON.parse(candidate) as unknown };
+    return { ok: true, value: JSON.parse(trimmed) as unknown };
   } catch {
-    return { ok: false };
+    // Fall through to fenced block extraction
   }
+
+  // 2. Extract fenced JSON blocks (prefer explicit ```json fences over generic ```)
+  const fenceRegex = /```(json)?[ \t]*\r?\n([\s\S]*?)\r?\n?[ \t]*```/gi;
+  const jsonFences: string[] = [];
+  const genericFences: string[] = [];
+
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(trimmed)) !== null) {
+    const isJsonTagged = Boolean(match[1]);
+    const inner = (match[2] ?? "").trim();
+    if (!inner) continue;
+    if (isJsonTagged) {
+      jsonFences.push(inner);
+    } else {
+      genericFences.push(inner);
+    }
+  }
+
+  for (const candidate of [...jsonFences, ...genericFences]) {
+    try {
+      return { ok: true, value: JSON.parse(candidate) as unknown };
+    } catch {
+      // Try next fenced candidate
+    }
+  }
+
+  return { ok: false };
 }
 
 function resolveProviderSequence(

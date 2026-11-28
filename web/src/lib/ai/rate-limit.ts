@@ -1,10 +1,13 @@
 import "server-only";
+import { createHash } from "node:crypto";
 
 export interface AiRateLimitConfig {
   /** Maximum AI generation requests allowed per actor within `windowMs`. */
   maxRequests: number;
-  /** Sliding/fixed window duration in milliseconds. */
+  /** Fixed window duration in milliseconds. */
   windowMs: number;
+  /** Hard upper bound on active buckets stored in memory to prevent unbounded growth. */
+  maxBuckets: number;
 }
 
 export interface AiRateLimitDecision {
@@ -18,21 +21,37 @@ export interface AiRateLimitDecision {
 interface AiRateLimitBucket {
   count: number;
   resetAt: number;
+  lastActiveAt: number;
 }
 
 export const DEFAULT_AI_RATE_LIMIT: AiRateLimitConfig = {
   maxRequests: 10,
   windowMs: 60_000, // 10 permintaan per menit per sesi CEO
+  maxBuckets: 500,
 };
+
+/**
+ * Derives a deterministic, non-reversible SHA-256 rate-limit key from a trusted
+ * server-side CEO session identifier so raw session tokens are never stored
+ * in memory maps or exposed in telemetry.
+ */
+export function deriveAiRateLimitKey(rawSessionId: string): string {
+  const trimmed = typeof rawSessionId === "string" ? rawSessionId.trim() : "";
+  if (!trimmed) return "";
+  const digest = createHash("sha256").update(trimmed).digest("hex");
+  return `ceo-ai:${digest.slice(0, 32)}`;
+}
 
 /**
  * Creates a server-side, in-memory rate limiter dedicated to AI generation calls
  * (completely separate from CEO login rate limiting in `web/src/lib/rate-limit.ts`).
  *
  * SECURITY CONTRACT:
- * - Callers MUST pass a trusted server-derived actor key (e.g. a scoped identifier
- *   derived from the verified `curiohouse_session` cookie), NEVER an untrusted
- *   value from request body or query params.
+ * - Callers MUST pass a trusted server-derived actor key (ideally produced via
+ *   `deriveAiRateLimitKey(verifiedSessionToken)`), NEVER an untrusted value
+ *   from request body or query params.
+ * - Memory usage is strictly bounded by `maxBuckets` (prunes expired entries
+ *   first, then deterministically evicts the least-recently-active bucket).
  *
  * LIMITATION (Serverless):
  * - This implementation uses per-process in-memory state (`Map`). On multi-instance
@@ -57,14 +76,44 @@ export function createAiRateLimiter(
       ? config.windowMs
       : DEFAULT_AI_RATE_LIMIT.windowMs;
 
+  const maxBuckets =
+    typeof config.maxBuckets === "number" &&
+    Number.isInteger(config.maxBuckets) &&
+    config.maxBuckets > 0
+      ? config.maxBuckets
+      : DEFAULT_AI_RATE_LIMIT.maxBuckets;
+
   const buckets = new Map<string, AiRateLimitBucket>();
 
   function pruneExpired(now: number) {
-    if (buckets.size < 200) return;
     for (const [key, bucket] of buckets.entries()) {
       if (bucket.resetAt <= now) {
         buckets.delete(key);
       }
+    }
+  }
+
+  function evictLeastRecentlyActive() {
+    let oldestKey: string | null = null;
+    let oldestActivity = Number.POSITIVE_INFINITY;
+
+    for (const [key, bucket] of buckets.entries()) {
+      if (bucket.lastActiveAt < oldestActivity) {
+        oldestActivity = bucket.lastActiveAt;
+        oldestKey = key;
+      }
+    }
+
+    if (oldestKey !== null) {
+      buckets.delete(oldestKey);
+    }
+  }
+
+  function ensureCapacityForNewKey(now: number) {
+    if (buckets.size < maxBuckets) return;
+    pruneExpired(now);
+    while (buckets.size >= maxBuckets) {
+      evictLeastRecentlyActive();
     }
   }
 
@@ -83,12 +132,13 @@ export function createAiRateLimiter(
       };
     }
 
-    pruneExpired(now);
-
     const existing = buckets.get(key);
     if (!existing || existing.resetAt <= now) {
+      if (!existing) {
+        ensureCapacityForNewKey(now);
+      }
       const resetAt = now + windowMs;
-      buckets.set(key, { count: 1, resetAt });
+      buckets.set(key, { count: 1, resetAt, lastActiveAt: now });
       return {
         allowed: true,
         limit: maxRequests,
@@ -97,6 +147,8 @@ export function createAiRateLimiter(
         resetAt,
       };
     }
+
+    existing.lastActiveAt = now;
 
     if (existing.count >= maxRequests) {
       return {
@@ -129,7 +181,11 @@ export function createAiRateLimiter(
     buckets.delete(trustedActorKey.trim());
   }
 
-  return { consume, reset, config: { maxRequests, windowMs } };
+  function size(): number {
+    return buckets.size;
+  }
+
+  return { consume, reset, size, config: { maxRequests, windowMs, maxBuckets } };
 }
 
 const defaultAiRateLimiter = createAiRateLimiter();

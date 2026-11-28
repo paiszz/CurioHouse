@@ -1,4 +1,11 @@
 import "server-only";
+import {
+  cancelResponseBodySafely,
+  classifyHttpStatus,
+  ensureJsonInstructionInSystemPrompt,
+  extractOpenAiMessageText,
+  isAbortLikeError,
+} from "@/lib/ai/providers/shared";
 import type { AiProviderCallInput, AiProviderCallResult } from "@/lib/ai/types";
 
 const GROQ_CHAT_COMPLETIONS_URL =
@@ -12,27 +19,10 @@ interface OpenAiCompatibleResponse {
   }>;
 }
 
-function classifyHttpStatus(
-  status: number
-): Exclude<
-  Extract<AiProviderCallResult, { ok: false }>["reason"],
-  "timeout" | "network_error" | "unreadable_response"
-> {
-  if (status === 429) return "rate_limit";
-  if (status >= 500) return "server_error";
-  if (status === 401 || status === 403) return "auth_error";
-  return "bad_request";
-}
-
-function isAbortLikeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = "name" in err ? String(err.name) : "";
-  return name === "AbortError" || name === "TimeoutError";
-}
-
 /**
  * Tier 2 — Groq OpenAI-compatible `chat/completions` adapter using native `fetch`.
- * Enforces JSON Object Mode (`response_format: { type: "json_object" }`).
+ * Enforces JSON Object Mode (`response_format: { type: "json_object" }`) and ensures
+ * the system prompt includes JSON instructions without altering the user prompt.
  */
 export async function callGroqProvider(
   input: AiProviderCallInput
@@ -41,6 +31,8 @@ export async function callGroqProvider(
   const timeoutHandle = setTimeout(() => {
     controller.abort(new Error("AI_PROVIDER_TIMEOUT"));
   }, input.timeoutMs);
+
+  const systemPrompt = ensureJsonInstructionInSystemPrompt(input.systemPrompt);
 
   try {
     const response = await input.fetchImpl(GROQ_CHAT_COMPLETIONS_URL, {
@@ -52,7 +44,7 @@ export async function callGroqProvider(
       body: JSON.stringify({
         model: input.model,
         messages: [
-          { role: "system", content: input.systemPrompt },
+          { role: "system", content: systemPrompt },
           { role: "user", content: input.userPrompt },
         ],
         temperature: input.generation.temperature,
@@ -63,6 +55,7 @@ export async function callGroqProvider(
     });
 
     if (!response.ok) {
+      await cancelResponseBodySafely(response);
       return {
         ok: false,
         reason: classifyHttpStatus(response.status),
@@ -73,7 +66,10 @@ export async function callGroqProvider(
     let payload: OpenAiCompatibleResponse;
     try {
       payload = (await response.json()) as OpenAiCompatibleResponse;
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted || isAbortLikeError(err)) {
+        return { ok: false, reason: "timeout" };
+      }
       return {
         ok: false,
         reason: "unreadable_response",
@@ -81,9 +77,9 @@ export async function callGroqProvider(
       };
     }
 
-    const content = payload?.choices?.[0]?.message?.content;
-    const text = typeof content === "string" ? content.trim() : "";
-
+    const text = extractOpenAiMessageText(
+      payload?.choices?.[0]?.message?.content
+    );
     if (!text) {
       return {
         ok: false,

@@ -1,4 +1,9 @@
 import "server-only";
+import {
+  cancelResponseBodySafely,
+  classifyHttpStatus,
+  isAbortLikeError,
+} from "@/lib/ai/providers/shared";
 import type { AiProviderCallInput, AiProviderCallResult } from "@/lib/ai/types";
 
 const GEMINI_API_BASE =
@@ -12,24 +17,6 @@ interface GeminiGenerateContentResponse {
       }>;
     };
   }>;
-}
-
-function classifyHttpStatus(
-  status: number
-): Exclude<
-  Extract<AiProviderCallResult, { ok: false }>["reason"],
-  "timeout" | "network_error" | "unreadable_response"
-> {
-  if (status === 429) return "rate_limit";
-  if (status >= 500) return "server_error";
-  if (status === 401 || status === 403) return "auth_error";
-  return "bad_request";
-}
-
-function isAbortLikeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = "name" in err ? String(err.name) : "";
-  return name === "AbortError" || name === "TimeoutError";
 }
 
 /**
@@ -73,6 +60,7 @@ export async function callGeminiProvider(
     });
 
     if (!response.ok) {
+      await cancelResponseBodySafely(response);
       return {
         ok: false,
         reason: classifyHttpStatus(response.status),
@@ -83,7 +71,10 @@ export async function callGeminiProvider(
     let payload: GeminiGenerateContentResponse;
     try {
       payload = (await response.json()) as GeminiGenerateContentResponse;
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted || isAbortLikeError(err)) {
+        return { ok: false, reason: "timeout" };
+      }
       return {
         ok: false,
         reason: "unreadable_response",
