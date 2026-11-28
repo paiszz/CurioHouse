@@ -1,19 +1,110 @@
 "use client";
 
 import type { ChannelSimulationData, ChannelSlug } from "@/lib/studio-mock";
+import type { EpisodeStatusBadgeTone } from "@/lib/studio-adapter";
+import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
 import { LogoutButton } from "@/components/LogoutButton";
 
 interface TopHudProps {
   activeChannel: ChannelSlug;
   channel: ChannelSimulationData;
+  hasActiveEpisode?: boolean;
+  episodeStatusLabel?: string;
+  episodeStatusTone?: EpisodeStatusBadgeTone;
+  connectionStatus?: StreamConnectionStatus;
   onSwitchChannel: (slug: ChannelSlug) => void;
 }
+
+const CONNECTION_INDICATOR: Record<
+  StreamConnectionStatus,
+  { label: string; dotColor: string; title: string }
+> = {
+  live: {
+    label: "Live · SSE",
+    dotColor: "var(--ch-success-green)",
+    title: "Terhubung langsung ke database Supabase melalui SSE",
+  },
+  loading: {
+    label: "Memuat...",
+    dotColor: "var(--ch-approval-yellow)",
+    title: "Mengambil data awal studio dari Supabase",
+  },
+  reconnecting: {
+    label: "Menyambung...",
+    dotColor: "var(--ch-approval-yellow)",
+    title: "Menyambung ulang ke aliran SSE studio (data terakhir tetap ditampilkan)",
+  },
+  paused: {
+    label: "Dijeda",
+    dotColor: "var(--ch-neutral-muted)",
+    title: "Koneksi SSE dijeda saat tab tidak aktif",
+  },
+  error: {
+    label: "Terputus",
+    dotColor: "var(--ch-error-red)",
+    title: "Gagal tersambung ke server CurioHouse",
+  },
+};
+
+const STATUS_TONE_STYLES: Record<
+  EpisodeStatusBadgeTone,
+  { dotColor: string; className: string }
+> = {
+  neutral: {
+    dotColor: "var(--ch-neutral-muted)",
+    className:
+      "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border border-[var(--ch-channel-border)]",
+  },
+  accent: {
+    dotColor: "var(--ch-accent-blue)",
+    className:
+      "bg-[var(--ch-accent-blue)]/18 text-[var(--ch-channel-text)] border border-[var(--ch-accent-blue)]/50",
+  },
+  approval: {
+    dotColor: "var(--ch-approval-yellow)",
+    className:
+      "bg-[var(--ch-approval-yellow)]/20 text-[var(--ch-channel-text)] border border-[var(--ch-approval-yellow)]/60",
+  },
+  success: {
+    dotColor: "var(--ch-success-green)",
+    className:
+      "bg-[var(--ch-success-green)]/18 text-[var(--ch-channel-text)] border border-[var(--ch-success-green)]/50",
+  },
+  error: {
+    dotColor: "var(--ch-error-red)",
+    className:
+      "bg-[var(--ch-error-red)]/18 text-[var(--ch-channel-text)] border border-[var(--ch-error-red)]/55",
+  },
+};
 
 export function TopHud({
   activeChannel,
   channel,
+  hasActiveEpisode = true,
+  episodeStatusLabel,
+  episodeStatusTone,
+  connectionStatus = "live",
   onSwitchChannel,
 }: TopHudProps) {
+  const conn = CONNECTION_INDICATOR[connectionStatus];
+  const resolvedTone: EpisodeStatusBadgeTone =
+    episodeStatusTone ??
+    (channel.waitingApproval
+      ? "approval"
+      : hasActiveEpisode
+        ? "success"
+        : "neutral");
+  const resolvedLabel =
+    episodeStatusLabel ??
+    (channel.waitingApproval
+      ? "Menunggu Approval"
+      : hasActiveEpisode
+        ? "Aktif"
+        : "Standby");
+  const episodeStatusPill = {
+    label: resolvedLabel,
+    ...STATUS_TONE_STYLES[resolvedTone],
+  };
   return (
     <header className="ch-surface bg-[var(--ch-channel-surface)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-panel)] rounded-[var(--ch-radius-md)] px-3 py-2 flex flex-wrap items-center justify-between gap-2.5">
       {/* Left: Studio Brand + Segmented Channel Switcher */}
@@ -77,25 +168,17 @@ export function TopHud({
           {channel.episodeTitle}
         </span>
         <span
-          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-            channel.waitingApproval
-              ? "bg-[var(--ch-approval-yellow)]/20 text-[var(--ch-channel-text)] border border-[var(--ch-approval-yellow)]/60"
-              : "bg-[var(--ch-success-green)]/18 text-[var(--ch-channel-text)] border border-[var(--ch-success-green)]/50"
-          }`}
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold ${episodeStatusPill.className}`}
         >
           <span
             className="w-1.5 h-1.5 rounded-full"
-            style={{
-              backgroundColor: channel.waitingApproval
-                ? "var(--ch-approval-yellow)"
-                : "var(--ch-success-green)",
-            }}
+            style={{ backgroundColor: episodeStatusPill.dotColor }}
           />
-          {channel.waitingApproval ? "Menunggu Approval" : "Aktif"}
+          {episodeStatusPill.label}
         </span>
       </div>
 
-      {/* Right: Video Counter + AI Status + Lock */}
+      {/* Right: Video Counter + Live Connection Status + Lock */}
       <div className="flex items-center gap-2">
         <div
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--ch-radius-sm)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)]"
@@ -111,11 +194,14 @@ export function TopHud({
 
         <div
           className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--ch-radius-sm)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)]"
-          title="3-Tier AI Auto-Fallback: Gemini -> Groq -> OpenRouter (Mode Simulasi)"
+          title={conn.title}
         >
-          <span className="w-2 h-2 rounded-full bg-[var(--ch-success-green)]" />
+          <span
+            className="w-2 h-2 rounded-full"
+            style={{ backgroundColor: conn.dotColor }}
+          />
           <span className="ch-font-meta text-[11px] text-[var(--ch-channel-text-muted)]">
-            AI · SIM
+            {conn.label}
           </span>
         </div>
 

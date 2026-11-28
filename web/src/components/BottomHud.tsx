@@ -4,6 +4,10 @@ import type { AgentId, AgentState, ChannelSimulationData } from "@/lib/studio-mo
 
 interface BottomHudProps {
   channel: ChannelSimulationData;
+  hasActiveEpisode?: boolean;
+  activeBlockedLabel?: string;
+  activeBlockedHint?: string;
+  isMutating?: boolean;
   onPrimaryAction: () => void;
   onOpenMenu: () => void;
 }
@@ -36,10 +40,23 @@ function getStageColor(state: AgentState): string {
 
 export function BottomHud({
   channel,
+  hasActiveEpisode = false,
+  activeBlockedLabel = "Draft Aktif",
+  activeBlockedHint = "Channel ini sudah memiliki episode aktif di database.",
+  isMutating = false,
   onPrimaryAction,
   onOpenMenu,
 }: BottomHudProps) {
   const { metrics } = channel;
+  const primaryDisabled =
+    isMutating || (!channel.waitingApproval && hasActiveEpisode);
+  const primaryLabel = isMutating
+    ? "Memproses..."
+    : channel.waitingApproval
+      ? "✓ Review Sekarang"
+      : hasActiveEpisode
+        ? activeBlockedLabel
+        : "+ Misi Baru";
 
   return (
     <section
@@ -124,13 +141,21 @@ export function BottomHud({
           <button
             type="button"
             onClick={onPrimaryAction}
-            className={`ch-btn min-h-[42px] sm:min-h-[38px] px-3.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
+            disabled={primaryDisabled}
+            title={
+              !channel.waitingApproval && hasActiveEpisode
+                ? activeBlockedHint
+                : undefined
+            }
+            className={`ch-btn min-h-[42px] sm:min-h-[38px] px-3.5 text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-55 disabled:cursor-not-allowed ${
               channel.waitingApproval
                 ? "bg-[var(--ch-approval-yellow)] text-[#1E1F24] hover:brightness-95"
-                : "bg-[var(--ch-success-green)] text-[#F6F1E7] hover:brightness-105"
+                : hasActiveEpisode
+                  ? "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border border-[var(--ch-channel-border)]"
+                  : "bg-[var(--ch-success-green)] text-[#F6F1E7] hover:brightness-105"
             }`}
           >
-            {channel.waitingApproval ? "✓ Review Sekarang" : "+ Misi Baru"}
+            {primaryLabel}
           </button>
           <button
             type="button"

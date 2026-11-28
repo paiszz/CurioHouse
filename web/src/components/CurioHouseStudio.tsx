@@ -1,45 +1,82 @@
 "use client";
 
-import { useState } from "react";
-import {
-  INITIAL_CHANNELS,
-  type AgentId,
-  type ChannelSimulationData,
-  type ChannelSlug,
-} from "@/lib/studio-mock";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import type { AgentId, ChannelSlug } from "@/lib/studio-mock";
+import type { StudioSnapshotDto } from "@/lib/supabase/studio-repository";
+import { mapSnapshotToLiveChannels } from "@/lib/studio-adapter";
+import { useStudioStream } from "@/hooks/use-studio-stream";
 import { TopHud } from "@/components/TopHud";
-import {
-  IsometricOfficeCanvas,
-  type HandoffSignal,
-} from "@/components/IsometricOfficeCanvas";
+import { IsometricOfficeCanvas } from "@/components/IsometricOfficeCanvas";
 import { BottomHud } from "@/components/BottomHud";
 import { InspectionPanel } from "@/components/InspectionPanel";
 
+type StudioActionRequest =
+  | { action: "start_mission"; channelSlug: ChannelSlug }
+  | { action: "approve_episode"; episodeId: string }
+  | { action: "request_revision"; episodeId: string }
+  | { action: "reset_agents_idle" };
+
+interface StudioActionApiResponse {
+  ok?: boolean;
+  action?: string;
+  message?: string;
+  error?: string;
+  snapshot?: StudioSnapshotDto;
+}
+
 export function CurioHouseStudio() {
-  const [channels, setChannels] =
-    useState<Record<ChannelSlug, ChannelSimulationData>>(INITIAL_CHANNELS);
+  const router = useRouter();
+  const {
+    snapshot,
+    isLoading,
+    connectionStatus,
+    error,
+    refreshNow,
+    applySnapshot,
+  } = useStudioStream();
+
   const [activeSlug, setActiveSlug] = useState<ChannelSlug>("distriklol");
-  const [selectedAgentId, setSelectedAgentId] = useState<AgentId>("tifa");
+  const [selectedAgentId, setSelectedAgentId] = useState<AgentId>("boss");
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-  const [handoffSignal, setHandoffSignal] = useState<HandoffSignal | null>(null);
+  const [isMutating, setIsMutating] = useState(false);
+  const isMutatingRef = useRef(false);
+  const [toast, setToast] = useState<{
+    message: string;
+    tone: "info" | "error";
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const activeChannel = channels[activeSlug];
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
 
-  function triggerHandoff(
-    from: AgentId,
-    to: AgentId,
-    icon: HandoffSignal["icon"]
-  ) {
-    setHandoffSignal({ nonce: Date.now(), from, to, icon });
-  }
+  const liveChannels = useMemo(
+    () => (snapshot ? mapSnapshotToLiveChannels(snapshot) : null),
+    [snapshot]
+  );
 
-  function showToast(message: string) {
-    setToast(message);
-    window.setTimeout(() => {
-      setToast((prev) => (prev === message ? null : prev));
-    }, 3200);
+  const activeChannel =
+    liveChannels?.[activeSlug] ??
+    liveChannels?.distriklol ??
+    liveChannels?.lunavault ??
+    null;
+
+  function showToast(message: string, tone: "info" | "error" = "info") {
+    setToast({ message, tone });
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = setTimeout(() => {
+      setToast((prev) => (prev?.message === message ? null : prev));
+      toastTimerRef.current = null;
+    }, 3600);
   }
 
   function handleSelectAgent(id: AgentId) {
@@ -47,149 +84,149 @@ export function CurioHouseStudio() {
     setMobileSheetOpen(true);
   }
 
-  function handleApprove() {
-    setChannels((prev) => {
-      const current = prev[activeSlug];
-      const nextProgress = Math.min(100, current.progressPercent + 20);
-      const finished = nextProgress >= 100;
-
-      return {
-        ...prev,
-        [activeSlug]: {
-          ...current,
-          progressPercent: nextProgress,
-          waitingApproval: false,
-          totalFinishedVideos: finished
-            ? current.totalFinishedVideos + 1
-            : current.totalFinishedVideos,
-          metrics: {
-            ...current.metrics,
-            publishedCount: finished
-              ? current.metrics.publishedCount + 1
-              : current.metrics.publishedCount,
-          },
-          employees: {
-            ...current.employees,
-            boss: {
-              ...current.employees.boss,
-              state: "done",
-              bubbleText: finished ? "Tayang sukses!" : "Approved! Gas render!",
-              summary: finished
-                ? "Episode selesai di-approve dan siap distribusi."
-                : "Titik Cek disetujui! Marika & Ekko mulai bekerja.",
-            },
-            marika: {
-              ...current.employees.marika,
-              state: finished ? "done" : "working",
-              bubbleText: finished ? "Audio beres!" : "Mixing Edge-TTS...",
-            },
-            ekko: {
-              ...current.employees.ekko,
-              state: finished ? "done" : "on_fire",
-              bubbleText: finished ? "MP4 9:16 selesai!" : "Render 80%...",
-            },
-          },
-          deliverables: {
-            ...current.deliverables,
-            ekkoRender: {
-              ...current.deliverables.ekkoRender,
-              progress: finished ? 100 : 80,
-              statusNote: finished
-                ? "Render selesai 100% — file MP4 siap tayang."
-                : "Sedang render di pipeline Remotion (simulasi 1C).",
-            },
-          },
+  async function runStudioAction(payload: StudioActionRequest): Promise<boolean> {
+    if (isMutatingRef.current) return false;
+    isMutatingRef.current = true;
+    setIsMutating(true);
+    try {
+      const res = await fetch("/api/studio/actions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
         },
-      };
-    });
-    triggerHandoff("rohan", "ekko", "video");
-    showToast(`✓ Disetujui! Rohan mengantar storyboard ke Ekko.`);
+        cache: "no-store",
+        body: JSON.stringify(payload),
+      });
+
+      if (res.status === 401) {
+        router.replace("/login");
+        return false;
+      }
+
+      const data = (await res.json().catch(() => null)) as
+        | StudioActionApiResponse
+        | null;
+
+      if (res.status === 409) {
+        showToast(
+          data?.error ??
+            "Konflik status data studio. Menyinkronkan ulang status terbaru...",
+          "error"
+        );
+        void refreshNow();
+        return false;
+      }
+
+      if (!res.ok || !data || data.ok !== true || !data.snapshot) {
+        showToast(
+          data?.error ?? "Aksi gagal diproses oleh server CurioHouse.",
+          "error"
+        );
+        return false;
+      }
+
+      applySnapshot(data.snapshot);
+      if (data.message) {
+        showToast(data.message, "info");
+      }
+      return true;
+    } catch {
+      showToast("Koneksi ke server terputus saat memproses aksi.", "error");
+      return false;
+    } finally {
+      isMutatingRef.current = false;
+      setIsMutating(false);
+    }
   }
 
-  function handleRequestRevision() {
-    setChannels((prev) => {
-      const current = prev[activeSlug];
-      return {
-        ...prev,
-        [activeSlug]: {
-          ...current,
-          waitingApproval: false,
-          metrics: {
-            ...current.metrics,
-            revisionCount: current.metrics.revisionCount + 1,
-          },
-          employees: {
-            ...current.employees,
-            boss: {
-              ...current.employees.boss,
-              state: "idle",
-              bubbleText: "Revisi dikirim!",
-              summary: "Catatan revisi dikirim ke Tifa & Rohan.",
-            },
-            tifa: {
-              ...current.employees.tifa,
-              state: "on_fire",
-              bubbleText: "Revisi Hook segera!",
-            },
-          },
-        },
-      };
+  async function handleApprove() {
+    if (!activeChannel?.latestEpisodeId) {
+      showToast("Tidak ada episode aktif yang dapat disetujui.", "error");
+      return;
+    }
+    await runStudioAction({
+      action: "approve_episode",
+      episodeId: activeChannel.latestEpisodeId,
     });
-    triggerHandoff("tifa", "boss", "script");
-    showToast("↺ Revisi dikirim! Tifa meluncur cek catatan Bos.");
   }
 
-  function handleStartNewMission() {
-    setChannels((prev) => {
-      const current = prev[activeSlug];
-      const nextNum =
-        activeSlug === "distriklol"
-          ? `EP #0${current.totalFinishedVideos - 9}`
-          : `BERKAS #0${current.totalFinishedVideos + 4}`;
-
-      return {
-        ...prev,
-        [activeSlug]: {
-          ...current,
-          episodeCode: nextNum,
-          progressPercent: 35,
-          waitingApproval: true,
-          approvalCheckpoint: "Titik Cek 1 · Naskah Baru & Storyboard",
-          metrics: {
-            ...current.metrics,
-            ideaStock: Math.max(1, current.metrics.ideaStock - 1),
-          },
-          employees: {
-            ...current.employees,
-            boss: {
-              ...current.employees.boss,
-              state: "waiting_approval",
-              bubbleText: `Review ${nextNum}!`,
-              summary: "Misi baru sedang berjalan dan menunggu persetujuan Bos.",
-            },
-            nolan: {
-              ...current.employees.nolan,
-              state: "on_fire",
-              bubbleText: "Menemukan ide menarik!",
-            },
-            tifa: {
-              ...current.employees.tifa,
-              state: "on_fire",
-              bubbleText: "Nulis 3 versi hook!",
-            },
-          },
-        },
-      };
+  async function handleRequestRevision() {
+    if (!activeChannel?.latestEpisodeId) {
+      showToast("Tidak ada episode aktif yang dapat direvisi.", "error");
+      return;
+    }
+    await runStudioAction({
+      action: "request_revision",
+      episodeId: activeChannel.latestEpisodeId,
     });
-    setSelectedAgentId("nolan");
-    triggerHandoff("nolan", "tifa", "idea");
-    showToast(`▶ Misi baru! Nolan mengantar ide ke meja Tifa.`);
   }
 
-  function handleResetDemo() {
-    setChannels(INITIAL_CHANNELS);
+  async function handleStartNewMission() {
+    const ok = await runStudioAction({
+      action: "start_mission",
+      channelSlug: activeSlug,
+    });
+    if (ok) {
+      setSelectedAgentId("boss");
+    }
+  }
+
+  async function handleResetAgentsIdle() {
     setMenuOpen(false);
-    showToast("Simulasi dikembalikan ke kondisi awal.");
+    await runStudioAction({ action: "reset_agents_idle" });
+  }
+
+  // Initial loading shell — never injects mock data
+  if (isLoading && !activeChannel) {
+    return (
+      <div
+        data-channel={activeSlug}
+        className="ch-studio-shell bg-[var(--ch-channel-backdrop,var(--ch-bg-charcoal))] text-[var(--ch-channel-text)] min-h-dvh w-full flex items-center justify-center p-4"
+      >
+        <div className="ch-surface bg-[var(--ch-channel-surface)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-panel)] rounded-[var(--ch-radius-md)] max-w-sm w-full p-5 text-center space-y-2.5">
+          <p className="ch-font-display text-[11px] text-[var(--ch-channel-accent)]">
+            CURIOHOUSE STUDIO
+          </p>
+          <p className="text-sm font-semibold text-[var(--ch-channel-text)]">
+            Memuat data live dari Supabase...
+          </p>
+          <p className="text-xs text-[var(--ch-channel-text-muted)]">
+            Menyinkronkan status channel, episode, dan 7 anggota studio.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // Initial error / empty DB shell — never falls back to mock data
+  if (!activeChannel) {
+    return (
+      <div
+        data-channel={activeSlug}
+        className="ch-studio-shell bg-[var(--ch-channel-backdrop,var(--ch-bg-charcoal))] text-[var(--ch-channel-text)] min-h-dvh w-full flex items-center justify-center p-4"
+      >
+        <div className="ch-surface bg-[var(--ch-channel-surface)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-panel)] rounded-[var(--ch-radius-md)] max-w-md w-full p-5 space-y-3">
+          <p className="ch-font-display text-[10px] text-[var(--ch-error-red)]">
+            KONEKSI STUDIO TERGANGGU
+          </p>
+          <p className="text-sm font-semibold text-[var(--ch-channel-text)]">
+            {error ?? "Data channel CurioHouse tidak ditemukan di database."}
+          </p>
+          <p className="text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
+            Pastikan koneksi database Supabase aktif dan tabel channels sudah
+            terisi. CurioHouse tidak menampilkan data simulasi palsu saat
+            database tidak tersedia.
+          </p>
+          <button
+            type="button"
+            onClick={() => void refreshNow()}
+            className="ch-btn min-h-[40px] w-full bg-[var(--ch-accent-blue)] text-[#F6F1E7] text-xs font-bold cursor-pointer hover:brightness-105"
+          >
+            ↻ Coba Muat Ulang
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -201,9 +238,13 @@ export function CurioHouseStudio() {
       {toast ? (
         <div
           role="status"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-[var(--ch-bg-charcoal-elevated)] border border-[var(--ch-approval-yellow)] rounded-[var(--ch-radius-sm)] px-4 py-2 text-xs font-semibold text-[#F6F1E7] shadow-[var(--ch-shadow-floating)]"
+          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[70] bg-[var(--ch-bg-charcoal-elevated)] border rounded-[var(--ch-radius-sm)] px-4 py-2 text-xs font-semibold text-[#F6F1E7] shadow-[var(--ch-shadow-floating)] ${
+            toast.tone === "error"
+              ? "border-[var(--ch-error-red)]"
+              : "border-[var(--ch-approval-yellow)]"
+          }`}
         >
-          {toast}
+          {toast.message}
         </div>
       ) : null}
 
@@ -212,9 +253,12 @@ export function CurioHouseStudio() {
         <TopHud
           activeChannel={activeSlug}
           channel={activeChannel}
+          hasActiveEpisode={activeChannel.hasActiveEpisode}
+          episodeStatusLabel={activeChannel.statusLabel}
+          episodeStatusTone={activeChannel.statusTone}
+          connectionStatus={connectionStatus}
           onSwitchChannel={(slug) => {
             setActiveSlug(slug);
-            setSelectedAgentId(slug === "distriklol" ? "tifa" : "ekko");
           }}
         />
 
@@ -227,19 +271,23 @@ export function CurioHouseStudio() {
                 channel={activeChannel}
                 selectedAgentId={selectedAgentId}
                 onSelectAgent={handleSelectAgent}
-                handoffSignal={handoffSignal}
+                handoffSignal={null}
                 className="w-full lg:w-auto lg:h-full max-w-full max-h-full"
               />
             </div>
 
             <BottomHud
               channel={activeChannel}
+              hasActiveEpisode={activeChannel.hasActiveEpisode}
+              activeBlockedLabel={activeChannel.blockedActionLabel}
+              activeBlockedHint={activeChannel.blockedActionHint}
+              isMutating={isMutating}
               onPrimaryAction={() => {
                 if (activeChannel.waitingApproval) {
                   setSelectedAgentId("boss");
                   setMobileSheetOpen(true);
                 } else {
-                  handleStartNewMission();
+                  void handleStartNewMission();
                 }
               }}
               onOpenMenu={() => setMenuOpen(true)}
@@ -251,9 +299,10 @@ export function CurioHouseStudio() {
             <InspectionPanel
               channel={activeChannel}
               selectedAgentId={selectedAgentId}
+              isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
-              onApprove={handleApprove}
-              onRequestRevision={handleRequestRevision}
+              onApprove={() => void handleApprove()}
+              onRequestRevision={() => void handleRequestRevision()}
             />
           </div>
         </div>
@@ -271,9 +320,10 @@ export function CurioHouseStudio() {
             <InspectionPanel
               channel={activeChannel}
               selectedAgentId={selectedAgentId}
+              isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
-              onApprove={handleApprove}
-              onRequestRevision={handleRequestRevision}
+              onApprove={() => void handleApprove()}
+              onRequestRevision={() => void handleRequestRevision()}
               onCloseMobile={() => setMobileSheetOpen(false)}
             />
           </div>
@@ -304,28 +354,44 @@ export function CurioHouseStudio() {
             </div>
 
             <p className="text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
-              Mode <strong className="text-[var(--ch-channel-text)]">Simulasi Studio</strong>.
-              Karyawan yang selesai bekerja akan beristirahat di area lounge atau
-              coffee corner, dan aksi CEO memicu estafet langsung antar-meja.
+              Mode <strong className="text-[var(--ch-channel-text)]">Live Database (Supabase + SSE)</strong>.
+              Seluruh status episode dan karyawan disinkronkan langsung dari
+              database. Agen AI dan worker render akan dihubungkan pada fase
+              berikutnya.
             </p>
 
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
+                disabled={isMutating || activeChannel.hasActiveEpisode}
                 onClick={() => {
                   setMenuOpen(false);
-                  handleStartNewMission();
+                  void handleStartNewMission();
                 }}
-                className="ch-btn min-h-[42px] bg-[var(--ch-success-green)] text-[#F6F1E7] text-xs font-bold cursor-pointer hover:brightness-105"
+                className="ch-btn min-h-[42px] bg-[var(--ch-success-green)] text-[#F6F1E7] text-xs font-bold cursor-pointer hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                + Simulasi Misi Baru
+                {activeChannel.hasActiveEpisode
+                  ? activeChannel.blockedActionLabel
+                  : "+ Buat Draft Misi Baru"}
               </button>
               <button
                 type="button"
-                onClick={handleResetDemo}
-                className="ch-btn min-h-[42px] bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] text-xs font-semibold cursor-pointer hover:border-[var(--ch-channel-accent)]"
+                disabled={isMutating}
+                onClick={() => void handleResetAgentsIdle()}
+                className="ch-btn min-h-[42px] bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] text-xs font-semibold cursor-pointer hover:border-[var(--ch-channel-accent)] disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                ↺ Reset Data Demo
+                ↺ Reset Status Karyawan (Idle)
+              </button>
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void refreshNow();
+                }}
+                className="ch-btn min-h-[42px] bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border border-[var(--ch-channel-border)] text-xs font-semibold cursor-pointer hover:text-[var(--ch-channel-text)] disabled:opacity-45"
+              >
+                ↻ Sinkronkan Ulang dari Server
               </button>
             </div>
           </div>

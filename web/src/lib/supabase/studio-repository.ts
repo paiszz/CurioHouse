@@ -57,6 +57,7 @@ export interface StudioEpisodeDto {
   hookScore: number;
   hypeScore: number;
   errorCount: number;
+  revisionCount: number;
   updatedAt: string;
 }
 
@@ -145,15 +146,27 @@ const ALL_AGENT_IDS: DbAgentId[] = [
   "evelyn",
 ];
 
+const NON_ACTIVE_EPISODE_STATUSES = new Set<EpisodeStatus>([
+  "approved",
+  "published",
+  "error",
+]);
+
+export function isEpisodeActiveStatus(status: EpisodeStatus): boolean {
+  return !NON_ACTIVE_EPISODE_STATUSES.has(status);
+}
+
 const EPISODE_PROGRESS_MAP: Record<EpisodeStatus, number> = {
   draft: 10,
   researching: 20,
   scripting: 35,
   storyboarding: 50,
   waiting_script_approval: 60,
-  producing_audio: 70,
-  rendering: 80,
+  script_approved: 65,
+  producing_audio: 75,
+  rendering: 85,
   waiting_final_approval: 90,
+  revision_requested: 65,
   approved: 95,
   published: 100,
   error: 0,
@@ -285,7 +298,12 @@ export function mapDbToStudioChannels(params: {
     const waitingApproval =
       latestEp.status === "waiting_script_approval" ||
       latestEp.status === "waiting_final_approval";
+    const hasActiveEpisode = chEpisodes.some((e) =>
+      isEpisodeActiveStatus(e.status)
+    );
     const sceneCount = countStoryboardScenes(latestEp.storyboard_json);
+    const revisionCount =
+      typeof latestEp.revision_count === "number" ? latestEp.revision_count : 0;
 
     return {
       id: ch.id,
@@ -294,7 +312,7 @@ export function mapDbToStudioChannels(params: {
       styleType: ch.style_type,
       voiceId: ch.voice_id,
       totalFinishedVideos: finishedCount,
-      hasActiveEpisode: latestEp.status !== "published",
+      hasActiveEpisode,
       episodeCode: formatEpisodeCode(ch.slug, latestEp.episode_number),
       episodeTitle:
         chIdeas.find((i) => i.status === "selected")?.title ??
@@ -309,7 +327,7 @@ export function mapDbToStudioChannels(params: {
         durationSec: sceneCount > 0 ? sceneCount * 3 : 0,
         hypeScore: latestEp.hype_score,
         publishedCount,
-        revisionCount: latestEp.error_count,
+        revisionCount,
       },
       latestEpisode: {
         id: latestEp.id,
@@ -324,6 +342,7 @@ export function mapDbToStudioChannels(params: {
         hookScore: latestEp.hook_score,
         hypeScore: latestEp.hype_score,
         errorCount: latestEp.error_count,
+        revisionCount,
         updatedAt: latestEp.updated_at,
       },
       recentIdeas: chIdeas.slice(0, 10).map((i) => ({

@@ -11,6 +11,7 @@ import { PixelCharacterSprite } from "@/components/PixelSprites";
 interface InspectionPanelProps {
   channel: ChannelSimulationData;
   selectedAgentId: AgentId;
+  isMutating?: boolean;
   onSelectAgent: (id: AgentId) => void;
   onApprove: () => void;
   onRequestRevision: () => void;
@@ -72,6 +73,7 @@ const STATE_BADGE_MAP: Record<
 export function InspectionPanel({
   channel,
   selectedAgentId,
+  isMutating = false,
   onSelectAgent,
   onApprove,
   onRequestRevision,
@@ -203,18 +205,18 @@ export function InspectionPanel({
                 <button
                   type="button"
                   onClick={onApprove}
-                  disabled={!channel.waitingApproval}
+                  disabled={!channel.waitingApproval || isMutating}
                   className="ch-btn min-h-[40px] bg-[var(--ch-success-green)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
                 >
-                  ✓ Approve
+                  {isMutating ? "Memproses..." : "✓ Approve"}
                 </button>
                 <button
                   type="button"
                   onClick={onRequestRevision}
-                  disabled={!channel.waitingApproval}
+                  disabled={!channel.waitingApproval || isMutating}
                   className="ch-btn min-h-[40px] bg-[var(--ch-error-red)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
                 >
-                  ↺ Revisi
+                  {isMutating ? "Memproses..." : "↺ Revisi"}
                 </button>
               </div>
             </div>
@@ -259,30 +261,36 @@ export function InspectionPanel({
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
               Hasil Riset Anti-Duplikat ({channel.deliverables.nolanIdeas.length} Ide)
             </h3>
-            {channel.deliverables.nolanIdeas.map((idea, idx) => (
-              <div key={idx} className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      idea.status === "Dipilih"
-                        ? "bg-[var(--ch-success-green)] text-[#F6F1E7]"
-                        : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)]"
-                    }`}
-                  >
-                    {idea.status}
-                  </span>
-                  <span className="ch-font-meta text-xs font-bold text-[var(--ch-channel-accent)]">
-                    Skor {idea.score}
-                  </span>
-                </div>
-                <p className="text-sm font-semibold text-[var(--ch-channel-text)]">
-                  {idea.title}
-                </p>
-                <p className="text-xs text-[var(--ch-channel-text-muted)] mt-1 leading-relaxed">
-                  {idea.angle}
-                </p>
+            {channel.deliverables.nolanIdeas.length === 0 ? (
+              <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
+                Belum ada ide riset tersimpan di database untuk channel ini.
               </div>
-            ))}
+            ) : (
+              channel.deliverables.nolanIdeas.map((idea, idx) => (
+                <div key={idx} className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        idea.status === "Dipilih"
+                          ? "bg-[var(--ch-success-green)] text-[#F6F1E7]"
+                          : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)]"
+                      }`}
+                    >
+                      {idea.status}
+                    </span>
+                    <span className="ch-font-meta text-xs font-bold text-[var(--ch-channel-accent)]">
+                      Skor {idea.score}
+                    </span>
+                  </div>
+                  <p className="text-sm font-semibold text-[var(--ch-channel-text)]">
+                    {idea.title}
+                  </p>
+                  <p className="text-xs text-[var(--ch-channel-text-muted)] mt-1 leading-relaxed">
+                    {idea.angle}
+                  </p>
+                </div>
+              ))
+            )}
           </div>
         ) : null}
 
@@ -291,48 +299,60 @@ export function InspectionPanel({
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
               3 Versi Hook (A / B / C) + Scoring
             </h3>
-            <div className="space-y-2">
-              {channel.deliverables.tifaHooks.map((hook) => (
-                <div
-                  key={hook.label}
-                  className={`rounded-[var(--ch-radius-sm)] p-2.5 border ${
-                    hook.isWinner
-                      ? "bg-[var(--ch-approval-yellow)]/16 border-[var(--ch-approval-yellow)]/65"
-                      : "ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold text-[var(--ch-channel-text)]">
-                      Hook {hook.label}{" "}
-                      {hook.isWinner ? (
-                        <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--ch-approval-yellow)] text-[#1E1F24]">
-                          ★ Pemenang
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="ch-font-meta text-xs font-bold text-[var(--ch-channel-accent)]">
-                      {hook.score}/100
-                    </span>
+            {channel.deliverables.tifaHooks.length === 0 ? (
+              <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
+                Belum ada variasi hook tersimpan di database untuk episode ini.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {channel.deliverables.tifaHooks.map((hook) => (
+                  <div
+                    key={hook.label}
+                    className={`rounded-[var(--ch-radius-sm)] p-2.5 border ${
+                      hook.isWinner
+                        ? "bg-[var(--ch-approval-yellow)]/16 border-[var(--ch-approval-yellow)]/65"
+                        : "ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-bold text-[var(--ch-channel-text)]">
+                        Hook {hook.label}{" "}
+                        {hook.isWinner ? (
+                          <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--ch-approval-yellow)] text-[#1E1F24]">
+                            ★ Pemenang
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="ch-font-meta text-xs font-bold text-[var(--ch-channel-accent)]">
+                        {hook.score}/100
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--ch-channel-text)] leading-relaxed">
+                      &ldquo;{hook.text}&rdquo;
+                    </p>
                   </div>
-                  <p className="text-xs text-[var(--ch-channel-text)] leading-relaxed">
-                    &ldquo;{hook.text}&rdquo;
-                  </p>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
 
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)] pt-1">
               Skrip Penuh ({channel.metrics.durationSec} Detik)
             </h3>
             <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 space-y-2 text-xs text-[var(--ch-channel-text)]">
-              {channel.deliverables.tifaScript.map((line, i) => (
-                <p
-                  key={i}
-                  className="leading-relaxed border-b border-dashed border-[var(--ch-channel-border)] pb-1.5 last:border-b-0 last:pb-0"
-                >
-                  {line}
+              {channel.deliverables.tifaScript.length === 0 ? (
+                <p className="text-[var(--ch-channel-text-muted)] leading-relaxed">
+                  Belum ada naskah tersimpan di database (menunggu integrasi agen AI).
                 </p>
-              ))}
+              ) : (
+                channel.deliverables.tifaScript.map((line, i) => (
+                  <p
+                    key={i}
+                    className="leading-relaxed border-b border-dashed border-[var(--ch-channel-border)] pb-1.5 last:border-b-0 last:pb-0"
+                  >
+                    {line}
+                  </p>
+                ))
+              )}
             </div>
           </div>
         ) : null}
@@ -342,30 +362,36 @@ export function InspectionPanel({
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
               Storyboard (Hard Cut 1–3 Detik)
             </h3>
-            {channel.deliverables.rohanScenes.map((scene, idx) => (
-              <div
-                key={idx}
-                className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-1"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="ch-font-meta text-[11px] font-bold bg-[var(--ch-bg-charcoal)] text-[var(--ch-approval-yellow)] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)]">
-                    {scene.timeRange}
-                  </span>
-                  <span className="ch-font-meta text-[11px] font-semibold text-[var(--ch-success-green)]">
-                    {scene.camera}
-                  </span>
-                </div>
-                <p className="font-semibold text-[var(--ch-channel-text)]">
-                  {scene.character} — {scene.expressionOrPose}
-                </p>
-                <p className="text-[var(--ch-channel-text-muted)]">
-                  Latar: {scene.location}
-                </p>
-                <p className="ch-font-meta text-[11px] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2 py-0.5 rounded-[var(--ch-radius-xs)] inline-block mt-1 text-[var(--ch-channel-text)]">
-                  SUB: {scene.highlightText}
-                </p>
+            {channel.deliverables.rohanScenes.length === 0 ? (
+              <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
+                Belum ada storyboard tersimpan di database untuk episode ini.
               </div>
-            ))}
+            ) : (
+              channel.deliverables.rohanScenes.map((scene, idx) => (
+                <div
+                  key={idx}
+                  className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-1"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="ch-font-meta text-[11px] font-bold bg-[var(--ch-bg-charcoal)] text-[var(--ch-approval-yellow)] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)]">
+                      {scene.timeRange}
+                    </span>
+                    <span className="ch-font-meta text-[11px] font-semibold text-[var(--ch-success-green)]">
+                      {scene.camera}
+                    </span>
+                  </div>
+                  <p className="font-semibold text-[var(--ch-channel-text)]">
+                    {scene.character} — {scene.expressionOrPose}
+                  </p>
+                  <p className="text-[var(--ch-channel-text-muted)]">
+                    Latar: {scene.location}
+                  </p>
+                  <p className="ch-font-meta text-[11px] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2 py-0.5 rounded-[var(--ch-radius-xs)] inline-block mt-1 text-[var(--ch-channel-text)]">
+                    SUB: {scene.highlightText}
+                  </p>
+                </div>
+              ))
+            )}
           </div>
         ) : null}
 
@@ -404,16 +430,22 @@ export function InspectionPanel({
               <p className="font-semibold text-[var(--ch-channel-text)] mb-1.5">
                 SFX Mix
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {channel.deliverables.marikaAudio.sfxList.map((sfx) => (
-                  <span
-                    key={sfx}
-                    className="ch-font-meta text-[11px] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2 py-0.5 rounded-[var(--ch-radius-xs)] text-[var(--ch-channel-text)]"
-                  >
-                    {sfx}
-                  </span>
-                ))}
-              </div>
+              {channel.deliverables.marikaAudio.sfxList.length === 0 ? (
+                <p className="text-[var(--ch-channel-text-muted)]">
+                  Belum ada daftar SFX untuk episode ini.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {channel.deliverables.marikaAudio.sfxList.map((sfx) => (
+                    <span
+                      key={sfx}
+                      className="ch-font-meta text-[11px] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2 py-0.5 rounded-[var(--ch-radius-xs)] text-[var(--ch-channel-text)]"
+                    >
+                      {sfx}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : null}
@@ -472,53 +504,61 @@ export function InspectionPanel({
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
               Paket Caption 4 Platform
             </h3>
-            <div className="flex flex-wrap gap-1.5">
-              {channel.deliverables.evelynCaptions.map((item, idx) => (
-                <button
-                  key={item.platform}
-                  type="button"
-                  onClick={() => setActivePlatformIdx(idx)}
-                  className={`ch-btn px-2.5 py-1 text-[11px] font-semibold border cursor-pointer ${
-                    activePlatformIdx === idx
-                      ? "bg-[var(--ch-accent-blue)] text-[#F6F1E7] border-[var(--ch-accent-blue)]"
-                      : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border-[var(--ch-channel-border)] hover:text-[var(--ch-channel-text)]"
-                  }`}
-                >
-                  {item.platform}
-                </button>
-              ))}
-            </div>
-            {(() => {
-              const current =
-                channel.deliverables.evelynCaptions[activePlatformIdx] ??
-                channel.deliverables.evelynCaptions[0];
-              if (!current) return null;
-              return (
-                <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2">
-                  {current.title ? (
-                    <div>
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
-                        Judul SEO
-                      </p>
-                      <p className="font-semibold text-[var(--ch-channel-text)] mt-0.5">
-                        {current.title}
+            {channel.deliverables.evelynCaptions.length === 0 ? (
+              <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs text-[var(--ch-channel-text-muted)] leading-relaxed">
+                Belum ada paket caption tersimpan di database untuk episode ini.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  {channel.deliverables.evelynCaptions.map((item, idx) => (
+                    <button
+                      key={item.platform}
+                      type="button"
+                      onClick={() => setActivePlatformIdx(idx)}
+                      className={`ch-btn px-2.5 py-1 text-[11px] font-semibold border cursor-pointer ${
+                        activePlatformIdx === idx
+                          ? "bg-[var(--ch-accent-blue)] text-[#F6F1E7] border-[var(--ch-accent-blue)]"
+                          : "bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border-[var(--ch-channel-border)] hover:text-[var(--ch-channel-text)]"
+                      }`}
+                    >
+                      {item.platform}
+                    </button>
+                  ))}
+                </div>
+                {(() => {
+                  const current =
+                    channel.deliverables.evelynCaptions[activePlatformIdx] ??
+                    channel.deliverables.evelynCaptions[0];
+                  if (!current) return null;
+                  return (
+                    <div className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2">
+                      {current.title ? (
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+                            Judul SEO
+                          </p>
+                          <p className="font-semibold text-[var(--ch-channel-text)] mt-0.5">
+                            {current.title}
+                          </p>
+                        </div>
+                      ) : null}
+                      <div>
+                        <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
+                          Caption
+                        </p>
+                        <p className="text-[var(--ch-channel-text)] mt-0.5 leading-relaxed">
+                          {current.caption}
+                        </p>
+                      </div>
+                      <p className="ch-font-meta text-[11px] text-[var(--ch-channel-accent)]">
+                        {current.hashtags}
                       </p>
                     </div>
-                  ) : null}
-                  <div>
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--ch-channel-text-muted)]">
-                      Caption
-                    </p>
-                    <p className="text-[var(--ch-channel-text)] mt-0.5 leading-relaxed">
-                      {current.caption}
-                    </p>
-                  </div>
-                  <p className="ch-font-meta text-[11px] text-[var(--ch-channel-accent)]">
-                    {current.hashtags}
-                  </p>
-                </div>
-              );
-            })()}
+                  );
+                })()}
+              </>
+            )}
           </div>
         ) : null}
       </div>

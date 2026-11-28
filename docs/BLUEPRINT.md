@@ -76,9 +76,10 @@ Semua panggilan AI di `web/src/lib/ai/router.ts` dibungkus dalam satu fungsi ter
 
 1. **`channels`**: Profil `Distriklol` & `LunaVault` (`slug`, `name`, `style_type`, `tone_prompt`, `voice_id`, `character_manifest_json`).
 2. **`ideas_ledger`**: Memori anti-duplikat (`id`, `channel_id`, `title`, `summary`, `source_url`, `status`, `created_at`).
-3. **`episodes`**: Data utama setiap episode (`id`, `channel_id`, `episode_number`, `status`, `hooks_json`, `selected_script`, `storyboard_json`, `captions_json`, `audio_url`, `video_url`, `hook_score`, `hype_score`, `error_count`).
-4. **`agent_states`**: Status *real-time* 6 karyawan untuk animasi kantor Kairosoft (`agent_id`, `name`, `state`: `idle | working | on_fire | waiting_approval | error`, `bubble_text`, `current_episode_id`, `updated_at`).
+3. **`episodes`**: Data utama setiap episode (`id`, `channel_id`, `episode_number`, `status`: `draft | researching | scripting | storyboarding | waiting_script_approval | script_approved | producing_audio | rendering | waiting_final_approval | revision_requested | approved | published | error`, `hooks_json`, `selected_script`, `storyboard_json`, `captions_json`, `audio_url`, `video_url`, `hook_score`, `hype_score`, `error_count`, `revision_count`). Dilengkapi partial unique index agar satu channel maksimal memiliki 1 episode aktif.
+4. **`agent_states`**: Status *real-time* Bos + 6 karyawan untuk animasi kantor (`agent_id`, `name`, `state`: `idle | working | on_fire | waiting_approval | done | error`, `bubble_text`, `current_episode_id`, `updated_at`).
 5. **`worker_jobs`**: Antrean tugas untuk laptop worker (`id`, `episode_id`, `job_type`: `yt_dlp | audio | render`, `payload_json`, `status`, `logs`, `created_at`).
+6. **Transactional RPCs (`service_role` only, Migration 003)**: `studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, dan `studio_reset_agents_idle` untuk menjamin atomicity lintas tabel dan mencegah race condition.
 
 *Skema SQL *version-controlled*, kebijakan RLS default-deny, seed fondasi, dan panduan eksekusi tersedia di `supabase/migrations/`, `supabase/seed.sql`, serta [docs/SUPABASE_SETUP.md](./SUPABASE_SETUP.md).*
 

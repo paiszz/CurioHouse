@@ -14,9 +14,11 @@ export type EpisodeStatus =
   | "scripting"
   | "storyboarding"
   | "waiting_script_approval"
+  | "script_approved"
   | "producing_audio"
   | "rendering"
   | "waiting_final_approval"
+  | "revision_requested"
   | "approved"
   | "published"
   | "error";
@@ -135,6 +137,7 @@ export interface Database {
           hook_score: number;
           hype_score: number;
           error_count: number;
+          revision_count: number;
           created_at: string;
           updated_at: string;
         };
@@ -152,6 +155,7 @@ export interface Database {
           hook_score?: number;
           hype_score?: number;
           error_count?: number;
+          revision_count?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -169,6 +173,7 @@ export interface Database {
           hook_score?: number;
           hype_score?: number;
           error_count?: number;
+          revision_count?: number;
           created_at?: string;
           updated_at?: string;
         };
@@ -260,7 +265,24 @@ export interface Database {
       };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      studio_start_mission: {
+        Args: { p_channel_slug: string };
+        Returns: Json;
+      };
+      studio_approve_episode: {
+        Args: { p_episode_id: string };
+        Returns: Json;
+      };
+      studio_request_revision: {
+        Args: { p_episode_id: string };
+        Returns: Json;
+      };
+      studio_reset_agents_idle: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };

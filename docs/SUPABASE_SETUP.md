@@ -31,7 +31,9 @@ Seluruh skema dikelola secara *version-controlled* di folder `supabase/`:
    - `public.worker_jobs` — Antrean tugas lokal/VPS worker (`yt_dlp`, `audio`, `render`).
 2. **`supabase/migrations/20261127000200_enable_rls_policies.sql`**
    Mengaktifkan **Row Level Security (RLS)** pada seluruh 5 tabel dengan kebijakan ketat *default-deny* untuk `anon` dan akses penuh khusus `service_role`.
-3. **`supabase/seed.sql`**
+3. **`supabase/migrations/20261128000100_studio_transactional_actions.sql`** *(Phase 1D.2.4.1)*
+   Menambahkan kolom `revision_count`, memperluas CHECK constraint `episodes.status` (termasuk `script_approved` & `revision_requested`), menambahkan partial unique index `episodes_one_active_per_channel_uniq`, serta 4 fungsi RPC transaksional (`studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`) yang hanya dapat dieksekusi oleh `service_role`.
+4. **`supabase/seed.sql`**
    Seed idempoten **hanya** untuk data fondasi: 2 channel resmi (`distriklol`, `lunavault`) dan 7 aktor studio (`boss` + 6 karyawan) dalam status bersih `idle` (tanpa episode/progres palsu).
 
 ---
@@ -43,7 +45,8 @@ Seluruh skema dikelola secara *version-controlled* di folder `supabase/`:
 2. Jalankan isi file berikut secara berurutan:
    - Langkah 1: `supabase/migrations/20261127000100_init_core_schema.sql`
    - Langkah 2: `supabase/migrations/20261127000200_enable_rls_policies.sql`
-   - Langkah 3: `supabase/seed.sql`
+   - Langkah 3: `supabase/migrations/20261128000100_studio_transactional_actions.sql`
+   - Langkah 4: `supabase/seed.sql`
 3. Verifikasi di menu **Table Editor** bahwa ke-5 tabel aktif, ikon **RLS Enabled** menyala di semua tabel, `channels` berisi 2 baris (`Distriklol`, `LunaVault`), dan `agent_states` berisi 7 baris (`idle`).
 
 ### Opsi B — Supabase CLI (Opsional)
