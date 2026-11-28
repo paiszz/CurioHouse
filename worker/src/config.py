@@ -74,6 +74,9 @@ class WorkerConfig:
     job_types: tuple[str, ...] = ("audio", "render", "yt_dlp")
     temp_root: Path = Path("tmp")
     storage_bucket: str = "curiohouse-media"
+    ffmpeg_bin: str = "ffmpeg"
+    ffprobe_bin: str = "ffprobe"
+    sfx_assets_dir: Path | None = None
 
     @classmethod
     def from_env(
@@ -144,6 +147,16 @@ class WorkerConfig:
         if not temp_path.is_absolute():
             temp_path = (base_dir / temp_path).resolve()
 
+        ffmpeg_bin = source.get("WORKER_FFMPEG_BIN", "ffmpeg").strip() or "ffmpeg"
+        ffprobe_bin = source.get("WORKER_FFPROBE_BIN", "ffprobe").strip() or "ffprobe"
+        raw_sfx_dir = source.get("WORKER_SFX_DIR", "").strip()
+        sfx_assets_dir: Path | None = None
+        if raw_sfx_dir:
+            sfx_path = Path(raw_sfx_dir)
+            sfx_assets_dir = (
+                sfx_path if sfx_path.is_absolute() else (base_dir / sfx_path).resolve()
+            )
+
         return cls(
             supabase_url=supabase_url,
             supabase_secret_key=secret_key,
@@ -156,4 +169,7 @@ class WorkerConfig:
             stale_recovery_interval_sec=stale_interval,
             job_types=parsed_types,
             temp_root=temp_path,
+            ffmpeg_bin=ffmpeg_bin,
+            ffprobe_bin=ffprobe_bin,
+            sfx_assets_dir=sfx_assets_dir,
         )

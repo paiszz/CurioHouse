@@ -1,6 +1,7 @@
-# CurioHouse Local Worker — Milestone 2.1 Foundation Dependencies
+# CurioHouse Local Worker — Dependencies (Milestone 2.1 + 2.2 Marika)
 # Install inside `worker/.venv`:
 #   python -m venv worker/.venv
 #   worker\.venv\Scripts\pip install -r worker/requirements.txt
 supabase>=2.0.0
 python-dotenv>=1.0.0
+edge-tts>=7.0.0

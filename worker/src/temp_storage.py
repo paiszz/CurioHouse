@@ -15,6 +15,7 @@ UUID_PATTERN = re.compile(
 )
 ALLOWED_CHANNELS = frozenset({"distriklol", "lunavault"})
 MEDIA_ASSET_PATHS = {
+    "voiceover": "audio/voiceover.mp3",
     "final_audio": "audio/final_audio.mp3",
     "timestamps": "audio/timestamps.json",
     "final_video": "video/final_video.mp4",
