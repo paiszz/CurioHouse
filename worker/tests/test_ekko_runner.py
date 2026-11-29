@@ -246,6 +246,7 @@ class EkkoRemotionRunnerTests(unittest.TestCase):
             self.assertIn(f"--public-dir={work_dir.resolve()}", captured_cmd)
             self.assertIn("--codec=h264", captured_cmd)
             self.assertIn("--pixel-format=yuv420p", captured_cmd)
+            self.assertIn("--color-space=bt709", captured_cmd)
             self.assertIn("--concurrency=2", captured_cmd)
             self.assertIn("--log=error", captured_cmd)
 

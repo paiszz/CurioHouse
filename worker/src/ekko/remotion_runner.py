@@ -330,6 +330,7 @@ def _validate_and_build_render_command(
         f"--public-dir={resolved_work_dir}",
         "--codec=h264",
         "--pixel-format=yuv420p",
+        "--color-space=bt709",
         f"--concurrency={concurrency}",
         "--overwrite",
         "--log=error",
