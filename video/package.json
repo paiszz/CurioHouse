@@ -9,15 +9,19 @@
     "render": "remotion render"
   },
   "dependencies": {
+    "@react-three/fiber": "9.8.2",
     "@remotion/cli": "4.0.547",
+    "@remotion/three": "4.0.547",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "remotion": "4.0.547"
+    "remotion": "4.0.547",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@types/three": "0.187.0",
     "typescript": "^5"
   }
 }
