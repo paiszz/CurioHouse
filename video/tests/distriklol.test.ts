@@ -1,0 +1,379 @@
+/**
+ * Unit tests for Milestone 2.3.5 Step 1 — Distriklol ViewModel, Location Matcher & Puppet Motion.
+ *
+ * Uses Node.js built-in `node:test` + `node:assert/strict` (zero new dependencies).
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  DEFAULT_SMOKE_RENDER_PROPS,
+  type RenderProps,
+} from "../src/contracts";
+import {
+  DEFAULT_DISTRIKLOL_ENVIRONMENT,
+  matchDistriklolLocation,
+} from "../src/distriklol/locationMatcher";
+import {
+  computeAnticipationEntrance,
+  computeExpressionMotion,
+  computeIdleBreathing,
+  computeSpeechBobbing,
+  evaluatePuppetMotion,
+} from "../src/distriklol/puppetMotion";
+import {
+  buildDistriklolFrameViewModel,
+  formatDistriklolEpisodeTag,
+} from "../src/distriklol/viewModel";
+
+function makeDistriklolProps(overrides?: Partial<RenderProps>): RenderProps {
+  return {
+    schemaVersion: 1,
+    episode: {
+      id: "66666666-6666-4666-8666-666666666666",
+      channelSlug: "distriklol",
+      episodeNumber: 7,
+      styleType: "hybrid_25d",
+    },
+    video: {
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationSec: 6.0,
+      totalFrames: 180,
+    },
+    audio: {
+      localPath: "final_audio.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 6.0,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 4,
+    },
+    storyboard: [],
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0.0,
+        endSec: 2.0,
+        durationSec: 2.0,
+        originalDurationSec: 2.0,
+        timeRange: "00:00-00:02",
+        location: "Halaman depan rumah Kiko",
+        character: "Kiko",
+        expressionOrPose: "kaget melotot",
+        camera: "Close-Up",
+        highlightText: "LOH KOK BISA?!",
+        assets: {
+          characterId: "kiko",
+          characterName: "Kiko",
+          variantId: "kaget_melotot",
+          characterAsset: {
+            assetId: "kaget_melotot",
+            publicPath: "assets/distriklol/characters/kiko/kaget_melotot.svg",
+            format: "svg",
+            width: 512,
+            height: 768,
+            hasAlpha: false,
+          },
+          accessoryId: null,
+          accessoryAsset: null,
+          usedCharacterFallback: false,
+          usedVariantFallback: false,
+          fallbackReasons: [],
+        },
+      },
+      {
+        sceneIndex: 1,
+        startSec: 2.0,
+        endSec: 4.0,
+        durationSec: 2.0,
+        originalDurationSec: 2.0,
+        timeRange: "00:02-00:04",
+        location: "Warung Pak Kumis di pinggir jalan",
+        character: "Pak Kumis (Satpam)",
+        expressionOrPose: "jaga pos",
+        camera: "Medium Shot",
+        highlightText: "BAYAR PARKIR DULU!",
+        assets: {
+          characterId: "pak_kumis",
+          characterName: "Pak Kumis",
+          variantId: "base",
+          characterAsset: {
+            assetId: "base",
+            publicPath: "assets/distriklol/characters/pak_kumis/base.svg",
+            format: "svg",
+            width: 512,
+            height: 768,
+            hasAlpha: false,
+          },
+          accessoryId: "satpam",
+          accessoryAsset: {
+            assetId: "satpam",
+            publicPath: "assets/distriklol/accessories/satpam.svg",
+            format: "svg",
+            width: 512,
+            height: 768,
+            hasAlpha: false,
+          },
+          usedCharacterFallback: false,
+          usedVariantFallback: false,
+          fallbackReasons: [],
+        },
+      },
+      {
+        sceneIndex: 2,
+        startSec: 4.0,
+        endSec: 6.0,
+        durationSec: 2.0,
+        originalDurationSec: 2.0,
+        timeRange: "00:04-00:06",
+        location: "Trotoar Distrik",
+        character: "Bara",
+        expressionOrPose: "sarkas",
+        camera: "Static",
+        highlightText: "YA BEGITULAH.",
+        assets: {
+          characterId: "bara",
+          characterName: "Bara",
+          variantId: "datar",
+          characterAsset: {
+            assetId: "datar",
+            publicPath: "assets/distriklol/characters/bara/datar.svg",
+            format: "svg",
+            width: 512,
+            height: 768,
+            hasAlpha: false,
+          },
+          accessoryId: null,
+          accessoryAsset: null,
+          usedCharacterFallback: false,
+          usedVariantFallback: false,
+          fallbackReasons: [],
+        },
+      },
+    ],
+    words: [
+      { word: "Loh", offsetTicks: 0, durationTicks: 4_000_000, startSec: 0.2, endSec: 0.6, durationSec: 0.4 },
+      { word: "kok", offsetTicks: 0, durationTicks: 4_000_000, startSec: 0.7, endSec: 1.1, durationSec: 0.4 },
+      { word: "bisa?!", offsetTicks: 0, durationTicks: 5_000_000, startSec: 2.2, endSec: 2.7, durationSec: 0.5 },
+      { word: "Bayar!", offsetTicks: 0, durationTicks: 5_000_000, startSec: 4.2, endSec: 4.7, durationSec: 0.5 },
+    ],
+    assets: {
+      stagingSubdir: "assets",
+      elements: {},
+    },
+    ...overrides,
+  };
+}
+
+// =============================================================================
+// 1. Location Matcher Tests
+// =============================================================================
+
+test("locationMatcher: matches all 5 known Distriklol environments accurately", () => {
+  assert.equal(matchDistriklolLocation("Halaman rumah").environmentId, "house_yard");
+  assert.equal(matchDistriklolLocation("Ruang tamu").environmentId, "living_room");
+  assert.equal(matchDistriklolLocation("Warung kopi").environmentId, "shop_warung");
+  assert.equal(matchDistriklolLocation("Pos satpam").environmentId, "guard_post");
+  assert.equal(matchDistriklolLocation("Trotoar Distrik").environmentId, "sidewalk_street");
+  assert.equal(matchDistriklolLocation("Warung kopi").isFallback, false);
+});
+
+test("locationMatcher: disambiguates multi-keyword locations deterministically", () => {
+  // Tier 1 'halaman depan' beats Tier 2 'rumah'
+  const yard = matchDistriklolLocation("Halaman depan rumah Kiko");
+  assert.equal(yard.environmentId, "house_yard");
+  assert.equal(yard.isFallback, false);
+
+  // Tier 1 'warung' beats Tier 2 'pinggir jalan'
+  const warung = matchDistriklolLocation("Warung Pak Kumis di pinggir jalan");
+  assert.equal(warung.environmentId, "shop_warung");
+  assert.equal(warung.isFallback, false);
+
+  // Tier 1 'pos penjagaan' beats Tier 2 'distrik'
+  const pos = matchDistriklolLocation("Pos Penjagaan Distrik");
+  assert.equal(pos.environmentId, "guard_post");
+
+  // Tier 1 'ruang tamu' beats Tier 2 'rumah'
+  const room = matchDistriklolLocation("Ruang Tamu Rumah Kiko");
+  assert.equal(room.environmentId, "living_room");
+
+  // Multiple keywords belonging to the SAME environment are not ambiguous
+  const sameEnv = matchDistriklolLocation("Toko dan warung");
+  assert.equal(sameEnv.environmentId, "shop_warung");
+  assert.equal(sameEnv.isFallback, false);
+});
+
+test("locationMatcher: truly ambiguous equal-priority ties fall back safely instead of alphabetical tie-break", () => {
+  // Tier 1 tie: 'teras' (house_yard, len 5) vs 'dapur' (living_room, len 5)
+  const tie1 = matchDistriklolLocation("Teras atau dapur");
+  assert.equal(tie1.environmentId, DEFAULT_DISTRIKLOL_ENVIRONMENT);
+  assert.equal(tie1.isFallback, true);
+  assert.equal(tie1.matchedKeyword, null);
+
+  // Tier 1 tie: 'warung' (shop_warung, len 6) vs 'satpam' (guard_post, len 6)
+  const tie2 = matchDistriklolLocation("Warung dekat satpam");
+  assert.equal(tie2.environmentId, DEFAULT_DISTRIKLOL_ENVIRONMENT);
+  assert.equal(tie2.isFallback, true);
+  assert.equal(tie2.matchedKeyword, null);
+
+  // Tier 2 tie: 'jalan' (sidewalk_street, len 5) vs 'rumah' (living_room, len 5)
+  const tie3 = matchDistriklolLocation("Jalan di rumah");
+  assert.equal(tie3.environmentId, DEFAULT_DISTRIKLOL_ENVIRONMENT);
+  assert.equal(tie3.isFallback, true);
+  assert.equal(tie3.matchedKeyword, null);
+});
+
+test("locationMatcher: unknown, empty, and non-string locations fall back safely", () => {
+  for (const input of ["Planet Mars 3000", "", "   ", null, undefined, 123]) {
+    const res = matchDistriklolLocation(input);
+    assert.equal(res.environmentId, DEFAULT_DISTRIKLOL_ENVIRONMENT);
+    assert.equal(res.isFallback, true);
+    assert.equal(res.matchedKeyword, null);
+  }
+});
+
+// =============================================================================
+// 2. Puppet Motion Primitives Tests
+// =============================================================================
+
+test("puppetMotion: deterministic across identical frames and responsive to frame/expression/speech", () => {
+  const input = {
+    frame: 18,
+    fps: 30,
+    sceneProgress: 0.3,
+    variantId: "marah_berapi",
+    isSpeaking: true,
+  };
+  const a = evaluatePuppetMotion(input);
+  const b = evaluatePuppetMotion(input);
+  assert.deepEqual(a, b);
+
+  // Speaking bobbing vs silent
+  const speaking = computeSpeechBobbing(0.11, true);
+  const silent = computeSpeechBobbing(0.11, false);
+  assert.ok(speaking.translateYPx < 0);
+  assert.equal(silent.translateYPx, 0);
+
+  // Entrance anticipation vs settled
+  const squash = computeAnticipationEntrance(0.01);
+  const settled = computeAnticipationEntrance(0.5);
+  assert.ok(squash.scaleY < 1);
+  assert.equal(settled.scaleY, 1);
+  assert.equal(settled.translateYPx, 0);
+
+  // Idle breathing varies across frames
+  const breath0 = computeIdleBreathing(0);
+  const breathPeak = computeIdleBreathing(0.55);
+  assert.notEqual(breath0.scaleY, breathPeak.scaleY);
+
+  // Expression differentiation
+  const angry = computeExpressionMotion("marah_berapi", 0.03, 0.4);
+  const resigned = computeExpressionMotion("pasrah", 0.5, 0.5);
+  const deadpan = computeExpressionMotion("datar", 0.5, 0.5);
+  assert.notEqual(angry.translateXPx, 0);
+  assert.ok(resigned.translateYPx > 0);
+  assert.equal(deadpan.translateXPx, 0);
+  assert.equal(deadpan.translateYPx, 0);
+});
+
+test("puppetMotion: invalid inputs (NaN, Infinity, negative) stay finite and clamped", () => {
+  for (const bad of [
+    { frame: Number.NaN, fps: 0, sceneProgress: Number.POSITIVE_INFINITY, variantId: "marah_berapi", isSpeaking: true },
+    { frame: -999, fps: -30, sceneProgress: -5, variantId: null, isSpeaking: false },
+    { frame: 10_000_000, fps: Number.NaN, sceneProgress: 99, variantId: "kaget_melotot", isSpeaking: true },
+  ]) {
+    const st = evaluatePuppetMotion(bad);
+    assert.ok(Number.isFinite(st.translateXPx));
+    assert.ok(Number.isFinite(st.translateYPx));
+    assert.ok(Number.isFinite(st.scaleX));
+    assert.ok(Number.isFinite(st.scaleY));
+    assert.ok(Number.isFinite(st.rotateDeg));
+    assert.ok(Number.isFinite(st.shadowScaleX));
+    assert.ok(Number.isFinite(st.shadowOpacity));
+    assert.ok(st.scaleX >= 0.75 && st.scaleX <= 1.25);
+    assert.ok(st.scaleY >= 0.75 && st.scaleY <= 1.25);
+    assert.ok(st.rotateDeg >= -15 && st.rotateDeg <= 15);
+  }
+});
+
+// =============================================================================
+// 3. Distriklol ViewModel Tests
+// =============================================================================
+
+test("viewModel: valid Distriklol props resolve scenes, characters, accessories, locations, and speech", () => {
+  const props = makeDistriklolProps();
+
+  // Frame 12 (t=0.4s): Scene 0 Kiko kaget_melotot, house_yard, speaking "Loh"
+  const vm0 = buildDistriklolFrameViewModel(props, 12, 30);
+  assert.equal(vm0.episodeTag, "DISTRIKLOL // EP #07");
+  assert.equal(vm0.audioFileName, "final_audio.mp3");
+  assert.equal(vm0.timelineState.sceneIndex, 0);
+  assert.equal(vm0.locationMatch.environmentId, "house_yard");
+  assert.equal(vm0.character.characterId, "kiko");
+  assert.equal(vm0.character.variantId, "kaget_melotot");
+  assert.equal(
+    vm0.character.characterPublicPath,
+    "assets/distriklol/characters/kiko/kaget_melotot.svg"
+  );
+  assert.equal(vm0.character.accessoryPublicPath, null);
+  assert.equal(vm0.subtitle.activeWordText, "Loh");
+  assert.equal(vm0.subtitle.isSpeaking, true);
+
+  // Frame 75 (t=2.5s): Scene 1 Pak Kumis + Satpam accessory, shop_warung, speaking "bisa?!"
+  const vm1 = buildDistriklolFrameViewModel(props, 75, 30);
+  assert.equal(vm1.timelineState.sceneIndex, 1);
+  assert.equal(vm1.locationMatch.environmentId, "shop_warung");
+  assert.equal(vm1.character.characterId, "pak_kumis");
+  assert.equal(vm1.character.accessoryId, "satpam");
+  assert.equal(
+    vm1.character.accessoryPublicPath,
+    "assets/distriklol/accessories/satpam.svg"
+  );
+  assert.equal(vm1.subtitle.activeWordText, "bisa?!");
+
+  // Frame 105 (t=3.5s): silence gap -> isSpeaking false, no wrong word shown
+  const vmGap = buildDistriklolFrameViewModel(props, 105, 30);
+  assert.equal(vmGap.subtitle.activeWordText, null);
+  assert.equal(vmGap.subtitle.isSpeaking, false);
+
+  // Determinism check
+  assert.deepEqual(
+    buildDistriklolFrameViewModel(props, 75, 30),
+    vm1
+  );
+  assert.equal(formatDistriklolEpisodeTag(12), "DISTRIKLOL // EP #12");
+});
+
+test("viewModel: handles DEFAULT_SMOKE_RENDER_PROPS, null input, and blocks unsafe paths", () => {
+  const emptyVm = buildDistriklolFrameViewModel(DEFAULT_SMOKE_RENDER_PROPS, 0, 30);
+  assert.equal(emptyVm.episodeTag, "DISTRIKLOL // EP #00");
+  assert.equal(emptyVm.audioFileName, null);
+  assert.equal(emptyVm.locationMatch.environmentId, "sidewalk_street");
+  assert.equal(emptyVm.locationMatch.isFallback, true);
+  assert.equal(emptyVm.character.characterPublicPath, null);
+
+  const nullVm = buildDistriklolFrameViewModel(null, -10, 0);
+  assert.equal(nullVm.timelineState.scene, null);
+  assert.ok(Number.isFinite(nullVm.puppetMotion.scaleX));
+
+  // Unsafe paths must be rejected to null
+  const badProps = makeDistriklolProps({
+    audio: {
+      localPath: "file:///C:/secret.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 6.0,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 0,
+    },
+  });
+  badProps.timeline[0].assets!.characterAsset.publicPath = "../escape.svg";
+  badProps.timeline[1].assets!.accessoryAsset!.publicPath = "https://evil.example/satpam.svg";
+
+  const vmBad0 = buildDistriklolFrameViewModel(badProps, 10, 30);
+  const vmBad1 = buildDistriklolFrameViewModel(badProps, 70, 30);
+  assert.equal(vmBad0.audioFileName, null);
+  assert.equal(vmBad0.character.characterPublicPath, null);
+  assert.equal(vmBad1.character.accessoryPublicPath, null);
+});
