@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 768" width="512" height="768" role="img" aria-label="Kiko - kaget_melotot">
+  <!-- Ground drop shadow -->
+  <ellipse cx="256" cy="730" rx="132" ry="22" fill="#0F172A" opacity="0.28"/>
+  
+
+  <!-- Legs (Dark Joggers) -->
+  <path d="M194 560 L186 686 Q186 704 206 704 L236 704 L244 590 Z" fill="#1F2937" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M318 560 L326 686 Q326 704 306 704 L276 704 L268 590 Z" fill="#1F2937" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <!-- Sneakers -->
+  <path d="M174 700 Q174 684 208 684 L238 684 L238 716 L174 716 Z" fill="#F8FAFC" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M338 700 Q338 684 304 684 L274 684 L274 716 L338 716 Z" fill="#F8FAFC" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+
+  <!-- Bright Blue Hoodie Torso -->
+  <path d="M168 386 Q154 470 166 576 L346 576 Q358 470 344 386 Q312 362 256 362 Q200 362 168 386 Z" fill="#2563EB" stroke="#111827" stroke-width="9" stroke-linejoin="round"/>
+  <!-- Hoodie pocket -->
+  <path d="M204 494 L308 494 L318 552 L194 552 Z" fill="#1D4ED8" stroke="#111827" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Hoodie collar & drawstrings -->
+  <path d="M206 368 Q256 410 306 368" fill="#1E40AF" stroke="#111827" stroke-width="7"/>
+  <line x1="234" y1="392" x2="230" y2="452" stroke="#F8FAFC" stroke-width="6" stroke-linecap="round"/>
+  <line x1="278" y1="392" x2="282" y2="452" stroke="#F8FAFC" stroke-width="6" stroke-linecap="round"/>
+
+  <!-- Arms -->
+  <path d="M168 394 Q124 446 138 524 Q154 532 170 518 L182 446" fill="#2563EB" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M344 394 Q388 446 374 524 Q358 532 342 518 L330 446" fill="#2563EB" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="148" cy="532" r="20" fill="#FCD5B5" stroke="#111827" stroke-width="7"/>
+  <circle cx="364" cy="532" r="20" fill="#FCD5B5" stroke="#111827" stroke-width="7"/>
+
+  <!-- Neck & Head -->
+  <rect x="234" y="336" width="44" height="40" rx="14" fill="#FCD5B5" stroke="#111827" stroke-width="7"/>
+  <!-- Ears -->
+  <circle cx="156" cy="264" r="20" fill="#FCD5B5" stroke="#111827" stroke-width="7"/>
+  <circle cx="356" cy="264" r="20" fill="#FCD5B5" stroke="#111827" stroke-width="7"/>
+  <!-- Face -->
+  <rect x="162" y="164" width="188" height="190" rx="82" fill="#FCD5B5" stroke="#111827" stroke-width="9"/>
+
+  <!-- Spiky Dark Hair peeking prominently at sides & under beanie -->
+  <path d="M158 228 L130 202 L154 192 L138 168 L174 176 L186 154 L220 176 L256 150 L292 176 L326 154 L338 176 L374 168 L358 192 L382 202 L354 228 Q256 184 158 228 Z" fill="#1E293B" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+
+  <!-- Iconic Bright Yellow Beanie (Kupluk Kuning) -->
+  <path d="M162 182 C162 94 204 66 256 66 C308 66 350 94 350 182 Z" fill="#F4C430" stroke="#111827" stroke-width="9" stroke-linejoin="round"/>
+  <rect x="150" y="156" width="212" height="38" rx="18" fill="#EAB308" stroke="#111827" stroke-width="8"/>
+  <line x1="202" y1="158" x2="202" y2="192" stroke="#111827" stroke-width="5"/>
+  <line x1="256" y1="158" x2="256" y2="192" stroke="#111827" stroke-width="5"/>
+  <line x1="310" y1="158" x2="310" y2="192" stroke="#111827" stroke-width="5"/>
+
+  <!-- Expression Layer -->
+  <g id="expression-kaget_melotot">
+    
+      <!-- Eyes: wide shocked -->
+      <circle cx="212" cy="250" r="26" fill="#FFFFFF" stroke="#111827" stroke-width="6"/>
+      <circle cx="300" cy="250" r="26" fill="#FFFFFF" stroke="#111827" stroke-width="6"/>
+      <circle cx="212" cy="250" r="7" fill="#111827"/>
+      <circle cx="300" cy="250" r="7" fill="#111827"/>
+      <path d="M188 214 Q212 200 234 214" fill="none" stroke="#111827" stroke-width="7" stroke-linecap="round"/>
+      <path d="M278 214 Q300 200 324 214" fill="none" stroke="#111827" stroke-width="7" stroke-linecap="round"/>
+      <!-- Mouth: big O gasp -->
+      <ellipse cx="256" cy="312" rx="22" ry="26" fill="#7F1D1D" stroke="#111827" stroke-width="6"/>
+      <ellipse cx="256" cy="326" rx="12" ry="8" fill="#EF4444"/>
+      <!-- Shock lines -->
+      <path d="M126 176 L152 192 M118 220 L146 224 M386 176 L360 192 M394 220 L366 224" stroke="#F4C430" stroke-width="7" stroke-linecap="round"/>
+    
+  </g>
+</svg>

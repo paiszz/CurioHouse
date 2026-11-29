@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 720" width="1080" height="720" role="img" aria-label="LunaVault Sepia Investigation Map">
+  <rect x="36" y="36" width="1008" height="648" rx="8" fill="#C9B794" stroke="#4A3D2E" stroke-width="8"/>
+  <!-- Coordinate grid -->
+  <g stroke="#8C7858" stroke-width="2" opacity="0.6">
+    <line x1="200" y1="36" x2="200" y2="684"/>
+    <line x1="400" y1="36" x2="400" y2="684"/>
+    <line x1="600" y1="36" x2="600" y2="684"/>
+    <line x1="800" y1="36" x2="800" y2="684"/>
+    <line x1="36" y1="180" x2="1044" y2="180"/>
+    <line x1="36" y1="360" x2="1044" y2="360"/>
+    <line x1="36" y1="540" x2="1044" y2="540"/>
+  </g>
+  <!-- Topographic landmass contours -->
+  <path d="M120 460 Q240 220 430 270 Q580 310 660 190 Q830 140 940 310 Q960 520 760 590 Q510 620 340 540 Z" fill="#B69F77" stroke="#5A4B38" stroke-width="5"/>
+  <path d="M220 430 Q320 290 460 330 Q620 380 710 260 Q820 280 840 430 Q740 530 500 500 Z" fill="#A68D64" stroke="#6E5C45" stroke-width="3" opacity="0.8"/>
+  <!-- Red investigation thread & target pins -->
+  <path d="M280 410 L520 310 L760 440" fill="none" stroke="#B91C1C" stroke-width="6" stroke-dasharray="14 10"/>
+  <circle cx="280" cy="410" r="14" fill="#DC2626" stroke="#1F2937" stroke-width="4"/>
+  <circle cx="520" cy="310" r="14" fill="#DC2626" stroke="#1F2937" stroke-width="4"/>
+  <circle cx="760" cy="440" r="14" fill="#DC2626" stroke="#1F2937" stroke-width="4"/>
+  <circle cx="760" cy="440" r="36" fill="none" stroke="#B91C1C" stroke-width="4"/>
+  <!-- Compass rose -->
+  <g transform="translate(920,140)" stroke="#3D3124" stroke-width="4">
+    <circle cx="0" cy="0" r="44" fill="none"/>
+    <polygon points="0,-38 10,0 0,38 -10,0" fill="#3D3124"/>
+    <polygon points="-38,0 0,-10 38,0 0,10" fill="#7A654B"/>
+  </g>
+</svg>

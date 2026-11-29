@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 720" width="1080" height="720" role="img" aria-label="LunaVault Sepia Newspaper Clipping">
+  <g transform="rotate(-1.5 540 360)">
+    <polygon points="72,56 1012,48 1024,664 60,672 78,480 64,260" fill="#D6C7A9" stroke="#5C4D3C" stroke-width="6"/>
+    <!-- Aged paper crease -->
+    <line x1="540" y1="52" x2="534" y2="668" stroke="#A69476" stroke-width="4" opacity="0.6"/>
+    <!-- Masthead rule -->
+    <line x1="112" y1="126" x2="968" y2="122" stroke="#2B241C" stroke-width="8"/>
+    <line x1="112" y1="140" x2="968" y2="136" stroke="#2B241C" stroke-width="3"/>
+    <text x="540" y="110" text-anchor="middle" font-family="serif" font-size="44" font-weight="700" fill="#2B241C" letter-spacing="8">ARSIP HARIAN</text>
+    <!-- Headline bars -->
+    <rect x="116" y="172" width="844" height="44" fill="#2B241C" opacity="0.88"/>
+    <rect x="116" y="232" width="560" height="24" fill="#44382B" opacity="0.75"/>
+    <!-- Left photo box -->
+    <rect x="116" y="286" width="380" height="310" fill="#3B3228" stroke="#2B241C" stroke-width="5"/>
+    <circle cx="306" cy="410" r="56" fill="#6E5D4B" opacity="0.7"/>
+    <path d="M196 570 C210 490 402 490 416 570 Z" fill="#524538"/>
+    <!-- Right column text lines -->
+    <g fill="#44382B" opacity="0.65">
+      <rect x="536" y="290" width="420" height="16"/>
+      <rect x="536" y="324" width="390" height="16"/>
+      <rect x="536" y="358" width="410" height="16"/>
+      <rect x="536" y="392" width="360" height="16"/>
+      <rect x="536" y="440" width="420" height="16"/>
+      <rect x="536" y="474" width="400" height="16"/>
+      <rect x="536" y="508" width="380" height="16"/>
+      <rect x="536" y="542" width="310" height="16"/>
+    </g>
+    <!-- Red investigation circle highlight -->
+    <ellipse cx="696" cy="396" rx="140" ry="44" fill="none" stroke="#B91C1C" stroke-width="7" opacity="0.85"/>
+  </g>
+</svg>

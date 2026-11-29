@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 768" width="512" height="768" role="img" aria-label="Aksesori Satpam - Topi Biru dan Lencana">
+  <!-- Blue Security Cap (Topi Biru) -->
+  <path d="M166 164 C168 102 206 84 256 84 C306 84 344 102 346 164 Z" fill="#1D4ED8" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M156 164 Q256 190 356 164 L344 184 Q256 206 168 184 Z" fill="#1E3A8A" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+  <polygon points="256,108 264,126 282,126 268,136 274,154 256,144 238,154 244,136 230,126 248,126" fill="#FACC15" stroke="#111827" stroke-width="4"/>
+  <!-- Security Badge on Chest -->
+  <path d="M294 426 L326 426 L326 458 L310 474 L294 458 Z" fill="#FACC15" stroke="#111827" stroke-width="5" stroke-linejoin="round"/>
+</svg>

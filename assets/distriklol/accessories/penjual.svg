@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 768" width="512" height="768" role="img" aria-label="Aksesori Penjual - Topi Koki dan Celemek Bertali">
+  <!-- Chef Hat (Topi Koki) -->
+  <path d="M180 156 C158 118 182 78 218 86 C230 56 282 56 294 86 C330 78 354 118 332 156 Z" fill="#FFFFFF" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <rect x="176" y="142" width="160" height="30" rx="10" fill="#F8FAFC" stroke="#111827" stroke-width="7"/>
+  <!-- Apron Neck Strap & Waist Ties -->
+  <path d="M214 406 C210 354 302 354 298 406" fill="none" stroke="#B45309" stroke-width="11" stroke-linecap="round"/>
+  <path d="M214 406 C210 354 302 354 298 406" fill="none" stroke="#111827" stroke-width="3" stroke-linecap="round"/>
+  <line x1="158" y1="470" x2="196" y2="470" stroke="#B45309" stroke-width="10" stroke-linecap="round"/>
+  <line x1="316" y1="470" x2="354" y2="470" stroke="#B45309" stroke-width="10" stroke-linecap="round"/>
+  <!-- Apron (Celemek) -->
+  <path d="M204 404 L308 404 L326 576 L186 576 Z" fill="#F59E0B" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+  <rect x="224" y="482" width="64" height="46" rx="8" fill="#D97706" stroke="#111827" stroke-width="5"/>
+</svg>

@@ -1,0 +1,391 @@
+{
+  "schemaVersion": 1,
+  "channels": {
+    "distriklol": {
+      "styleType": "hybrid_25d",
+      "defaultCharacter": "kiko",
+      "characters": {
+        "kiko": {
+          "name": "Kiko",
+          "role": "Tokoh Utama — Si Polos & Langganan Apes",
+          "aliases": [
+            "kiko",
+            "tokoh utama",
+            "si polos"
+          ],
+          "defaultVariant": "datar",
+          "variantKind": "expression",
+          "variants": {
+            "datar": {
+              "path": "distriklol/characters/kiko/datar.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "datar",
+                "netral",
+                "biasa",
+                "neutral",
+                "flat"
+              ]
+            },
+            "kaget_melotot": {
+              "path": "distriklol/characters/kiko/kaget_melotot.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "kaget_melotot",
+                "kaget melotot",
+                "kaget",
+                "terkejut",
+                "shocked"
+              ]
+            },
+            "mata_bintang": {
+              "path": "distriklol/characters/kiko/mata_bintang.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "mata_bintang",
+                "mata bintang",
+                "berbinar",
+                "excited",
+                "takjub"
+              ]
+            },
+            "nangis_1_tetes": {
+              "path": "distriklol/characters/kiko/nangis_1_tetes.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "nangis_1_tetes",
+                "nangis 1 tetes",
+                "nangis",
+                "sedih",
+                "crying"
+              ]
+            },
+            "marah_berapi": {
+              "path": "distriklol/characters/kiko/marah_berapi.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "marah_berapi",
+                "marah berapi",
+                "marah berapi-api",
+                "marah",
+                "kesal",
+                "angry"
+              ]
+            },
+            "keringat_dingin": {
+              "path": "distriklol/characters/kiko/keringat_dingin.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "keringat_dingin",
+                "keringat dingin",
+                "panik",
+                "gugup",
+                "nervous"
+              ]
+            },
+            "senyum_pede": {
+              "path": "distriklol/characters/kiko/senyum_pede.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "senyum_pede",
+                "senyum pede",
+                "pede",
+                "smirk",
+                "senyum",
+                "confident"
+              ]
+            },
+            "pasrah": {
+              "path": "distriklol/characters/kiko/pasrah.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "pasrah",
+                "lelah",
+                "menyerah",
+                "resigned"
+              ]
+            }
+          }
+        },
+        "bara": {
+          "name": "Bara",
+          "role": "Sahabat — Si Santai & Penjatuh Punchline",
+          "aliases": [
+            "bara",
+            "sahabat",
+            "teman kiko"
+          ],
+          "defaultVariant": "datar",
+          "variantKind": "expression",
+          "variants": {
+            "datar": {
+              "path": "distriklol/characters/bara/datar.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "datar",
+                "sarkas",
+                "santai",
+                "deadpan",
+                "neutral"
+              ]
+            }
+          }
+        },
+        "pak_kumis": {
+          "name": "Pak Kumis",
+          "role": "Template NPC Warga Distrik",
+          "aliases": [
+            "pak_kumis",
+            "pak kumis",
+            "warga",
+            "npc",
+            "pak rt",
+            "penjual",
+            "satpam",
+            "bos",
+            "kasir"
+          ],
+          "defaultVariant": "base",
+          "variantKind": "npc_base",
+          "variants": {
+            "base": {
+              "path": "distriklol/characters/pak_kumis/base.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "base",
+                "datar",
+                "warga",
+                "default"
+              ]
+            }
+          },
+          "accessories": {
+            "pak_rt": {
+              "path": "distriklol/accessories/pak_rt.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "pak_rt",
+                "pak rt",
+                "rt",
+                "peci",
+                "jas"
+              ]
+            },
+            "penjual": {
+              "path": "distriklol/accessories/penjual.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "penjual",
+                "pedagang",
+                "koki",
+                "warung",
+                "abang"
+              ]
+            },
+            "satpam": {
+              "path": "distriklol/accessories/satpam.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "satpam",
+                "security",
+                "penjaga"
+              ]
+            },
+            "bos_kasir": {
+              "path": "distriklol/accessories/bos_kasir.svg",
+              "format": "svg",
+              "width": 512,
+              "height": 768,
+              "aliases": [
+                "bos_kasir",
+                "bos",
+                "kasir",
+                "manager",
+                "dasi"
+              ]
+            }
+          }
+        }
+      },
+      "elements": {}
+    },
+    "lunavault": {
+      "styleType": "documentary_collage",
+      "defaultCharacter": "sang_arsiparis",
+      "characters": {
+        "sang_arsiparis": {
+          "name": "Sang Arsiparis",
+          "role": "Narator Tunggal Anonim",
+          "aliases": [
+            "sang_arsiparis",
+            "sang arsiparis",
+            "arsiparis",
+            "narator"
+          ],
+          "defaultVariant": "memegang_map_arsip",
+          "variantKind": "pose",
+          "variants": {
+            "memegang_map_arsip": {
+              "path": "lunavault/characters/sang_arsiparis/memegang_map_arsip.png",
+              "format": "png",
+              "width": 768,
+              "height": 1024,
+              "hasAlpha": true,
+              "aliases": [
+                "memegang_map_arsip",
+                "memegang map arsip",
+                "opening",
+                "map arsip"
+              ]
+            },
+            "membenarkan_kacamata": {
+              "path": "lunavault/characters/sang_arsiparis/membenarkan_kacamata.png",
+              "format": "png",
+              "width": 768,
+              "height": 1024,
+              "hasAlpha": true,
+              "aliases": [
+                "membenarkan_kacamata",
+                "membenarkan kacamata",
+                "plot twist",
+                "kacamata"
+              ]
+            },
+            "menunjuk_papan_bukti": {
+              "path": "lunavault/characters/sang_arsiparis/menunjuk_papan_bukti.png",
+              "format": "png",
+              "width": 768,
+              "height": 1024,
+              "hasAlpha": true,
+              "aliases": [
+                "menunjuk_papan_bukti",
+                "menunjuk papan bukti",
+                "menunjuk papan",
+                "bukti",
+                "peta"
+              ]
+            },
+            "telunjuk_di_bibir": {
+              "path": "lunavault/characters/sang_arsiparis/telunjuk_di_bibir.png",
+              "format": "png",
+              "width": 768,
+              "height": 1024,
+              "hasAlpha": true,
+              "aliases": [
+                "telunjuk_di_bibir",
+                "telunjuk di bibir",
+                "jari telunjuk di bibir",
+                "closing",
+                "rahasia"
+              ]
+            },
+            "siluet_gelap": {
+              "path": "lunavault/characters/sang_arsiparis/siluet_gelap.png",
+              "format": "png",
+              "width": 768,
+              "height": 1024,
+              "hasAlpha": true,
+              "aliases": [
+                "siluet_gelap",
+                "siluet gelap",
+                "transisi",
+                "siluet"
+              ]
+            }
+          }
+        }
+      },
+      "elements": {
+        "archive_board": {
+          "path": "lunavault/textures/archive_board.svg",
+          "format": "svg",
+          "kind": "texture",
+          "width": 1080,
+          "height": 1920,
+          "aliases": [
+            "archive_board",
+            "papan arsip",
+            "background",
+            "board"
+          ]
+        },
+        "newspaper_clipping": {
+          "path": "lunavault/collage/newspaper_clipping.svg",
+          "format": "svg",
+          "kind": "collage",
+          "width": 1080,
+          "height": 720,
+          "aliases": [
+            "newspaper_clipping",
+            "kliping koran",
+            "koran",
+            "artikel"
+          ]
+        },
+        "sepia_map": {
+          "path": "lunavault/collage/sepia_map.svg",
+          "format": "svg",
+          "kind": "collage",
+          "width": 1080,
+          "height": 720,
+          "aliases": [
+            "sepia_map",
+            "peta sepia",
+            "peta",
+            "map"
+          ]
+        },
+        "rahasia": {
+          "path": "lunavault/stamps/rahasia.svg",
+          "format": "svg",
+          "kind": "stamp",
+          "width": 640,
+          "height": 240,
+          "aliases": [
+            "rahasia",
+            "stempel rahasia",
+            "classified"
+          ]
+        },
+        "redacted": {
+          "path": "lunavault/stamps/redacted.svg",
+          "format": "svg",
+          "kind": "stamp",
+          "width": 640,
+          "height": 160,
+          "aliases": [
+            "redacted",
+            "kotak sensor",
+            "sensor"
+          ]
+        }
+      }
+    }
+  }
+}

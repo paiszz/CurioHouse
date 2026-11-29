@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" width="1080" height="1920" role="img" aria-label="LunaVault Dark Archive Board Texture">
+  <defs>
+    <radialGradient id="vignette" cx="50%" cy="45%" r="70%">
+      <stop offset="0%" stop-color="#22252D"/>
+      <stop offset="65%" stop-color="#15171D"/>
+      <stop offset="100%" stop-color="#0B0C10"/>
+    </radialGradient>
+    <pattern id="archiveGrid" width="60" height="60" patternUnits="userSpaceOnUse">
+      <path d="M 60 0 L 0 0 0 60" fill="none" stroke="#2D323E" stroke-width="1.5" opacity="0.45"/>
+    </pattern>
+  </defs>
+  <rect width="1080" height="1920" fill="url(#vignette)"/>
+  <rect width="1080" height="1920" fill="url(#archiveGrid)"/>
+  <!-- Subtle red investigation thread lines -->
+  <path d="M120 340 L480 510 L920 390 M210 1280 L610 1120 L940 1360" fill="none" stroke="#991B1B" stroke-width="3" stroke-dasharray="10 8" opacity="0.5"/>
+  <circle cx="120" cy="340" r="8" fill="#DC2626"/>
+  <circle cx="480" cy="510" r="8" fill="#DC2626"/>
+  <circle cx="920" cy="390" r="8" fill="#DC2626"/>
+  <circle cx="610" cy="1120" r="8" fill="#DC2626"/>
+  <!-- Corner archival framing marks -->
+  <path d="M48 110 L48 48 L110 48 M970 48 L1032 48 L1032 110 M48 1810 L48 1872 L110 1872 M970 1872 L1032 1872 L1032 1810" fill="none" stroke="#6B7280" stroke-width="4" opacity="0.55"/>
+</svg>

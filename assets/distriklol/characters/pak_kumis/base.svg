@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 768" width="512" height="768" role="img" aria-label="Pak Kumis - base NPC">
+  <ellipse cx="256" cy="730" rx="144" ry="22" fill="#0F172A" opacity="0.28"/>
+
+  <!-- Trousers -->
+  <path d="M188 564 L182 688 Q182 704 204 704 L238 704 L244 594 Z" fill="#334155" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M324 564 L330 688 Q330 704 308 704 L274 704 L268 594 Z" fill="#334155" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M170 700 Q170 684 206 684 L240 684 L240 716 L170 716 Z" fill="#1E293B" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M342 700 Q342 684 306 684 L272 684 L272 716 L342 716 Z" fill="#1E293B" stroke="#111827" stroke-width="7" stroke-linejoin="round"/>
+
+  <!-- Neutral Base Shirt (composable with accessories) -->
+  <path d="M156 382 Q138 480 158 580 L354 580 Q374 480 356 382 Q318 358 256 358 Q194 358 156 382 Z" fill="#E2E8F0" stroke="#111827" stroke-width="9" stroke-linejoin="round"/>
+  <line x1="256" y1="364" x2="256" y2="578" stroke="#94A3B8" stroke-width="5"/>
+
+  <!-- Arms -->
+  <path d="M156 394 Q118 452 136 524 Q152 532 168 518 L178 446" fill="#E2E8F0" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M356 394 Q394 452 376 524 Q360 532 344 518 L334 446" fill="#E2E8F0" stroke="#111827" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="146" cy="532" r="20" fill="#E8B892" stroke="#111827" stroke-width="7"/>
+  <circle cx="366" cy="532" r="20" fill="#E8B892" stroke="#111827" stroke-width="7"/>
+
+  <!-- Neck & Head -->
+  <rect x="232" y="330" width="48" height="40" rx="14" fill="#E8B892" stroke="#111827" stroke-width="7"/>
+  <circle cx="154" cy="256" r="20" fill="#E8B892" stroke="#111827" stroke-width="7"/>
+  <circle cx="358" cy="256" r="20" fill="#E8B892" stroke="#111827" stroke-width="7"/>
+  <rect x="160" y="156" width="192" height="192" rx="74" fill="#E8B892" stroke="#111827" stroke-width="9"/>
+
+  <!-- Short side hair -->
+  <path d="M160 222 C158 164 198 144 256 144 C314 144 354 164 352 222 C332 186 296 178 256 178 C216 178 180 186 160 222 Z" fill="#1F2937" stroke="#111827" stroke-width="7"/>
+
+  <!-- Eyes -->
+  <ellipse cx="212" cy="244" rx="16" ry="15" fill="#FFFFFF" stroke="#111827" stroke-width="6"/>
+  <ellipse cx="300" cy="244" rx="16" ry="15" fill="#FFFFFF" stroke="#111827" stroke-width="6"/>
+  <circle cx="212" cy="245" r="6" fill="#111827"/>
+  <circle cx="300" cy="245" r="6" fill="#111827"/>
+  <path d="M192 220 Q212 212 232 222" fill="none" stroke="#111827" stroke-width="7" stroke-linecap="round"/>
+  <path d="M280 222 Q300 212 320 220" fill="none" stroke="#111827" stroke-width="7" stroke-linecap="round"/>
+
+  <!-- Signature Thick Mustache (Kumis Tebal) -->
+  <path d="M192 298 C206 272 238 272 256 286 C274 272 306 272 320 298 C306 312 276 310 256 298 C236 310 206 312 192 298 Z" fill="#111827" stroke="#090D16" stroke-width="5" stroke-linejoin="round"/>
+  <!-- Mouth below mustache -->
+  <path d="M236 318 Q256 328 276 318" fill="none" stroke="#111827" stroke-width="6" stroke-linecap="round"/>
+</svg>
