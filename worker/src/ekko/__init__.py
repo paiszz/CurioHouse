@@ -7,6 +7,17 @@ Provides:
 - FFprobe MP4 video validator (`video_probe.py`)
 """
 
+from worker.src.ekko.asset_resolver import (
+    AssetFileSpec,
+    AssetManifest,
+    AssetResolver,
+    ChannelManifestEntry,
+    CharacterManifestEntry,
+    ResolvedSceneAssets,
+    StagedAssetsResult,
+    load_asset_manifest,
+    normalize_lookup_token,
+)
 from worker.src.ekko.contracts import (
     DEFAULT_STORAGE_BUCKET,
     DEFAULT_VIDEO_FPS,
@@ -41,6 +52,11 @@ from worker.src.ekko.storage_repo import (
 from worker.src.ekko.video_probe import VideoProbeMetadata, probe_video
 
 __all__ = [
+    "AssetFileSpec",
+    "AssetManifest",
+    "AssetResolver",
+    "ChannelManifestEntry",
+    "CharacterManifestEntry",
     "DEFAULT_COMPOSITION_ID",
     "DEFAULT_ENTRY_POINT",
     "DEFAULT_STORAGE_BUCKET",
@@ -52,6 +68,8 @@ __all__ = [
     "MarikaTimestampsDocument",
     "NormalizedSceneTimelineItem",
     "RemotionRenderResult",
+    "ResolvedSceneAssets",
+    "StagedAssetsResult",
     "StoryboardScene",
     "VideoProbeMetadata",
     "WordTimestampItem",
@@ -59,6 +77,8 @@ __all__ = [
     "download_private_media_file",
     "fetch_episode_render_input",
     "hydrate_marika_artifacts",
+    "load_asset_manifest",
+    "normalize_lookup_token",
     "normalize_scene_timeline",
     "parse_canonical_storage_uri",
     "probe_video",

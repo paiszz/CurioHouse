@@ -79,6 +79,7 @@ class WorkerConfig:
     sfx_assets_dir: Path | None = None
     node_bin: str = "node"
     video_dir: Path = Path("../video")
+    assets_dir: Path = Path("../assets")
     render_concurrency: int = 2
     render_timeout_sec: int = 300
 
@@ -169,6 +170,13 @@ class WorkerConfig:
         else:
             video_path = video_path.resolve()
 
+        raw_assets_dir = source.get("WORKER_ASSETS_DIR", "../assets").strip() or "../assets"
+        assets_path = Path(raw_assets_dir)
+        if not assets_path.is_absolute():
+            assets_path = (base_dir / assets_path).resolve()
+        else:
+            assets_path = assets_path.resolve()
+
         render_concurrency = _parse_int(
             source, "WORKER_RENDER_CONCURRENCY", 2, 1, 16
         )
@@ -193,6 +201,7 @@ class WorkerConfig:
             sfx_assets_dir=sfx_assets_dir,
             node_bin=node_bin,
             video_dir=video_path,
+            assets_dir=assets_path,
             render_concurrency=render_concurrency,
             render_timeout_sec=render_timeout_sec,
         )
