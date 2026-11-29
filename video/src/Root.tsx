@@ -10,6 +10,7 @@ import {
 } from "./contracts";
 import { AssetSmokeComposition } from "./compositions/AssetSmokeComposition";
 import { BaseSmokeComposition } from "./compositions/BaseSmokeComposition";
+import { DistriklolComposition } from "./distriklol/DistriklolComposition";
 import { LunaVaultComposition } from "./lunavault/LunaVaultComposition";
 
 const calculateSmokeMetadata: CalculateMetadataFunction<RenderProps> = ({
@@ -77,6 +78,16 @@ export const RemotionRoot: React.FC = () => {
       <Composition
         id="LunaVaultComposition"
         component={LunaVaultComposition}
+        width={DEFAULT_COMPOSITION_WIDTH}
+        height={DEFAULT_COMPOSITION_HEIGHT}
+        fps={DEFAULT_COMPOSITION_FPS}
+        durationInFrames={DEFAULT_COMPOSITION_FRAMES}
+        defaultProps={DEFAULT_SMOKE_RENDER_PROPS}
+        calculateMetadata={calculateSmokeMetadata}
+      />
+      <Composition
+        id="Distriklol"
+        component={DistriklolComposition}
         width={DEFAULT_COMPOSITION_WIDTH}
         height={DEFAULT_COMPOSITION_HEIGHT}
         fps={DEFAULT_COMPOSITION_FPS}

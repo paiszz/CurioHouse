@@ -444,3 +444,146 @@ test("sceneConfig: 3D camera rig calculation is deterministic, responsive, and f
     assert.ok(rig.position[2] >= 5.8 && rig.position[2] <= 9.0);
   }
 });
+
+// =============================================================================
+// 5. Step 2C — All Kiko Expressions, Pak Kumis Overlays & Subtitle Frame Boundaries
+// =============================================================================
+
+test("step2c: all 8 Kiko expressions switch cleanly with consistent 512x768 proportions", () => {
+  const kikoExpressions = [
+    "datar",
+    "kaget_melotot",
+    "mata_bintang",
+    "nangis_1_tetes",
+    "marah_berapi",
+    "keringat_dingin",
+    "senyum_pede",
+    "pasrah",
+  ] as const;
+
+  const timeline = kikoExpressions.map((expr, idx) => ({
+    sceneIndex: idx,
+    startSec: idx * 1.0,
+    endSec: (idx + 1) * 1.0,
+    durationSec: 1.0,
+    originalDurationSec: 1.0,
+    timeRange: `${idx}-${idx + 1}`,
+    location: "Halaman depan rumah Kiko",
+    character: "Kiko",
+    expressionOrPose: expr,
+    camera: "Medium Shot",
+    highlightText: expr.toUpperCase(),
+    assets: {
+      characterId: "kiko",
+      characterName: "Kiko",
+      variantId: expr,
+      characterAsset: {
+        assetId: expr,
+        publicPath: `assets/distriklol/characters/kiko/${expr}.svg`,
+        format: "svg" as const,
+        width: 512,
+        height: 768,
+        hasAlpha: false,
+      },
+      accessoryId: null,
+      accessoryAsset: null,
+      usedCharacterFallback: false,
+      usedVariantFallback: false,
+      fallbackReasons: [],
+    },
+  }));
+
+  const props = makeDistriklolProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 8.0, totalFrames: 240 },
+    timeline,
+  });
+
+  kikoExpressions.forEach((expr, idx) => {
+    const vm = buildDistriklolFrameViewModel(props, idx * 30 + 15, 30);
+    assert.equal(vm.character.characterId, "kiko");
+    assert.equal(vm.character.variantId, expr);
+    assert.equal(
+      vm.character.characterPublicPath,
+      `assets/distriklol/characters/kiko/${expr}.svg`
+    );
+    assert.equal(vm.character.width, 512);
+    assert.equal(vm.character.height, 768);
+    assert.equal(vm.character.accessoryPublicPath, null);
+  });
+});
+
+test("step2c: all 4 Pak Kumis overlays resolve alongside base SVG without layout shift", () => {
+  const accessories = ["pak_rt", "penjual", "satpam", "bos_kasir"] as const;
+  const timeline = accessories.map((acc, idx) => ({
+    sceneIndex: idx,
+    startSec: idx * 1.0,
+    endSec: (idx + 1) * 1.0,
+    durationSec: 1.0,
+    originalDurationSec: 1.0,
+    timeRange: `${idx}-${idx + 1}`,
+    location: "Pos satpam",
+    character: `Pak Kumis (${acc})`,
+    expressionOrPose: "base",
+    camera: "Static",
+    highlightText: acc.toUpperCase(),
+    assets: {
+      characterId: "pak_kumis",
+      characterName: "Pak Kumis",
+      variantId: "base",
+      characterAsset: {
+        assetId: "base",
+        publicPath: "assets/distriklol/characters/pak_kumis/base.svg",
+        format: "svg" as const,
+        width: 512,
+        height: 768,
+        hasAlpha: false,
+      },
+      accessoryId: acc,
+      accessoryAsset: {
+        assetId: acc,
+        publicPath: `assets/distriklol/accessories/${acc}.svg`,
+        format: "svg" as const,
+        width: 512,
+        height: 768,
+        hasAlpha: false,
+      },
+      usedCharacterFallback: false,
+      usedVariantFallback: false,
+      fallbackReasons: [],
+    },
+  }));
+
+  const props = makeDistriklolProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 4.0, totalFrames: 120 },
+    timeline,
+  });
+
+  accessories.forEach((acc, idx) => {
+    const vm = buildDistriklolFrameViewModel(props, idx * 30 + 10, 30);
+    assert.equal(vm.character.characterId, "pak_kumis");
+    assert.equal(
+      vm.character.characterPublicPath,
+      "assets/distriklol/characters/pak_kumis/base.svg"
+    );
+    assert.equal(vm.character.accessoryId, acc);
+    assert.equal(
+      vm.character.accessoryPublicPath,
+      `assets/distriklol/accessories/${acc}.svg`
+    );
+    assert.equal(vm.character.width, 512);
+    assert.equal(vm.character.height, 768);
+  });
+});
+
+test("step2c: active subtitle word respects exact frame boundaries (before, active, gap, after)", () => {
+  const props = makeDistriklolProps();
+  // Word 0: "Loh" (0.2s..0.6s -> frames 6..18 @ 30fps)
+  assert.equal(buildDistriklolFrameViewModel(props, 3, 30).subtitle.activeWordText, null);
+  assert.equal(buildDistriklolFrameViewModel(props, 9, 30).subtitle.activeWordText, "Loh");
+  // Gap between 0.6s and 0.7s -> frame 19 (0.633s)
+  assert.equal(buildDistriklolFrameViewModel(props, 19, 30).subtitle.activeWordText, null);
+  // Word 1: "kok" (0.7s..1.1s -> frame 24 = 0.8s)
+  assert.equal(buildDistriklolFrameViewModel(props, 24, 30).subtitle.activeWordText, "kok");
+  // After last word (ends 4.7s -> frame 150 = 5.0s)
+  assert.equal(buildDistriklolFrameViewModel(props, 150, 30).subtitle.activeWordText, null);
+});

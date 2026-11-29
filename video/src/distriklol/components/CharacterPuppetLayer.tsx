@@ -1,0 +1,117 @@
+import React from "react";
+import { Img, staticFile } from "remotion";
+import type { PuppetMotionState } from "../puppetMotion";
+import type { DistriklolCharacterState } from "../viewModel";
+
+export type CharacterPuppetLayerProps = {
+  character: DistriklolCharacterState;
+  puppetMotion: PuppetMotionState;
+};
+
+/**
+ * Calibratable baseline layout constants for aligning the 2D SVG cutout feet
+ * above the 3D ground contact shadow (`CONTACT_SHADOW_POSITION` in `sceneConfig.ts`).
+ */
+export const DISTRIKLOL_CHARACTER_DISPLAY_HEIGHT = 880;
+export const DISTRIKLOL_CHARACTER_BOTTOM_PX = 310;
+
+/**
+ * 2D Cartoon Cutout Puppet Layer for Distriklol (Kiko, Bara, Pak Kumis + accessory).
+ *
+ * - Renders staged SVGs via Remotion `<Img>` + `staticFile()` for crisp vectors
+ *   and deterministic frame-ready loading (no async WebGL texture race).
+ * - Uses an aspect-locked `512×768` box with feet pivot (`50% 94%`) so switching
+ *   expressions or stacking Pak Kumis overlays never causes layout shift.
+ */
+export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
+  character,
+  puppetMotion,
+}) => {
+  const safeW =
+    typeof character.width === "number" && character.width > 0
+      ? character.width
+      : 512;
+  const safeH =
+    typeof character.height === "number" && character.height > 0
+      ? character.height
+      : 768;
+
+  const displayHeight = DISTRIKLOL_CHARACTER_DISPLAY_HEIGHT;
+  const displayWidth = Math.round((displayHeight * safeW) / safeH);
+
+  return (
+    <div
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: DISTRIKLOL_CHARACTER_BOTTOM_PX,
+        display: "flex",
+        justifyContent: "center",
+        alignItems: "flex-end",
+        pointerEvents: "none",
+        zIndex: 20,
+      }}
+    >
+      <div
+        style={{
+          position: "relative",
+          width: displayWidth,
+          height: displayHeight,
+          transform: puppetMotion.cssTransform,
+          transformOrigin: "50% 94%",
+          display: "flex",
+          alignItems: "flex-end",
+          justifyContent: "center",
+        }}
+      >
+        {character.characterPublicPath ? (
+          <Img
+            src={staticFile(character.characterPublicPath)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              width: 340,
+              height: 460,
+              borderRadius: 24,
+              border: "4px solid #111827",
+              backgroundColor: "rgba(244, 196, 48, 0.9)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontFamily: "sans-serif",
+              fontSize: 32,
+              fontWeight: 900,
+              color: "#111827",
+              textTransform: "uppercase",
+            }}
+          >
+            {character.characterName}
+          </div>
+        )}
+
+        {/* Optional Pak Kumis accessory overlay aligned 1:1 on the same 512×768 canvas */}
+        {character.accessoryPublicPath ? (
+          <Img
+            src={staticFile(character.accessoryPublicPath)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+};
