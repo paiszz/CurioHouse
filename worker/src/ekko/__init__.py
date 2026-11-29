@@ -43,6 +43,10 @@ from worker.src.ekko.remotion_runner import (
     RemotionRenderResult,
     render_remotion_video,
 )
+from worker.src.ekko.render_prep import (
+    PreparedRenderWorkspace,
+    prepare_render_workspace,
+)
 from worker.src.ekko.storage_repo import (
     HydratedMarikaArtifacts,
     download_private_media_file,
@@ -67,6 +71,7 @@ __all__ = [
     "HydratedMarikaArtifacts",
     "MarikaTimestampsDocument",
     "NormalizedSceneTimelineItem",
+    "PreparedRenderWorkspace",
     "RemotionRenderResult",
     "ResolvedSceneAssets",
     "StagedAssetsResult",
@@ -81,6 +86,7 @@ __all__ = [
     "normalize_lookup_token",
     "normalize_scene_timeline",
     "parse_canonical_storage_uri",
+    "prepare_render_workspace",
     "probe_video",
     "render_remotion_video",
     "serialize_render_props",

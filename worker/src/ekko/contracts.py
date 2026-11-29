@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 from urllib.parse import unquote
 
 from worker.src.errors import PermanentJobError
@@ -21,6 +22,13 @@ from worker.src.temp_storage import (
     UUID_PATTERN,
     build_media_storage_key,
 )
+
+if TYPE_CHECKING:
+    from worker.src.ekko.asset_resolver import (
+        AssetFileSpec,
+        ResolvedSceneAssets,
+        StagedAssetsResult,
+    )
 
 DEFAULT_STORAGE_BUCKET = "curiohouse-media"
 DEFAULT_VIDEO_WIDTH = 1080
@@ -641,6 +649,366 @@ def normalize_scene_timeline(
     return tuple(items)
 
 
+_ALLOWED_STAGED_ASSET_FORMATS = frozenset({"svg", "png"})
+_DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _validate_safe_relative_posix_path(raw_path: Any, field_name: str) -> str:
+    """Validates a relative POSIX path safe for Remotion `staticFile()`."""
+    cleaned = _require_non_empty_str(raw_path, field_name, max_len=512)
+    lower = cleaned.lower()
+    if lower.startswith(("http://", "https://", "file://", "storage://", "data:")):
+        raise PermanentJobError(
+            f"Invalid {field_name}: URLs are forbidden; relative POSIX path required."
+        )
+
+    decoded_once = unquote(cleaned)
+    decoded_twice = unquote(decoded_once)
+    for candidate in (cleaned, decoded_once, decoded_twice):
+        if (
+            "\\" in candidate
+            or ".." in candidate
+            or "?" in candidate
+            or "#" in candidate
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate)
+        ):
+            raise PermanentJobError(
+                f"Invalid {field_name}: contains forbidden traversal, backslash, query, fragment, or control characters."
+            )
+    if "%" in cleaned:
+        raise PermanentJobError(
+            f"Invalid {field_name}: percent-encoded characters are forbidden."
+        )
+    if cleaned.startswith("/") or cleaned.endswith("/"):
+        raise PermanentJobError(
+            f"Invalid {field_name}: must not start or end with '/'."
+        )
+    if _DRIVE_LETTER_RE.match(cleaned) or Path(cleaned).is_absolute():
+        raise PermanentJobError(
+            f"Invalid {field_name}: absolute paths are forbidden."
+        )
+
+    segments = cleaned.split("/")
+    if any(not seg or seg in (".", "..") for seg in segments):
+        raise PermanentJobError(
+            f"Invalid {field_name}: contains invalid path segments."
+        )
+    return cleaned
+
+
+def _assert_no_symlink_in_tree(target: Path, root: Path, label: str) -> Path:
+    """Verifies `target` and all parents up to `root` are not symlinks and stay within `root`."""
+    if root.is_symlink():
+        raise PermanentJobError(f"Symlink rejected for root of {label}.")
+    resolved_root = root.resolve()
+
+    cur = target
+    while True:
+        if cur.is_symlink():
+            raise PermanentJobError(f"Symlink rejected for {label}: {cur.name}")
+        if cur == root or cur == resolved_root or cur.parent == cur:
+            break
+        cur = cur.parent
+
+    resolved_target = target.resolve()
+    try:
+        resolved_target.relative_to(resolved_root)
+    except ValueError as exc:
+        raise PermanentJobError(
+            f"Path traversal blocked for {label}: escapes allowed directory."
+        ) from exc
+    return resolved_target
+
+
+def _resolve_work_dir_relative_posix(
+    raw_path: Path,
+    *,
+    resolved_work_dir: Path,
+    field_name: str,
+) -> str:
+    """Converts a path inside `work_dir` (or already relative) to a safe POSIX relative path."""
+    if not isinstance(raw_path, Path):
+        raise PermanentJobError(f"Invalid {field_name}: expected Path object.")
+    raw_str = str(raw_path).strip()
+    if not raw_str:
+        raise PermanentJobError(f"Invalid {field_name}: path cannot be empty.")
+
+    lower = raw_str.lower()
+    if lower.startswith(("http://", "https://", "file://", "storage://", "data:")):
+        raise PermanentJobError(f"Invalid {field_name}: URLs are forbidden.")
+
+    if raw_path.is_absolute():
+        resolved = _assert_no_symlink_in_tree(raw_path, resolved_work_dir, field_name)
+        rel_posix = resolved.relative_to(resolved_work_dir).as_posix()
+        return _validate_safe_relative_posix_path(rel_posix, field_name)
+
+    rel_posix = raw_path.as_posix()
+    clean_rel = _validate_safe_relative_posix_path(rel_posix, field_name)
+    candidate = resolved_work_dir / Path(*clean_rel.split("/"))
+    _assert_no_symlink_in_tree(candidate, resolved_work_dir, field_name)
+    return clean_rel
+
+
+def _validate_and_serialize_staged_assets(
+    *,
+    episode_input: EpisodeRenderInput,
+    normalized_timeline: Sequence[NormalizedSceneTimelineItem],
+    staged_assets: StagedAssetsResult,
+) -> tuple[list[dict[str, Any]], dict[str, Any], Path]:
+    """Validates `StagedAssetsResult` and returns `(per_scene_assets, top_level_assets, resolved_work_dir)`."""
+    from worker.src.ekko.asset_resolver import (
+        AssetFileSpec,
+        ResolvedSceneAssets,
+        StagedAssetsResult as RuntimeStagedAssetsResult,
+    )
+
+    if not isinstance(staged_assets, RuntimeStagedAssetsResult):
+        raise PermanentJobError("Invalid staged_assets: expected StagedAssetsResult.")
+
+    if not isinstance(staged_assets.work_dir, Path) or not isinstance(
+        staged_assets.staging_root, Path
+    ):
+        raise PermanentJobError("Invalid staged_assets: work_dir and staging_root must be Path objects.")
+    if staged_assets.work_dir.is_symlink() or not staged_assets.work_dir.is_dir():
+        raise PermanentJobError("Invalid staged_assets: work_dir must be a real directory.")
+    if staged_assets.staging_root.is_symlink() or not staged_assets.staging_root.is_dir():
+        raise PermanentJobError("Invalid staged_assets: staging_root must be a real directory.")
+
+    resolved_work_dir = staged_assets.work_dir.resolve()
+    resolved_staging_root = _assert_no_symlink_in_tree(
+        staged_assets.staging_root, resolved_work_dir, "staged_assets.staging_root"
+    )
+    if resolved_staging_root == resolved_work_dir:
+        raise PermanentJobError(
+            "Invalid staged_assets: staging_root must be a subdirectory inside work_dir."
+        )
+    staging_subdir_posix = _validate_safe_relative_posix_path(
+        resolved_staging_root.relative_to(resolved_work_dir).as_posix(),
+        "staged_assets.staging_subdir",
+    )
+
+    if len(staged_assets.scene_resolutions) != len(episode_input.storyboard):
+        raise PermanentJobError(
+            "Staged scene resolutions count does not match storyboard scene count."
+        )
+    if len(staged_assets.scene_resolutions) != len(normalized_timeline):
+        raise PermanentJobError(
+            "Staged scene resolutions count does not match normalized timeline count."
+        )
+
+    staged_files = staged_assets.staged_files
+    if not isinstance(staged_files, Mapping):
+        raise PermanentJobError("Invalid staged_assets.staged_files mapping.")
+
+    # Pre-check staged_files map itself for case-folded destination collisions
+    seen_dest_to_rel: dict[str, str] = {}
+
+    def _serialize_spec(
+        spec: Any,
+        *,
+        label: str,
+        include_kind: bool,
+    ) -> dict[str, Any]:
+        if not isinstance(spec, AssetFileSpec):
+            raise PermanentJobError(f"Invalid asset spec for {label}.")
+
+        clean_rel = _validate_safe_relative_posix_path(
+            spec.relative_path, f"{label}.relative_path"
+        )
+        if clean_rel not in staged_files:
+            raise PermanentJobError(
+                f"Referenced asset was not staged into workspace: {clean_rel}"
+            )
+
+        staged_path = staged_files[clean_rel]
+        if not isinstance(staged_path, Path):
+            raise PermanentJobError(
+                f"Invalid staged file path object for asset: {clean_rel}"
+            )
+
+        expected_dst = resolved_staging_root / Path(*clean_rel.split("/"))
+        resolved_dst = _assert_no_symlink_in_tree(
+            staged_path, resolved_staging_root, f"staged_file:{clean_rel}"
+        )
+        resolved_expected = _assert_no_symlink_in_tree(
+            expected_dst, resolved_staging_root, f"expected_staged_file:{clean_rel}"
+        )
+        if resolved_dst != resolved_expected:
+            raise PermanentJobError(
+                f"Staged asset path mismatch for '{clean_rel}'."
+            )
+        if not resolved_dst.exists() or not resolved_dst.is_file():
+            raise PermanentJobError(
+                f"Staged asset file is missing or not a regular file: {clean_rel}"
+            )
+        if resolved_dst.stat().st_size <= 0:
+            raise PermanentJobError(
+                f"Staged asset file is empty (0 bytes): {clean_rel}"
+            )
+
+        dest_key = str(resolved_dst).casefold()
+        existing_rel = seen_dest_to_rel.get(dest_key)
+        if existing_rel is not None and existing_rel != clean_rel:
+            raise PermanentJobError(
+                f"Staged destination collision detected between '{existing_rel}' and '{clean_rel}'."
+            )
+        seen_dest_to_rel[dest_key] = clean_rel
+
+        asset_id = _require_non_empty_str(spec.asset_id, f"{label}.asset_id", max_len=128)
+        fmt = _require_non_empty_str(spec.format, f"{label}.format", max_len=16).lower()
+        if fmt not in _ALLOWED_STAGED_ASSET_FORMATS:
+            raise PermanentJobError(
+                f"Unsupported staged asset format '{fmt}' for {label}."
+            )
+        if not clean_rel.lower().endswith(f".{fmt}"):
+            raise PermanentJobError(
+                f"Staged asset extension does not match format '{fmt}': {clean_rel}"
+            )
+        width = _require_positive_int(spec.width, f"{label}.width", max_value=8192)
+        height = _require_positive_int(spec.height, f"{label}.height", max_value=8192)
+        if not isinstance(spec.has_alpha, bool):
+            raise PermanentJobError(f"Invalid {label}.has_alpha: expected boolean.")
+
+        public_path = _validate_safe_relative_posix_path(
+            f"{staging_subdir_posix}/{clean_rel}", f"{label}.publicPath"
+        )
+
+        payload: dict[str, Any] = {
+            "assetId": asset_id,
+            "publicPath": public_path,
+            "format": fmt,
+            "width": width,
+            "height": height,
+            "hasAlpha": spec.has_alpha,
+        }
+        if include_kind:
+            payload["kind"] = str(spec.kind or "").strip()
+        return payload
+
+    # Validate every staged_files entry for destination collision even across case variants
+    staged_key_dests: dict[str, str] = {}
+    for rel_key, st_path in staged_files.items():
+        clean_k = _validate_safe_relative_posix_path(rel_key, "staged_files.key")
+        if not isinstance(st_path, Path):
+            raise PermanentJobError(f"Invalid staged_files value for '{clean_k}'.")
+        res_p = _assert_no_symlink_in_tree(
+            st_path, resolved_staging_root, f"staged_files:{clean_k}"
+        )
+        dest_cf = str(res_p).casefold()
+        prev_k = staged_key_dests.get(dest_cf)
+        if prev_k is not None and prev_k != clean_k:
+            raise PermanentJobError(
+                f"Destination collision in staged_files between '{prev_k}' and '{clean_k}'."
+            )
+        staged_key_dests[dest_cf] = clean_k
+
+    # 1. Per-scene asset metadata (timeline[i].assets)
+    per_scene_assets: list[dict[str, Any]] = []
+    for idx, (scene, tl_item, res) in enumerate(
+        zip(
+            episode_input.storyboard,
+            normalized_timeline,
+            staged_assets.scene_resolutions,
+        )
+    ):
+        if not isinstance(res, ResolvedSceneAssets):
+            raise PermanentJobError(
+                f"Invalid scene resolution at index {idx}: expected ResolvedSceneAssets."
+            )
+        if res.channel_slug != episode_input.channel_slug:
+            raise PermanentJobError(
+                f"Channel mismatch in scene resolution {idx}: "
+                f"expected '{episode_input.channel_slug}', got '{res.channel_slug}'."
+            )
+        if res.scene_index != idx or res.scene_index != scene.index or res.scene_index != tl_item.scene_index:
+            raise PermanentJobError(
+                f"Scene index mismatch at position {idx}: "
+                f"storyboard={scene.index}, timeline={tl_item.scene_index}, resolution={res.scene_index}."
+            )
+
+        if (res.accessory_id is None) != (res.accessory_asset is None):
+            raise PermanentJobError(
+                f"Inconsistent accessory resolution at scene {idx}: accessory_id and accessory_asset must both be set or both be None."
+            )
+
+        char_asset_ref = _serialize_spec(
+            res.character_asset,
+            label=f"scene[{idx}].characterAsset",
+            include_kind=False,
+        )
+        acc_asset_ref = (
+            _serialize_spec(
+                res.accessory_asset,
+                label=f"scene[{idx}].accessoryAsset",
+                include_kind=False,
+            )
+            if res.accessory_asset is not None
+            else None
+        )
+
+        if not isinstance(res.used_character_fallback, bool) or not isinstance(
+            res.used_variant_fallback, bool
+        ):
+            raise PermanentJobError(
+                f"Invalid fallback flags at scene {idx}: expected booleans."
+            )
+
+        fallback_reasons = [
+            _require_non_empty_str(reason, f"scene[{idx}].fallbackReasons", max_len=300)
+            for reason in res.fallback_reasons
+        ]
+
+        per_scene_assets.append(
+            {
+                "characterId": _require_non_empty_str(
+                    res.character_id, f"scene[{idx}].characterId", max_len=128
+                ),
+                "characterName": _require_non_empty_str(
+                    res.character_name, f"scene[{idx}].characterName", max_len=128
+                ),
+                "variantId": _require_non_empty_str(
+                    res.variant_id, f"scene[{idx}].variantId", max_len=128
+                ),
+                "characterAsset": char_asset_ref,
+                "accessoryId": (
+                    _require_non_empty_str(
+                        res.accessory_id, f"scene[{idx}].accessoryId", max_len=128
+                    )
+                    if res.accessory_id is not None
+                    else None
+                ),
+                "accessoryAsset": acc_asset_ref,
+                "usedCharacterFallback": res.used_character_fallback,
+                "usedVariantFallback": res.used_variant_fallback,
+                "fallbackReasons": fallback_reasons,
+            }
+        )
+
+    # 2. Channel-level elements (top-level assets.elements)
+    elements_map: dict[str, dict[str, Any]] = {}
+    seen_element_ids: set[str] = set()
+    for el in sorted(staged_assets.element_assets, key=lambda item: item.asset_id):
+        el_ref = _serialize_spec(
+            el,
+            label=f"elements.{getattr(el, 'asset_id', 'unknown')}",
+            include_kind=True,
+        )
+        el_id = el_ref["assetId"]
+        el_key = el_id.casefold()
+        if el_key in seen_element_ids:
+            raise PermanentJobError(
+                f"Duplicate channel element ID in staged_assets: '{el_id}'."
+            )
+        seen_element_ids.add(el_key)
+        elements_map[el_id] = el_ref
+
+    top_level_assets = {
+        "stagingSubdir": staging_subdir_posix,
+        "elements": elements_map,
+    }
+    return per_scene_assets, top_level_assets, resolved_work_dir
+
+
 def build_render_props(
     *,
     episode_input: EpisodeRenderInput,
@@ -652,8 +1020,16 @@ def build_render_props(
     width: int = DEFAULT_VIDEO_WIDTH,
     height: int = DEFAULT_VIDEO_HEIGHT,
     fps: int = DEFAULT_VIDEO_FPS,
+    staged_assets: StagedAssetsResult | None = None,
 ) -> dict[str, Any]:
-    """Builds a secret-free, deterministic `render_props.json` dictionary for Remotion."""
+    """Builds a secret-free, deterministic `render_props.json` dictionary for Remotion.
+
+    When `staged_assets` is None, preserves the exact legacy schemaVersion 1 output.
+    When `staged_assets` is provided, validates all staged files and attaches:
+    - per-scene `timeline[i].assets`
+    - top-level `assets` (`stagingSubdir` + `elements`)
+    using safe relative POSIX paths for Remotion `staticFile()`.
+    """
     if not normalized_timeline:
         raise PermanentJobError("Normalized timeline cannot be empty.")
     if len(normalized_timeline) != len(episode_input.storyboard):
@@ -674,7 +1050,33 @@ def build_render_props(
 
     total_frames = max(1, math.ceil(clean_duration * clean_fps))
 
-    return {
+    timeline_dicts = [item.to_dict() for item in normalized_timeline]
+    audio_local_str = str(final_audio_local_path)
+    timestamps_local_str = str(timestamps_local_path)
+    top_level_assets: dict[str, Any] | None = None
+
+    if staged_assets is not None:
+        per_scene_assets, top_level_assets, resolved_work_dir = (
+            _validate_and_serialize_staged_assets(
+                episode_input=episode_input,
+                normalized_timeline=normalized_timeline,
+                staged_assets=staged_assets,
+            )
+        )
+        audio_local_str = _resolve_work_dir_relative_posix(
+            final_audio_local_path,
+            resolved_work_dir=resolved_work_dir,
+            field_name="audio.localPath",
+        )
+        timestamps_local_str = _resolve_work_dir_relative_posix(
+            timestamps_local_path,
+            resolved_work_dir=resolved_work_dir,
+            field_name="audio.timestampsPath",
+        )
+        for tl_dict, scene_assets in zip(timeline_dicts, per_scene_assets):
+            tl_dict["assets"] = scene_assets
+
+    props: dict[str, Any] = {
         "schemaVersion": 1,
         "episode": {
             "id": episode_input.episode_id,
@@ -690,16 +1092,21 @@ def build_render_props(
             "totalFrames": total_frames,
         },
         "audio": {
-            "localPath": str(final_audio_local_path),
-            "timestampsPath": str(timestamps_local_path),
+            "localPath": audio_local_str,
+            "timestampsPath": timestamps_local_str,
             "durationSec": round(clean_duration, 3),
             "voiceId": timestamps.voice_id,
             "wordCount": timestamps.word_count,
         },
         "storyboard": [scene.to_dict() for scene in episode_input.storyboard],
-        "timeline": [item.to_dict() for item in normalized_timeline],
+        "timeline": timeline_dicts,
         "words": [word.to_dict() for word in timestamps.words],
     }
+
+    if top_level_assets is not None:
+        props["assets"] = top_level_assets
+
+    return props
 
 
 def serialize_render_props(render_props: Mapping[str, Any]) -> str:

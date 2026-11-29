@@ -41,6 +41,35 @@ export type RenderStoryboardScene = {
   highlightText: string;
 };
 
+export type RenderAssetFormat = "svg" | "png";
+
+export type RenderAssetFileRef = {
+  assetId: string;
+  publicPath: string;
+  format: RenderAssetFormat;
+  width: number;
+  height: number;
+  hasAlpha: boolean;
+  kind?: string;
+};
+
+export type RenderSceneAssets = {
+  characterId: string;
+  characterName: string;
+  variantId: string;
+  characterAsset: RenderAssetFileRef;
+  accessoryId: string | null;
+  accessoryAsset: RenderAssetFileRef | null;
+  usedCharacterFallback: boolean;
+  usedVariantFallback: boolean;
+  fallbackReasons: string[];
+};
+
+export type RenderAssetsManifest = {
+  stagingSubdir: string;
+  elements: Record<string, RenderAssetFileRef>;
+};
+
 export type RenderTimelineScene = {
   sceneIndex: number;
   startSec: number;
@@ -53,6 +82,7 @@ export type RenderTimelineScene = {
   expressionOrPose: string;
   camera: string;
   highlightText: string;
+  assets?: RenderSceneAssets;
 };
 
 export type RenderWordTimestamp = {
@@ -72,6 +102,7 @@ export type RenderProps = {
   storyboard: RenderStoryboardScene[];
   timeline: RenderTimelineScene[];
   words: RenderWordTimestamp[];
+  assets?: RenderAssetsManifest;
 };
 
 export const DEFAULT_COMPOSITION_WIDTH = 1080;
@@ -80,6 +111,9 @@ export const DEFAULT_COMPOSITION_FPS = 30;
 export const DEFAULT_COMPOSITION_FRAMES = 90;
 
 const SAFE_AUDIO_BASENAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(mp3|wav|m4a|aac)$/i;
+const SAFE_ASSET_SEGMENT_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SAFE_ASSET_EXT_REGEX = /\.(svg|png)$/i;
+const DRIVE_LETTER_REGEX = /^[A-Za-z]:/;
 
 /**
  * Safely extracts an audio filename from `audio.localPath` for use with Remotion `staticFile()`.
@@ -121,6 +155,75 @@ export function extractSafeAudioFileName(localPath: string | undefined | null): 
   }
 
   return basename;
+}
+
+/**
+ * Validates a relative POSIX asset public path (e.g. `assets/distriklol/characters/kiko/datar.svg`)
+ * for safe use with Remotion `staticFile()`.
+ *
+ * - Rejects absolute paths, drive letters, URL schemes, `..`, backslashes, query/fragment,
+ *   percent-encoding, control characters, and unsupported file extensions.
+ * - Returns `null` when empty or unsafe.
+ */
+export function validateSafeAssetPublicPath(
+  publicPath: string | undefined | null
+): string | null {
+  if (typeof publicPath !== "string") {
+    return null;
+  }
+  const trimmed = publicPath.trim();
+  if (!trimmed || trimmed.length > 512) {
+    return null;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("file://") ||
+    lower.startsWith("storage://") ||
+    lower.startsWith("data:")
+  ) {
+    return null;
+  }
+
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    DRIVE_LETTER_REGEX.test(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    trimmed.includes("?") ||
+    trimmed.includes("#") ||
+    trimmed.includes("%")
+  ) {
+    return null;
+  }
+
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return null;
+    }
+  }
+
+  const segments = trimmed.split("/");
+  if (segments.length < 2) {
+    return null;
+  }
+
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === ".." || !SAFE_ASSET_SEGMENT_REGEX.test(seg)) {
+      return null;
+    }
+  }
+
+  const filename = segments[segments.length - 1];
+  if (!SAFE_ASSET_EXT_REGEX.test(filename)) {
+    return null;
+  }
+
+  return trimmed;
 }
 
 /**
