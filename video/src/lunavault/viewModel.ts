@@ -142,7 +142,7 @@ const COLLAGE_VARIANTS: readonly LunaVaultCollageVariant[] = [
       opacity: 0.88,
     },
     sepiaMap: {
-      top: 238,
+      top: 328,
       left: 50,
       width: 485,
       height: 324,
@@ -150,7 +150,7 @@ const COLLAGE_VARIANTS: readonly LunaVaultCollageVariant[] = [
       opacity: 0.92,
     },
     rahasia: {
-      top: 575,
+      top: 645,
       left: 66,
       width: 300,
       height: 112,
@@ -166,10 +166,10 @@ const COLLAGE_VARIANTS: readonly LunaVaultCollageVariant[] = [
       opacity: 0.94,
     },
     stringPoints: [
-      { x: 265, y: 310 },
-      { x: 525, y: 390 },
+      { x: 265, y: 395 },
+      { x: 525, y: 425 },
       { x: 795, y: 345 },
-      { x: 215, y: 620 },
+      { x: 215, y: 690 },
     ],
   },
   {

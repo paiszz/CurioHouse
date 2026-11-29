@@ -324,3 +324,27 @@ test("lunavault: invalid asset public paths and invalid audio paths are blocked 
   assert.equal(vm.elements.redactedBarPath, null);
   assert.equal(vm.archivist.publicPath, null);
 });
+
+test("lunavault: MINOR-1 regression guard — sepiaMap in variant 1 clears ArchiveHeader under Close-Up zoom", () => {
+  const props = makeLunaVaultProps();
+  // Scene 1 uses COLLAGE_VARIANTS[1]; force Close-Up camera at end of scene (max 1.12x scale, -2.0% translateY)
+  props.timeline[1].camera = "Close-Up";
+  const vmEnd = buildLunaVaultFrameViewModel(props, 119, 30);
+
+  assert.equal(vmEnd.collageVariant.variantIndex, 1);
+  assert.equal(vmEnd.cameraTransform.preset, "close_up");
+
+  const { sepiaMap } = vmEnd.collageVariant;
+  const scale = vmEnd.cameraTransform.scale;
+  const translateYPx = (vmEnd.cameraTransform.translateYPct / 100) * 1920;
+  const rotationLiftPx =
+    (sepiaMap.width / 2) * Math.sin((Math.abs(sepiaMap.rotateDeg) * Math.PI) / 180);
+  const worstCaseLocalTop = sepiaMap.top - 6 - rotationLiftPx;
+  const screenTopY = 960 + scale * (worstCaseLocalTop - 960) + translateYPx;
+
+  // ArchiveHeader bottom edge sits around y=175px; require clean breathing room (>= 185px)
+  assert.ok(
+    screenTopY >= 185,
+    `Expected sepiaMap screenTopY >= 185px under Close-Up, got ${screenTopY.toFixed(1)}px`
+  );
+});
