@@ -8,6 +8,7 @@ import {
   DEFAULT_SMOKE_RENDER_PROPS,
   type RenderProps,
 } from "./contracts";
+import { AssetSmokeComposition } from "./compositions/AssetSmokeComposition";
 import { BaseSmokeComposition } from "./compositions/BaseSmokeComposition";
 
 const calculateSmokeMetadata: CalculateMetadataFunction<RenderProps> = ({
@@ -51,15 +52,27 @@ const calculateSmokeMetadata: CalculateMetadataFunction<RenderProps> = ({
 
 export const RemotionRoot: React.FC = () => {
   return (
-    <Composition
-      id="BaseSmokeComposition"
-      component={BaseSmokeComposition}
-      width={DEFAULT_COMPOSITION_WIDTH}
-      height={DEFAULT_COMPOSITION_HEIGHT}
-      fps={DEFAULT_COMPOSITION_FPS}
-      durationInFrames={DEFAULT_COMPOSITION_FRAMES}
-      defaultProps={DEFAULT_SMOKE_RENDER_PROPS}
-      calculateMetadata={calculateSmokeMetadata}
-    />
+    <>
+      <Composition
+        id="BaseSmokeComposition"
+        component={BaseSmokeComposition}
+        width={DEFAULT_COMPOSITION_WIDTH}
+        height={DEFAULT_COMPOSITION_HEIGHT}
+        fps={DEFAULT_COMPOSITION_FPS}
+        durationInFrames={DEFAULT_COMPOSITION_FRAMES}
+        defaultProps={DEFAULT_SMOKE_RENDER_PROPS}
+        calculateMetadata={calculateSmokeMetadata}
+      />
+      <Composition
+        id="AssetSmokeComposition"
+        component={AssetSmokeComposition}
+        width={DEFAULT_COMPOSITION_WIDTH}
+        height={DEFAULT_COMPOSITION_HEIGHT}
+        fps={DEFAULT_COMPOSITION_FPS}
+        durationInFrames={DEFAULT_COMPOSITION_FRAMES}
+        defaultProps={DEFAULT_SMOKE_RENDER_PROPS}
+        calculateMetadata={calculateSmokeMetadata}
+      />
+    </>
   );
 };
