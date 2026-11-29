@@ -26,6 +26,12 @@ from worker.src.ekko.contracts import (
     validate_timestamps_document,
     write_render_props_json,
 )
+from worker.src.ekko.remotion_runner import (
+    DEFAULT_COMPOSITION_ID,
+    DEFAULT_ENTRY_POINT,
+    RemotionRenderResult,
+    render_remotion_video,
+)
 from worker.src.ekko.storage_repo import (
     HydratedMarikaArtifacts,
     download_private_media_file,
@@ -35,6 +41,8 @@ from worker.src.ekko.storage_repo import (
 from worker.src.ekko.video_probe import VideoProbeMetadata, probe_video
 
 __all__ = [
+    "DEFAULT_COMPOSITION_ID",
+    "DEFAULT_ENTRY_POINT",
     "DEFAULT_STORAGE_BUCKET",
     "DEFAULT_VIDEO_FPS",
     "DEFAULT_VIDEO_HEIGHT",
@@ -43,6 +51,7 @@ __all__ = [
     "HydratedMarikaArtifacts",
     "MarikaTimestampsDocument",
     "NormalizedSceneTimelineItem",
+    "RemotionRenderResult",
     "StoryboardScene",
     "VideoProbeMetadata",
     "WordTimestampItem",
@@ -53,6 +62,7 @@ __all__ = [
     "normalize_scene_timeline",
     "parse_canonical_storage_uri",
     "probe_video",
+    "render_remotion_video",
     "serialize_render_props",
     "validate_episode_render_input",
     "validate_storyboard",

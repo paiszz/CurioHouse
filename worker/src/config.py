@@ -77,6 +77,10 @@ class WorkerConfig:
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
     sfx_assets_dir: Path | None = None
+    node_bin: str = "node"
+    video_dir: Path = Path("../video")
+    render_concurrency: int = 2
+    render_timeout_sec: int = 300
 
     @classmethod
     def from_env(
@@ -157,6 +161,21 @@ class WorkerConfig:
                 sfx_path if sfx_path.is_absolute() else (base_dir / sfx_path).resolve()
             )
 
+        node_bin = source.get("WORKER_NODE_BIN", "node").strip() or "node"
+        raw_video_dir = source.get("WORKER_VIDEO_DIR", "../video").strip() or "../video"
+        video_path = Path(raw_video_dir)
+        if not video_path.is_absolute():
+            video_path = (base_dir / video_path).resolve()
+        else:
+            video_path = video_path.resolve()
+
+        render_concurrency = _parse_int(
+            source, "WORKER_RENDER_CONCURRENCY", 2, 1, 16
+        )
+        render_timeout_sec = _parse_int(
+            source, "WORKER_RENDER_TIMEOUT_SEC", 300, 10, 7200
+        )
+
         return cls(
             supabase_url=supabase_url,
             supabase_secret_key=secret_key,
@@ -172,4 +191,8 @@ class WorkerConfig:
             ffmpeg_bin=ffmpeg_bin,
             ffprobe_bin=ffprobe_bin,
             sfx_assets_dir=sfx_assets_dir,
+            node_bin=node_bin,
+            video_dir=video_path,
+            render_concurrency=render_concurrency,
+            render_timeout_sec=render_timeout_sec,
         )
