@@ -64,18 +64,18 @@ export const SidewalkStreetEnv: React.FC = () => {
         </mesh>
       ))}
 
-      {/* Midground street lamp */}
-      <group position={[2.45, 0, -1.4]}>
-        <mesh position={[0, 2.2, 0]} castShadow>
-          <cylinderGeometry args={[0.07, 0.1, 4.4, 7]} />
+      {/* Midground street lamp (positioned cleanly below top-right HUD safe zone) */}
+      <group position={[2.12, 0, -2.8]}>
+        <mesh position={[0, 1.7, 0]} castShadow>
+          <cylinderGeometry args={[0.065, 0.095, 3.4, 7]} />
           <meshStandardMaterial color="#334155" roughness={0.7} />
         </mesh>
-        <mesh position={[-0.45, 4.3, 0]} castShadow>
-          <boxGeometry args={[0.95, 0.1, 0.1]} />
+        <mesh position={[-0.42, 3.32, 0]} castShadow>
+          <boxGeometry args={[0.88, 0.09, 0.09]} />
           <meshStandardMaterial color="#334155" roughness={0.7} />
         </mesh>
-        <mesh position={[-0.82, 4.18, 0]}>
-          <boxGeometry args={[0.32, 0.14, 0.22]} />
+        <mesh position={[-0.78, 3.2, 0]}>
+          <boxGeometry args={[0.3, 0.13, 0.2]} />
           <meshStandardMaterial color="#FEF08A" emissive="#FACC15" emissiveIntensity={0.4} />
         </mesh>
       </group>

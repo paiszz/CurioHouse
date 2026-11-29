@@ -1,7 +1,7 @@
 import React from "react";
 import { GROUND_Y, SURFACE_OVERLAY_Y } from "../sceneConfig";
 
-const FENCE_POST_X = [-3.6, -2.7, -1.8, 1.8, 2.7, 3.6] as const;
+const FENCE_POST_X = [-2.35, -1.75, -1.15, 1.15, 1.75, 2.35] as const;
 
 /**
  * `house_yard` — Halaman depan rumah Kiko (25 meshes).
@@ -45,19 +45,19 @@ export const HouseYardEnv: React.FC = () => {
         </group>
       ))}
 
-      {/* Midground white picket fence */}
+      {/* Midground white picket fence (framed cleanly inside portrait frustum) */}
       {FENCE_POST_X.map((x, idx) => (
-        <mesh key={`post-${idx}`} position={[x, 0.48, -1.6]} castShadow receiveShadow>
-          <boxGeometry args={[0.16, 0.96, 0.16]} />
+        <mesh key={`post-${idx}`} position={[x, 0.43, -2.5]} castShadow receiveShadow>
+          <boxGeometry args={[0.14, 0.86, 0.14]} />
           <meshStandardMaterial color="#F4F1EA" roughness={0.8} />
         </mesh>
       ))}
-      <mesh position={[-2.7, 0.65, -1.6]} castShadow>
-        <boxGeometry args={[2.1, 0.12, 0.08]} />
+      <mesh position={[-1.75, 0.58, -2.5]} castShadow>
+        <boxGeometry args={[1.35, 0.11, 0.08]} />
         <meshStandardMaterial color="#F4F1EA" roughness={0.8} />
       </mesh>
-      <mesh position={[2.7, 0.65, -1.6]} castShadow>
-        <boxGeometry args={[2.1, 0.12, 0.08]} />
+      <mesh position={[1.75, 0.58, -2.5]} castShadow>
+        <boxGeometry args={[1.35, 0.11, 0.08]} />
         <meshStandardMaterial color="#F4F1EA" roughness={0.8} />
       </mesh>
 

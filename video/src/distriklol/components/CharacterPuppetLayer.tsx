@@ -39,6 +39,14 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
   const displayHeight = DISTRIKLOL_CHARACTER_DISPLAY_HEIGHT;
   const displayWidth = Math.round((displayHeight * safeW) / safeH);
 
+  const safeShadowScaleX =
+    Number.isFinite(puppetMotion.shadowScaleX) && puppetMotion.shadowScaleX > 0
+      ? puppetMotion.shadowScaleX
+      : 1;
+  const safeShadowOpacity = Number.isFinite(puppetMotion.shadowOpacity)
+    ? Math.max(0, Math.min(1, puppetMotion.shadowOpacity / 0.28))
+    : 1;
+
   return (
     <div
       style={{
@@ -53,6 +61,24 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
         zIndex: 20,
       }}
     >
+      {/* Subtle feathered ground ambient shadow anchored directly at the shoes
+          (outside the puppet bounce transform so it stays planted on the floor
+          across every camera preset without creating a hard double oval). */}
+      <div
+        style={{
+          position: "absolute",
+          bottom: 18,
+          width: 340,
+          height: 52,
+          borderRadius: "50%",
+          background:
+            "radial-gradient(ellipse at center, rgba(15, 23, 42, 0.18) 0%, rgba(15, 23, 42, 0.07) 52%, rgba(15, 23, 42, 0) 76%)",
+          transform: `scaleX(${safeShadowScaleX})`,
+          opacity: safeShadowOpacity,
+          pointerEvents: "none",
+        }}
+      />
+
       <div
         style={{
           position: "relative",

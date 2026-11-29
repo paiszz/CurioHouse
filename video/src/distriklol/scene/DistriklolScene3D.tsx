@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo } from "react";
+import React, { useLayoutEffect, useMemo } from "react";
 import { ThreeCanvas } from "@remotion/three";
 import { useThree } from "@react-three/fiber";
 import * as THREE from "three";
@@ -16,7 +16,6 @@ import { SidewalkStreetEnv } from "./environments/SidewalkStreetEnv";
 import {
   BASE_CAMERA_FOV,
   BASE_CAMERA_POSITION,
-  CONTACT_SHADOW_POSITION,
   MAX_SHADOW_MAP_SIZE,
   THREE_CANVAS_DPR,
   computeDistriklolCameraRig,
@@ -28,7 +27,7 @@ export type DistriklolScene3DProps = {
   height: number;
   locationMatch: DistriklolLocationMatch;
   cameraTransform: CameraTransformState;
-  puppetMotion: PuppetMotionState;
+  puppetMotion?: PuppetMotionState;
 };
 
 type CameraRigControllerProps = {
@@ -60,61 +59,6 @@ const CameraRigController: React.FC<CameraRigControllerProps> = ({
   return null;
 };
 
-type ContactShadowProps = {
-  shadowScaleX: number;
-  shadowOpacity: number;
-};
-
-/**
- * 3D ground contact shadow synced with `puppetMotion` so the 2D character cutout
- * stays visually grounded on the 3D floor plane (`y = 0.025, z = 1.35`).
- */
-const GroundContactShadow: React.FC<ContactShadowProps> = ({
-  shadowScaleX,
-  shadowOpacity,
-}) => {
-  const geometry = useMemo(() => new THREE.CircleGeometry(0.95, 24), []);
-  const material = useMemo(
-    () =>
-      new THREE.MeshBasicMaterial({
-        color: "#0F172A",
-        transparent: true,
-        opacity: 0.28,
-        depthWrite: false,
-      }),
-    []
-  );
-
-  useEffect(() => {
-    return () => {
-      geometry.dispose();
-      material.dispose();
-    };
-  }, [geometry, material]);
-
-  useLayoutEffect(() => {
-    material.opacity = Number.isFinite(shadowOpacity) ? shadowOpacity : 0.28;
-  }, [material, shadowOpacity]);
-
-  const safeScaleX =
-    Number.isFinite(shadowScaleX) && shadowScaleX > 0 ? shadowScaleX : 1;
-
-  return (
-    <mesh
-      name="character-ground-contact-shadow"
-      geometry={geometry}
-      material={material}
-      rotation={[-Math.PI / 2, 0, 0]}
-      position={[
-        CONTACT_SHADOW_POSITION[0],
-        CONTACT_SHADOW_POSITION[1],
-        CONTACT_SHADOW_POSITION[2],
-      ]}
-      scale={[safeScaleX, 0.42, 1]}
-    />
-  );
-};
-
 const EnvironmentSwitch: React.FC<{
   environmentId: DistriklolEnvironmentId;
 }> = ({ environmentId }) => {
@@ -134,19 +78,20 @@ const EnvironmentSwitch: React.FC<{
 };
 
 /**
- * Three.js 3D scene foundation for Distriklol (Milestone 2.3.5 Step 2B).
+ * Three.js 3D scene foundation for Distriklol (Milestone 2.3.5 Step 2B + Step 4 polish).
  *
  * Performance guardrails:
  * - `dpr={1}` (native 1080×1920, avoids 4K over-rendering on 11.7 GB RAM)
  * - Single shadow-casting directional light (`1024×1024` shadow map)
  * - Matte procedural low-poly environments (`<= 30` meshes each), zero post-processing
+ * - Character ground contact shadow is anchored in `CharacterPuppetLayer` DOM feet space
+ *   so it never detaches from the character's shoes across camera dolly presets.
  */
 export const DistriklolScene3D: React.FC<DistriklolScene3DProps> = ({
   width,
   height,
   locationMatch,
   cameraTransform,
-  puppetMotion,
 }) => {
   const safeEnvId = resolveSafeEnvironmentId(locationMatch?.environmentId);
   const skyColor = locationMatch?.theme?.skyColor ?? "#D2EBFF";
@@ -196,11 +141,6 @@ export const DistriklolScene3D: React.FC<DistriklolScene3DProps> = ({
       />
 
       <EnvironmentSwitch environmentId={safeEnvId} />
-
-      <GroundContactShadow
-        shadowScaleX={puppetMotion.shadowScaleX}
-        shadowOpacity={puppetMotion.shadowOpacity}
-      />
     </ThreeCanvas>
   );
 };
