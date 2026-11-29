@@ -26,6 +26,18 @@ import {
   buildDistriklolFrameViewModel,
   formatDistriklolEpisodeTag,
 } from "../src/distriklol/viewModel";
+import {
+  BASE_CAMERA_FOV,
+  BASE_CAMERA_POSITION,
+  CONTACT_SHADOW_POSITION,
+  DISTRIKLOL_ENVIRONMENT_IDS,
+  GROUND_Y,
+  MAX_SHADOW_MAP_SIZE,
+  THREE_CANVAS_DPR,
+  computeDistriklolCameraRig,
+  resolveSafeEnvironmentId,
+} from "../src/distriklol/scene/sceneConfig";
+import { evaluateCameraMotion } from "../src/shared/camera";
 
 function makeDistriklolProps(overrides?: Partial<RenderProps>): RenderProps {
   return {
@@ -376,4 +388,59 @@ test("viewModel: handles DEFAULT_SMOKE_RENDER_PROPS, null input, and blocks unsa
   assert.equal(vmBad0.audioFileName, null);
   assert.equal(vmBad0.character.characterPublicPath, null);
   assert.equal(vmBad1.character.accessoryPublicPath, null);
+});
+
+// =============================================================================
+// 4. Step 2B — Scene Config, Environment Selection & 3D Camera Rig Tests
+// =============================================================================
+
+test("sceneConfig: environment IDs are consistent with locationMatcher and fall back safely", () => {
+  assert.deepEqual(DISTRIKLOL_ENVIRONMENT_IDS, [
+    "house_yard",
+    "living_room",
+    "shop_warung",
+    "guard_post",
+    "sidewalk_street",
+  ]);
+  for (const id of DISTRIKLOL_ENVIRONMENT_IDS) {
+    assert.equal(resolveSafeEnvironmentId(id), id);
+  }
+  for (const invalid of ["unknown_place", "", null, undefined, 42]) {
+    assert.equal(
+      resolveSafeEnvironmentId(invalid),
+      DEFAULT_DISTRIKLOL_ENVIRONMENT
+    );
+  }
+  assert.equal(GROUND_Y, 0);
+  assert.ok(CONTACT_SHADOW_POSITION[1] > GROUND_Y);
+  assert.equal(THREE_CANVAS_DPR, 1);
+  assert.ok(MAX_SHADOW_MAP_SIZE <= 1024);
+});
+
+test("sceneConfig: 3D camera rig calculation is deterministic, responsive, and finite on invalid inputs", () => {
+  const staticCam = evaluateCameraMotion("Static", 0.5);
+  const rigStaticA = computeDistriklolCameraRig(staticCam);
+  const rigStaticB = computeDistriklolCameraRig(staticCam);
+  assert.deepEqual(rigStaticA, rigStaticB);
+  assert.deepEqual(rigStaticA.position, [...BASE_CAMERA_POSITION]);
+  assert.equal(rigStaticA.fov, BASE_CAMERA_FOV);
+
+  // Close-Up (scale 1.12) dollies closer on Z than Wide Shot (scale 0.96)
+  const closeUpRig = computeDistriklolCameraRig(evaluateCameraMotion("Close-Up", 1.0));
+  const wideRig = computeDistriklolCameraRig(evaluateCameraMotion("Wide Shot", 0.0));
+  assert.ok(closeUpRig.position[2] < rigStaticA.position[2]);
+  assert.ok(wideRig.position[2] > rigStaticA.position[2]);
+
+  // Invalid / NaN / Infinity inputs stay finite and clamped
+  for (const bad of [
+    null,
+    undefined,
+    { scale: Number.NaN, translateXPct: Number.POSITIVE_INFINITY, translateYPct: Number.NEGATIVE_INFINITY },
+    { scale: 999, translateXPct: -999, translateYPct: 999 },
+  ]) {
+    const rig = computeDistriklolCameraRig(bad);
+    assert.ok(rig.position.every((n) => Number.isFinite(n)));
+    assert.ok(rig.lookAt.every((n) => Number.isFinite(n)));
+    assert.ok(rig.position[2] >= 5.8 && rig.position[2] <= 9.0);
+  }
 });
