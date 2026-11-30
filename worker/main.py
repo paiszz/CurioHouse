@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 # Ensure repository root is on sys.path when invoked as `python worker/main.py`
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,17 @@ from worker.src.supabase_queue import (  # noqa: E402
     WorkerQueueClient,
     create_supabase_worker_client,
 )
+
+
+def build_worker_dispatcher(
+    supabase_client: Any,
+    config: WorkerConfig,
+) -> JobDispatcher:
+    """Builds the production JobDispatcher with Marika (`audio`), Ekko (`render`), and `yt_dlp` stub."""
+    dispatcher = JobDispatcher(register_default_stubs=True)
+    dispatcher.register("audio", create_marika_audio_handler(supabase_client, config))
+    dispatcher.register("render", create_ekko_render_handler(supabase_client, config))
+    return dispatcher
 
 
 def main() -> int:
@@ -45,9 +57,7 @@ def main() -> int:
         supabase_secret_key=config.supabase_secret_key,
     )
     queue = WorkerQueueClient(supabase_client)
-    dispatcher = JobDispatcher(register_default_stubs=True)
-    dispatcher.register("audio", create_marika_audio_handler(supabase_client, config))
-    dispatcher.register("render", create_ekko_render_handler(supabase_client, config))
+    dispatcher = build_worker_dispatcher(supabase_client, config)
 
     poller = WorkerPoller(
         config=config,

@@ -633,16 +633,24 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             killed: list[int] = []
 
             def _make_handler(sb: _FakeSupabase) -> Any:
+                active_lease_lost: list[threading.Event] = []
+
+                def _popen_and_lose_lease(cmd: list[str], **kw: Any) -> _FakePopen:
+                    proc = _FakePopen(cmd, hang=True, **kw)
+                    if active_lease_lost:
+                        active_lease_lost[0].set()
+                    return proc
+
                 base = create_ekko_render_handler(
                     sb,
                     cfg,
-                    popen_factory=lambda cmd, **kw: _FakePopen(cmd, hang=True, **kw),
+                    popen_factory=_popen_and_lose_lease,
                     tree_killer=lambda proc: (killed.append(proc.pid), proc.kill()),
                     subprocess_runner=_make_ffprobe_runner(),
                 )
 
                 def _wrapped(ctx: JobExecutionContext) -> dict[str, Any]:
-                    threading.Timer(0.15, ctx.lease_lost_event.set).start()
+                    active_lease_lost.append(ctx.lease_lost_event)
                     return base(ctx)
 
                 return _wrapped
