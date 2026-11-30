@@ -19,6 +19,7 @@ from worker.src.ekko.asset_resolver import (
     normalize_lookup_token,
 )
 from worker.src.ekko.contracts import (
+    CHANNEL_COMPOSITION_MAP,
     DEFAULT_STORAGE_BUCKET,
     DEFAULT_VIDEO_FPS,
     DEFAULT_VIDEO_HEIGHT,
@@ -31,12 +32,14 @@ from worker.src.ekko.contracts import (
     build_render_props,
     normalize_scene_timeline,
     parse_canonical_storage_uri,
+    resolve_composition_id_for_channel,
     serialize_render_props,
     validate_episode_render_input,
     validate_storyboard,
     validate_timestamps_document,
     write_render_props_json,
 )
+from worker.src.ekko.handler import create_ekko_render_handler
 from worker.src.ekko.remotion_runner import (
     DEFAULT_COMPOSITION_ID,
     DEFAULT_ENTRY_POINT,
@@ -48,17 +51,25 @@ from worker.src.ekko.render_prep import (
     prepare_render_workspace,
 )
 from worker.src.ekko.storage_repo import (
+    MAX_VIDEO_UPLOAD_BYTES,
     HydratedMarikaArtifacts,
     download_private_media_file,
     fetch_episode_render_input,
     hydrate_marika_artifacts,
+    upload_private_video_file,
 )
-from worker.src.ekko.video_probe import VideoProbeMetadata, probe_video
+from worker.src.ekko.video_probe import (
+    MAX_PRODUCTION_VIDEO_BYTES,
+    VideoProbeMetadata,
+    probe_video,
+    validate_production_video_metadata,
+)
 
 __all__ = [
     "AssetFileSpec",
     "AssetManifest",
     "AssetResolver",
+    "CHANNEL_COMPOSITION_MAP",
     "ChannelManifestEntry",
     "CharacterManifestEntry",
     "DEFAULT_COMPOSITION_ID",
@@ -69,6 +80,8 @@ __all__ = [
     "DEFAULT_VIDEO_WIDTH",
     "EpisodeRenderInput",
     "HydratedMarikaArtifacts",
+    "MAX_PRODUCTION_VIDEO_BYTES",
+    "MAX_VIDEO_UPLOAD_BYTES",
     "MarikaTimestampsDocument",
     "NormalizedSceneTimelineItem",
     "PreparedRenderWorkspace",
@@ -79,6 +92,7 @@ __all__ = [
     "VideoProbeMetadata",
     "WordTimestampItem",
     "build_render_props",
+    "create_ekko_render_handler",
     "download_private_media_file",
     "fetch_episode_render_input",
     "hydrate_marika_artifacts",
@@ -89,8 +103,11 @@ __all__ = [
     "prepare_render_workspace",
     "probe_video",
     "render_remotion_video",
+    "resolve_composition_id_for_channel",
     "serialize_render_props",
+    "upload_private_video_file",
     "validate_episode_render_input",
+    "validate_production_video_metadata",
     "validate_storyboard",
     "validate_timestamps_document",
     "write_render_props_json",

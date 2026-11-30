@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,6 +18,7 @@ class JobExecutionContext:
     lease_lost_event: threading.Event
     shutdown_event: threading.Event
     log: Callable[[str], None]
+    cancel_event: threading.Event = field(default_factory=threading.Event)
 
 
 JobHandler = Callable[[JobExecutionContext], dict[str, Any]]

@@ -21,5 +21,13 @@ class JobTimeoutError(RetryableJobError):
     """Raised when job execution exceeds its configured timeout."""
 
 
+class ProcessTerminationError(WorkerError):
+    """Raised when a child process tree cannot be confirmed terminated (fail-closed).
+
+    Intentionally NOT a RetryableJobError so poller quarantines the worker instead
+    of immediately requeuing the job while an orphan process may still be running.
+    """
+
+
 class UnknownJobTypeError(PermanentJobError):
     """Raised when the dispatcher receives an unsupported job_type."""

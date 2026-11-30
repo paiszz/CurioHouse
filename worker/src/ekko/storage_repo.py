@@ -312,3 +312,56 @@ def hydrate_marika_artifacts(
         timestamps_key=timestamps_key,
         voiceover_key=voiceover_key,
     )
+
+
+MAX_VIDEO_UPLOAD_BYTES = 104_857_600
+
+
+def upload_private_video_file(
+    supabase: Any,
+    *,
+    bucket: str,
+    storage_key: str,
+    local_path: Path,
+    content_type: str = "video/mp4",
+    max_size_bytes: int = MAX_VIDEO_UPLOAD_BYTES,
+) -> str:
+    """Uploads a validated MP4 to the private `curiohouse-media` bucket using upsert.
+
+    Never creates or returns a public URL. Returns canonical `storage://{bucket}/{key}`.
+    """
+    clean_key = _validate_storage_key(storage_key)
+    if not isinstance(local_path, Path) or local_path.is_symlink():
+        raise PermanentJobError("Invalid local video path: symlink or non-Path rejected.")
+    if not local_path.exists() or not local_path.is_file():
+        raise PermanentJobError(f"Cannot upload missing video artifact: {local_path.name}")
+
+    size_bytes = local_path.stat().st_size
+    if size_bytes <= 0:
+        raise PermanentJobError(f"Cannot upload empty (0-byte) video artifact: {local_path.name}")
+    if size_bytes > max_size_bytes:
+        raise PermanentJobError(
+            f"Video artifact exceeds bucket limit ({size_bytes} > {max_size_bytes} bytes)."
+        )
+
+    payload_bytes = local_path.read_bytes()
+    try:
+        res = supabase.storage.from_(bucket).upload(
+            path=clean_key,
+            file=payload_bytes,
+            file_options={
+                "content-type": content_type,
+                "upsert": "true",
+            },
+        )
+    except Exception as exc:
+        raise RetryableJobError(
+            f"Private video upload failed for {clean_key} ({type(exc).__name__})."
+        ) from exc
+
+    if isinstance(res, Mapping) and res.get("error"):
+        raise RetryableJobError(f"Private video upload returned error for {clean_key}.")
+    if getattr(res, "error", None):
+        raise RetryableJobError(f"Private video upload returned error for {clean_key}.")
+
+    return f"storage://{bucket}/{clean_key}"

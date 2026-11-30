@@ -5,7 +5,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol
 
-from worker.src.errors import LeaseLostError, WorkerError
+from worker.src.errors import (
+    LeaseLostError,
+    PermanentJobError,
+    RetryableJobError,
+    WorkerError,
+)
+
+_PERMANENT_RENDER_FINALIZE_REASONS = (
+    "CONFLICT_INVALID_RENDER_STATUS",
+    "INVALID_COMPLETE_ARGS",
+    "INVALID_VIDEO_URL",
+    "INVALID_RESULT_JSON",
+    "EPISODE_NOT_FOUND",
+    "EKKO_STATE_NOT_FOUND",
+)
 
 
 class SupabaseRpcClientProtocol(Protocol):
@@ -33,10 +47,18 @@ def create_supabase_worker_client(
     supabase_url: str,
     supabase_secret_key: str,
 ) -> SupabaseRpcClientProtocol:
-    """Creates a server-side Supabase client authenticated with `service_role`."""
-    from supabase import create_client  # Lazy import so offline tests need no network
+    """Creates a server-side Supabase client authenticated with `service_role`.
 
-    return create_client(supabase_url, supabase_secret_key)
+    Sets an explicit bounded `postgrest_client_timeout` (15s instead of 120s default)
+    so heartbeat/queue RPC calls cannot hang indefinitely during shutdown.
+    """
+    from supabase import ClientOptions, create_client  # Lazy import so offline tests need no network
+
+    return create_client(
+        supabase_url,
+        supabase_secret_key,
+        options=ClientOptions(postgrest_client_timeout=15),
+    )
 
 
 def _extract_error_details(exc: Exception) -> tuple[str, str]:
@@ -128,6 +150,65 @@ class WorkerQueueClient:
         if log_line is not None:
             params["p_log_line"] = log_line[:500]
         data = self._exec_rpc("worker_complete_job", params)
+        return dict(data) if isinstance(data, Mapping) else {}
+
+    def complete_render_job(
+        self,
+        job_id: str,
+        worker_id: str,
+        video_url: str,
+        result_json: dict[str, Any] | None = None,
+        log_line: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically finalizes an Ekko `render` job via Migration 005 RPC."""
+        params: dict[str, Any] = {
+            "p_job_id": job_id,
+            "p_worker_id": worker_id,
+            "p_video_url": video_url,
+            "p_result_json": result_json if result_json is not None else {},
+        }
+        if log_line is not None:
+            params["p_log_line"] = log_line[:500]
+
+        try:
+            response = self._client.rpc("worker_complete_render_job", params).execute()
+        except Exception as exc:
+            code, msg = _extract_error_details(exc)
+            if "CONFLICT_LEASE_LOST" in msg:
+                raise LeaseLostError("Worker lease was lost during render finalization.") from exc
+            for reason in _PERMANENT_RENDER_FINALIZE_REASONS:
+                if reason in msg:
+                    raise PermanentJobError(
+                        f"Atomic render finalization rejected ({reason})."
+                    ) from exc
+            raise RetryableJobError(
+                f"RPC worker_complete_render_job failed ({code or type(exc).__name__})."
+            ) from exc
+
+        error = getattr(response, "error", None)
+        if error:
+            code = str(
+                getattr(error, "code", None)
+                or (error.get("code") if isinstance(error, Mapping) else "")
+                or ""
+            ).upper()
+            msg = str(
+                getattr(error, "message", None)
+                or (error.get("message") if isinstance(error, Mapping) else "")
+                or ""
+            )
+            if "CONFLICT_LEASE_LOST" in msg:
+                raise LeaseLostError("Worker lease was lost during render finalization.")
+            for reason in _PERMANENT_RENDER_FINALIZE_REASONS:
+                if reason in msg:
+                    raise PermanentJobError(
+                        f"Atomic render finalization rejected ({reason})."
+                    )
+            raise RetryableJobError(
+                f"RPC worker_complete_render_job returned error ({code or 'DB_ERROR'})."
+            )
+
+        data = getattr(response, "data", None)
         return dict(data) if isinstance(data, Mapping) else {}
 
     def fail_job(

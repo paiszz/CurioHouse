@@ -16,6 +16,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from worker.src.config import WorkerConfig  # noqa: E402
 from worker.src.dispatcher import JobDispatcher  # noqa: E402
+from worker.src.ekko.handler import create_ekko_render_handler  # noqa: E402
 from worker.src.logging_utils import configure_worker_logger  # noqa: E402
 from worker.src.marika.handler import create_marika_audio_handler  # noqa: E402
 from worker.src.poller import WorkerPoller  # noqa: E402
@@ -46,6 +47,7 @@ def main() -> int:
     queue = WorkerQueueClient(supabase_client)
     dispatcher = JobDispatcher(register_default_stubs=True)
     dispatcher.register("audio", create_marika_audio_handler(supabase_client, config))
+    dispatcher.register("render", create_ekko_render_handler(supabase_client, config))
 
     poller = WorkerPoller(
         config=config,

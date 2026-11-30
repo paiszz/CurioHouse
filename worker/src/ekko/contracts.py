@@ -35,6 +35,24 @@ DEFAULT_VIDEO_WIDTH = 1080
 DEFAULT_VIDEO_HEIGHT = 1920
 DEFAULT_VIDEO_FPS = 30
 
+CHANNEL_COMPOSITION_MAP: dict[str, str] = {
+    "distriklol": "Distriklol",
+    "lunavault": "LunaVaultComposition",
+}
+
+
+def resolve_composition_id_for_channel(channel_slug: str) -> str:
+    """Maps a validated CurioHouse channel slug to its production Remotion composition ID."""
+    if not isinstance(channel_slug, str) or not channel_slug.strip():
+        raise PermanentJobError("Invalid channel_slug: expected non-empty string.")
+    clean = channel_slug.strip().lower()
+    comp_id = CHANNEL_COMPOSITION_MAP.get(clean)
+    if comp_id is None:
+        raise PermanentJobError(
+            f"Unsupported channel_slug for Remotion composition mapping: '{clean}'."
+        )
+    return comp_id
+
 MIN_SCENE_DURATION_SEC = 0.05
 MAX_SCENE_DURATION_SEC = 120.0
 MAX_AUDIO_DURATION_SEC = 600.0

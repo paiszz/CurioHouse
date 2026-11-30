@@ -80,7 +80,7 @@ class WorkerConfig:
     node_bin: str = "node"
     video_dir: Path = Path("../video")
     assets_dir: Path = Path("../assets")
-    render_concurrency: int = 2
+    render_concurrency: int = 1
     render_timeout_sec: int = 300
 
     @classmethod
@@ -178,7 +178,7 @@ class WorkerConfig:
             assets_path = assets_path.resolve()
 
         render_concurrency = _parse_int(
-            source, "WORKER_RENDER_CONCURRENCY", 2, 1, 16
+            source, "WORKER_RENDER_CONCURRENCY", 1, 1, 16
         )
         render_timeout_sec = _parse_int(
             source, "WORKER_RENDER_TIMEOUT_SEC", 300, 10, 7200

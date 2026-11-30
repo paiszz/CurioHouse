@@ -158,7 +158,7 @@ class EkkoRemotionRunnerTests(unittest.TestCase):
             )
             self.assertEqual(cfg.node_bin, "node")
             self.assertEqual(cfg.video_dir, (fake_worker_root / "../video").resolve())
-            self.assertEqual(cfg.render_concurrency, 2)
+            self.assertEqual(cfg.render_concurrency, 1)
             self.assertEqual(cfg.render_timeout_sec, 300)
 
             # Custom valid values
@@ -660,6 +660,10 @@ class EkkoRemotionRunnerTests(unittest.TestCase):
             return 7777
 
         def fake_killpg(pgid: int, sig: int) -> None:
+            if sig == 0:
+                if proc_posix._exited_rc is not None:
+                    raise ProcessLookupError()
+                return
             killpg_calls.append((pgid, sig))
             if sig == sigkill_val:
                 proc_posix._exited_rc = -9

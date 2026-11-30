@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -53,8 +54,17 @@ def safe_resolve_child_path(root: Path, relative_name: str) -> Path:
 
 
 @contextmanager
-def job_temp_dir(temp_root: Path, job_id: str) -> Iterator[Path]:
-    """Creates an isolated per-job temporary directory and always cleans it up."""
+def job_temp_dir(
+    temp_root: Path,
+    job_id: str,
+    *,
+    preserve_event: threading.Event | None = None,
+) -> Iterator[Path]:
+    """Creates an isolated per-job temporary directory and cleans it up safely.
+
+    If `preserve_event` is set (e.g. fail-closed when a child process could not be
+    confirmed terminated), skips deletion so an active process never loses its workspace.
+    """
     clean_job_id = job_id.strip().lower()
     if not UUID_PATTERN.match(clean_job_id):
         raise ValueError("Invalid job_id UUID for temp directory.")
@@ -67,4 +77,5 @@ def job_temp_dir(temp_root: Path, job_id: str) -> Iterator[Path]:
     try:
         yield work_dir
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if preserve_event is None or not preserve_event.is_set():
+            shutil.rmtree(work_dir, ignore_errors=True)

@@ -13,6 +13,7 @@ Security & reliability guarantees:
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import math
@@ -34,6 +35,7 @@ from worker.src.errors import (
     JobTimeoutError,
     LeaseLostError,
     PermanentJobError,
+    ProcessTerminationError,
     RetryableJobError,
 )
 
@@ -113,23 +115,332 @@ def _is_lease_lost(
     return False
 
 
-def _default_terminate_process_tree(proc: Any) -> None:
-    """Terminates the Remotion Node process and any Chromium child processes cleanly.
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
+_TH32CS_SNAPPROCESS = 0x00000002
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
-    - Windows: invokes `taskkill /F /T /PID <pid>` FIRST while parent PID is alive
-      so child Chromium processes are terminated together; falls back to `terminate()`
-      and `kill()` if `taskkill` fails, times out, or the parent remains alive.
-    - POSIX: sends `SIGTERM` to the dedicated process group (`os.killpg`), waits briefly,
-      and escalates to `SIGKILL` if the process does not exit.
-    """
-    if proc.poll() is not None:
-        return
 
-    pid = getattr(proc, "pid", None)
-    if os.name == "nt":
-        if isinstance(pid, int) and pid > 0:
+class _WindowsJobObject:
+    """Thin Win32 Job Object wrapper (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) using kernel32."""
+
+    def __init__(self) -> None:
+        self._handle: int | None = None
+        if os.name != "nt":
+            return
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+            kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+            handle = kernel32.CreateJobObjectW(None, None)
+            if not handle:
+                return
+
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _BASIC_LIMIT_INFO(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", ctypes.c_uint32),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", ctypes.c_uint32),
+                    ("SchedulingClass", ctypes.c_uint32),
+                ]
+
+            class _EXTENDED_LIMIT_INFO(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _BASIC_LIMIT_INFO),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            info = _EXTENDED_LIMIT_INFO()
+            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = kernel32.SetInformationJobObject(
+                ctypes.c_void_p(handle),
+                _JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if not ok:
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
+                return
+            self._handle = int(handle)
+        except Exception as exc:
+            _LOGGER.warning("Could not create Windows Job Object (%s)", type(exc).__name__)
+            self._handle = None
+
+    @property
+    def is_active(self) -> bool:
+        return self._handle is not None
+
+    def assign_process(self, process_handle: int) -> bool:
+        if self._handle is None or not isinstance(process_handle, int) or process_handle <= 0:
+            return False
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            return bool(
+                kernel32.AssignProcessToJobObject(
+                    ctypes.c_void_p(self._handle),
+                    ctypes.c_void_p(process_handle),
+                )
+            )
+        except Exception as exc:
+            _LOGGER.warning("AssignProcessToJobObject failed (%s)", type(exc).__name__)
+            return False
+
+    def terminate_and_close(self) -> bool:
+        if self._handle is None:
+            return False
+        handle = self._handle
+        self._handle = None
+        try:
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            terminated = bool(kernel32.TerminateJobObject(ctypes.c_void_p(handle), 1))
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+            return terminated
+        except Exception as exc:
+            _LOGGER.warning("TerminateJobObject failed (%s)", type(exc).__name__)
             try:
-                tk_res = subprocess.run(
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))  # type: ignore[attr-defined]
+            except Exception:
+                pass
+            return False
+
+    def close(self) -> None:
+        if self._handle is None:
+            return
+        handle = self._handle
+        self._handle = None
+        try:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _get_windows_process_creation_time_from_handle(handle: int) -> int | None:
+    """Returns a Windows process creation timestamp (100ns FILETIME ticks), or None."""
+    if os.name != "nt" or not isinstance(handle, int) or handle <= 0:
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        creation = ctypes.c_uint64(0)
+        exit_t = ctypes.c_uint64(0)
+        kernel_t = ctypes.c_uint64(0)
+        user_t = ctypes.c_uint64(0)
+        ok = kernel32.GetProcessTimes(
+            ctypes.c_void_p(handle),
+            ctypes.byref(creation),
+            ctypes.byref(exit_t),
+            ctypes.byref(kernel_t),
+            ctypes.byref(user_t),
+        )
+        return int(creation.value) if ok and creation.value > 0 else None
+    except Exception:
+        return None
+
+
+def _get_windows_process_creation_time_by_pid(pid: int) -> int | None:
+    """Queries creation timestamp for a Windows PID (best-effort PID reuse guard)."""
+    if os.name != "nt" or not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        proc_handle = kernel32.OpenProcess(
+            _PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid)
+        )
+        if not proc_handle:
+            return None
+        try:
+            return _get_windows_process_creation_time_from_handle(int(proc_handle))
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(proc_handle))
+    except Exception:
+        return None
+
+
+def _snapshot_windows_process_pairs() -> list[tuple[int, int]]:
+    """Returns `(pid, ppid)` pairs from a single Toolhelp32 snapshot.
+
+    Fail-closed: raises `ProcessTerminationError` if snapshot creation or
+    enumeration fails (never silently returns an empty list).
+    """
+    if os.name != "nt":
+        return []
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+
+        class _PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", ctypes.c_uint32),
+                ("cntUsage", ctypes.c_uint32),
+                ("th32ProcessID", ctypes.c_uint32),
+                ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", ctypes.c_uint32),
+                ("cntThreads", ctypes.c_uint32),
+                ("th32ParentProcessID", ctypes.c_uint32),
+                ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", ctypes.c_uint32),
+                ("szExeFile", ctypes.c_wchar * 260),
+            ]
+
+        kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        snap = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == _INVALID_HANDLE_VALUE:
+            raise ProcessTerminationError(
+                "CreateToolhelp32Snapshot failed; cannot verify Windows descendants."
+            )
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            if not kernel32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+                raise ProcessTerminationError(
+                    "Process32FirstW failed; cannot enumerate Windows process snapshot."
+                )
+            pairs: list[tuple[int, int]] = []
+            while True:
+                pairs.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID)))
+                if not kernel32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+                    break
+            return pairs
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(snap))
+    except ProcessTerminationError:
+        raise
+    except Exception as exc:
+        raise ProcessTerminationError(
+            f"Windows descendant enumeration failed ({type(exc).__name__})."
+        ) from exc
+
+
+def _list_windows_child_pids(
+    parent_pid: int,
+    *,
+    min_creation_time: int | None = None,
+    snapshot_provider: Callable[[], list[tuple[int, int]]] | None = None,
+    creation_time_provider: Callable[[int], int | None] | None = None,
+) -> list[int]:
+    """Collects ALL descendant PIDs of `parent_pid` via BFS over one Toolhelp32 snapshot.
+
+    - Walks children, grandchildren, and deeper descendants.
+    - Mitigates PID reuse when `min_creation_time` is provided by excluding candidates
+      verified to have started strictly BEFORE `parent_pid`; conservatively retains
+      any candidate whose creation time cannot be verified.
+    - Fail-closed: raises `ProcessTerminationError` if snapshot or enumeration fails.
+    """
+    if not isinstance(parent_pid, int) or parent_pid <= 0:
+        return []
+    if snapshot_provider is None and os.name != "nt":
+        return []
+
+    snap_fn = snapshot_provider if snapshot_provider is not None else _snapshot_windows_process_pairs
+    try:
+        pairs = snap_fn()
+    except ProcessTerminationError:
+        raise
+    except Exception as exc:
+        raise ProcessTerminationError(
+            f"Failed to read Windows process snapshot ({type(exc).__name__})."
+        ) from exc
+
+    children_by_parent: dict[int, list[int]] = {}
+    for pid, ppid in pairs:
+        if pid > 0 and ppid > 0 and pid != ppid:
+            children_by_parent.setdefault(ppid, []).append(pid)
+
+    descendants: list[int] = []
+    visited: set[int] = {parent_pid}
+    queue: list[int] = [parent_pid]
+    while queue:
+        current = queue.pop(0)
+        for child in children_by_parent.get(current, ()):
+            if child not in visited:
+                visited.add(child)
+                descendants.append(child)
+                queue.append(child)
+
+    if min_creation_time is None or not descendants:
+        return descendants
+
+    ctime_fn = (
+        creation_time_provider
+        if creation_time_provider is not None
+        else _get_windows_process_creation_time_by_pid
+    )
+    filtered: list[int] = []
+    for dpid in descendants:
+        ctime = ctime_fn(dpid)
+        if ctime is not None and ctime < min_creation_time:
+            # Verified to predate parent_pid -> PID reuse, not our descendant
+            continue
+        # Conservatively keep if creation time >= min_creation_time or unverifiable
+        filtered.append(dpid)
+    return filtered
+
+
+def _default_terminate_process_tree(
+    proc: Any,
+    *,
+    job_object: _WindowsJobObject | None = None,
+    parent_creation_time: int | None = None,
+    known_pgid: int | None = None,
+    os_name: str | None = None,
+    subprocess_runner: SubprocessRunner | None = None,
+    child_pids_provider: Callable[[int], list[int]] | None = None,
+    posix_getpgid: Callable[[int], int] | None = None,
+    posix_killpg: Callable[[int, int], None] | None = None,
+) -> None:
+    """Fail-closed process tree termination for Windows and POSIX.
+
+    - Windows: terminates attached Win32 Job Object (`TerminateJobObject` + `CloseHandle`)
+      and invokes `taskkill /F /T /PID <pid>` + `terminate()`/`kill()` fallbacks, then
+      verifies BOTH parent and ALL descendant PIDs (BFS) are dead.
+    - POSIX: uses `known_pgid` (equal to `proc.pid` under `start_new_session=True`) if
+      `getpgid(pid)` fails because parent already exited, sends `SIGTERM`, escalates to
+      `SIGKILL`, and conservatively treats permission/unknown errors on `killpg(pgid, 0)`
+      as still alive.
+    - Fail-closed: raises `ProcessTerminationError` if parent or any descendant/group
+      cannot be confirmed dead or if verification fails.
+    """
+    target_os = os.name if os_name is None else os_name
+    runner = subprocess_runner if subprocess_runner is not None else subprocess.run
+    pid = getattr(proc, "pid", None)
+    children_fn = (
+        child_pids_provider
+        if child_pids_provider is not None
+        else (
+            (lambda p: _list_windows_child_pids(p, min_creation_time=parent_creation_time))
+            if target_os == "nt"
+            else (lambda _p: [])
+        )
+    )
+
+    if target_os == "nt":
+        if job_object is not None and job_object.is_active:
+            job_object.terminate_and_close()
+
+        if proc.poll() is None and isinstance(pid, int) and pid > 0:
+            try:
+                tk_res = runner(
                     ["taskkill", "/F", "/T", "/PID", str(pid)],
                     shell=False,
                     stdout=subprocess.DEVNULL,
@@ -178,11 +489,97 @@ def _default_terminate_process_tree(proc: Any) -> None:
                     pid,
                     type(exc).__name__,
                 )
-    else:
+            try:
+                proc.wait(timeout=5.0)
+            except Exception as exc:
+                _LOGGER.warning(
+                    "Final proc.wait() timed out for pid=%s (%s)",
+                    pid,
+                    type(exc).__name__,
+                )
+
+        if proc.poll() is None:
+            raise ProcessTerminationError(
+                f"Failed to confirm termination of Windows parent process pid={pid}."
+            )
+
+        # Fail-closed verification of ALL descendants after parent exit
         if isinstance(pid, int) and pid > 0:
             try:
-                pgid = os.getpgid(pid)
-                os.killpg(pgid, signal.SIGTERM)
+                surviving_descendants = children_fn(pid)
+            except ProcessTerminationError:
+                raise
+            except Exception as exc:
+                raise ProcessTerminationError(
+                    f"Windows descendant verification failed for pid={pid} ({type(exc).__name__})."
+                ) from exc
+
+            if surviving_descendants:
+                for desc_pid in surviving_descendants:
+                    try:
+                        runner(
+                            ["taskkill", "/F", "/T", "/PID", str(desc_pid)],
+                            shell=False,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=5.0,
+                            check=False,
+                        )
+                    except Exception:
+                        pass
+                try:
+                    remaining = children_fn(pid)
+                except ProcessTerminationError:
+                    raise
+                except Exception as exc:
+                    raise ProcessTerminationError(
+                        f"Windows descendant re-verification failed for pid={pid} ({type(exc).__name__})."
+                    ) from exc
+                if remaining:
+                    raise ProcessTerminationError(
+                        f"Windows descendant process(es) still alive for pid={pid}: {remaining}"
+                    )
+        return
+
+    # POSIX process-group termination + conservative liveness verification
+    getpgid_fn = posix_getpgid or getattr(os, "getpgid", None)
+    killpg_fn = posix_killpg or getattr(os, "killpg", None)
+    sigterm = getattr(signal, "SIGTERM", 15)
+    sigkill = getattr(signal, "SIGKILL", 9)
+
+    pgid: int | None = known_pgid if isinstance(known_pgid, int) and known_pgid > 0 else None
+    if isinstance(pid, int) and pid > 0:
+        if getpgid_fn is not None:
+            try:
+                pgid = int(getpgid_fn(pid))
+            except ProcessLookupError:
+                # Parent already exited; keep known_pgid (or pid from start_new_session=True)
+                pgid = pgid if pgid is not None else pid
+            except Exception:
+                pgid = pgid if pgid is not None else pid
+        elif pgid is None:
+            pgid = pid
+
+    def _is_posix_group_alive() -> bool:
+        if pgid is None or killpg_fn is None:
+            return False
+        try:
+            killpg_fn(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except Exception:
+            # Conservative fail-closed: unknown verification error != confirmed dead
+            return True
+
+    if proc.poll() is None or _is_posix_group_alive():
+        if pgid is not None and killpg_fn is not None:
+            try:
+                killpg_fn(pgid, sigterm)
+            except ProcessLookupError:
+                pass
             except Exception as exc:
                 _LOGGER.warning(
                     "POSIX SIGTERM killpg failed for pid=%s (%s); falling back to terminate()",
@@ -202,32 +599,41 @@ def _default_terminate_process_tree(proc: Any) -> None:
         try:
             proc.wait(timeout=3.0)
         except Exception:
-            if isinstance(pid, int) and pid > 0:
-                try:
-                    os.killpg(os.getpgid(pid), signal.SIGKILL)
-                except Exception as exc:
-                    _LOGGER.warning(
-                        "POSIX SIGKILL killpg failed for pid=%s (%s); falling back to kill()",
-                        pid,
-                        type(exc).__name__,
-                    )
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-            else:
+            pass
+
+    if proc.poll() is None or _is_posix_group_alive():
+        if pgid is not None and killpg_fn is not None:
+            try:
+                killpg_fn(pgid, sigkill)
+            except ProcessLookupError:
+                pass
+            except Exception as exc:
+                _LOGGER.warning(
+                    "POSIX SIGKILL killpg failed for pid=%s (%s); falling back to kill()",
+                    pid,
+                    type(exc).__name__,
+                )
                 try:
                     proc.kill()
                 except Exception:
                     pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=5.0)
+        except Exception as exc:
+            _LOGGER.warning(
+                "Final POSIX proc.wait() timed out for pid=%s (%s)",
+                pid,
+                type(exc).__name__,
+            )
 
-    try:
-        proc.wait(timeout=5.0)
-    except Exception as exc:
-        _LOGGER.warning(
-            "Final proc.wait() did not complete cleanly for pid=%s (%s)",
-            pid,
-            type(exc).__name__,
+    if proc.poll() is None or _is_posix_group_alive():
+        raise ProcessTerminationError(
+            f"Failed to confirm termination of POSIX process group for pid={pid} (pgid={pgid})."
         )
 
 
@@ -351,6 +757,7 @@ def render_remotion_video(
     timeout_sec: float = 300.0,
     lease_lost_event: threading.Event | None = None,
     shutdown_event: threading.Event | None = None,
+    cancel_event: threading.Event | None = None,
     is_lease_valid: LeaseCheckCallback | None = None,
     validate_with_ffprobe: bool = True,
     ffprobe_bin: str = "ffprobe",
@@ -374,6 +781,8 @@ def render_remotion_video(
 
     if _is_lease_lost(lease_lost_event, is_lease_valid):
         raise LeaseLostError("Lease lost before starting Remotion render.")
+    if cancel_event is not None and cancel_event.is_set():
+        raise JobTimeoutError("Remotion render aborted before start due to job timeout.")
     if shutdown_event is not None and shutdown_event.is_set():
         raise RetryableJobError("Remotion render cancelled before start due to worker shutdown.")
 
@@ -406,6 +815,7 @@ def render_remotion_video(
         popen_kwargs["start_new_session"] = True
 
     started_at = time.monotonic()
+    job_object: _WindowsJobObject | None = None
     try:
         proc = popen_factory(cmd, **popen_kwargs)
     except FileNotFoundError as exc:
@@ -415,6 +825,38 @@ def render_remotion_video(
             f"Failed to start Remotion render process ({type(exc).__name__})."
         ) from exc
 
+    # On Windows with a real subprocess.Popen, attach immediately to a Job Object
+    # configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and record parent creation time
+    # for PID-reuse mitigation during descendant verification.
+    parent_creation_time: int | None = None
+    known_pgid: int | None = (
+        int(proc.pid) if os.name != "nt" and isinstance(getattr(proc, "pid", None), int) else None
+    )
+    if os.name == "nt" and isinstance(proc, subprocess.Popen):
+        raw_handle = getattr(proc, "_handle", None)
+        if isinstance(raw_handle, int) and raw_handle > 0:
+            parent_creation_time = _get_windows_process_creation_time_from_handle(raw_handle)
+            candidate_job = _WindowsJobObject()
+            if candidate_job.is_active and candidate_job.assign_process(raw_handle):
+                job_object = candidate_job
+            else:
+                candidate_job.close()
+
+    def _terminate_fail_closed() -> None:
+        if tree_killer is _default_terminate_process_tree:
+            _default_terminate_process_tree(
+                proc,
+                job_object=job_object,
+                parent_creation_time=parent_creation_time,
+                known_pgid=known_pgid,
+            )
+        else:
+            tree_killer(proc)
+            if proc.poll() is None:
+                raise ProcessTerminationError(
+                    f"Custom tree_killer did not terminate process pid={getattr(proc, 'pid', None)}."
+                )
+
     sleep_step = max(0.01, min(0.25, float(poll_interval_sec)))
     try:
         while True:
@@ -423,17 +865,23 @@ def render_remotion_video(
                 break
 
             if _is_lease_lost(lease_lost_event, is_lease_valid):
-                tree_killer(proc)
+                _terminate_fail_closed()
                 raise LeaseLostError("Lease lost during Remotion render; process terminated.")
 
+            if cancel_event is not None and cancel_event.is_set():
+                _terminate_fail_closed()
+                raise JobTimeoutError(
+                    "Remotion render aborted due to job timeout; process terminated."
+                )
+
             if shutdown_event is not None and shutdown_event.is_set():
-                tree_killer(proc)
+                _terminate_fail_closed()
                 raise RetryableJobError(
                     "Remotion render cancelled due to worker shutdown; process terminated."
                 )
 
             if (time.monotonic() - started_at) >= clean_timeout:
-                tree_killer(proc)
+                _terminate_fail_closed()
                 raise JobTimeoutError(
                     f"Remotion render timed out after {clean_timeout:.1f}s."
                 )
@@ -441,14 +889,19 @@ def render_remotion_video(
             time.sleep(sleep_step)
     except BaseException:
         if proc.poll() is None:
-            tree_killer(proc)
+            _terminate_fail_closed()
         raise
+    finally:
+        if job_object is not None:
+            job_object.close()
 
     elapsed_sec = round(time.monotonic() - started_at, 3)
 
-    # Final lease/shutdown guard before accepting output
+    # Final lease/cancel/shutdown guard before accepting output
     if _is_lease_lost(lease_lost_event, is_lease_valid):
         raise LeaseLostError("Lease lost right after Remotion render completed.")
+    if cancel_event is not None and cancel_event.is_set():
+        raise JobTimeoutError("Job timeout triggered right after Remotion render completed.")
     if shutdown_event is not None and shutdown_event.is_set():
         raise RetryableJobError("Worker shutdown requested after Remotion render.")
 

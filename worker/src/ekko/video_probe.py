@@ -15,10 +15,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from worker.src.ekko.contracts import DEFAULT_VIDEO_HEIGHT, DEFAULT_VIDEO_WIDTH
+from worker.src.ekko.contracts import (
+    DEFAULT_VIDEO_FPS,
+    DEFAULT_VIDEO_HEIGHT,
+    DEFAULT_VIDEO_WIDTH,
+)
 from worker.src.errors import JobTimeoutError, PermanentJobError, RetryableJobError
 
 SubprocessRunner = Callable[..., subprocess.CompletedProcess[str]]
+MAX_PRODUCTION_VIDEO_BYTES = 104_857_600
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,8 @@ class VideoProbeMetadata:
     has_audio_stream: bool
     audio_codec: str | None = None
     bit_rate: int | None = None
+    color_space: str | None = None
+    audio_sample_rate: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -42,11 +49,13 @@ class VideoProbeMetadata:
             "height": self.height,
             "videoCodec": self.video_codec,
             "pixelFormat": self.pixel_format,
+            "colorSpace": self.color_space,
             "frameRate": self.frame_rate,
             "sizeBytes": self.size_bytes,
             "hasVideoStream": self.has_video_stream,
             "hasAudioStream": self.has_audio_stream,
             "audioCodec": self.audio_codec,
+            "audioSampleRate": self.audio_sample_rate,
             "bitRate": self.bit_rate,
         }
 
@@ -102,7 +111,7 @@ def probe_video(
         "-show_entries",
         (
             "format=duration,size,bit_rate:"
-            "stream=codec_name,codec_type,width,height,pix_fmt,avg_frame_rate,r_frame_rate"
+            "stream=codec_name,codec_type,width,height,pix_fmt,color_space,avg_frame_rate,r_frame_rate,sample_rate"
         ),
         "-of",
         "json",
@@ -206,6 +215,8 @@ def probe_video(
 
     video_codec = str(video_stream.get("codec_name") or "").strip()
     pixel_format = str(video_stream.get("pix_fmt") or "").strip()
+    raw_color_space = str(video_stream.get("color_space") or "").strip().lower()
+    color_space: str | None = raw_color_space or None
     frame_rate = _parse_frame_rate(
         video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate")
     )
@@ -213,9 +224,18 @@ def probe_video(
         frame_rate = _parse_frame_rate(video_stream.get("r_frame_rate"))
 
     audio_codec: str | None = None
+    audio_sample_rate: int | None = None
     if audio_stream is not None:
         raw_acodec = str(audio_stream.get("codec_name") or "").strip()
         audio_codec = raw_acodec or None
+        raw_sr = audio_stream.get("sample_rate")
+        if raw_sr is not None and not isinstance(raw_sr, bool):
+            try:
+                parsed_sr = int(str(raw_sr).strip())
+                if parsed_sr > 0:
+                    audio_sample_rate = parsed_sr
+            except (TypeError, ValueError):
+                audio_sample_rate = None
 
     if (
         duration_sec <= 0
@@ -247,4 +267,60 @@ def probe_video(
         has_audio_stream=audio_stream is not None,
         audio_codec=audio_codec,
         bit_rate=bit_rate,
+        color_space=color_space,
+        audio_sample_rate=audio_sample_rate,
     )
+
+
+def validate_production_video_metadata(
+    meta: VideoProbeMetadata,
+    *,
+    expected_audio_duration_sec: float,
+    max_duration_diff_sec: float = 0.5,
+    expected_width: int = DEFAULT_VIDEO_WIDTH,
+    expected_height: int = DEFAULT_VIDEO_HEIGHT,
+    expected_fps: float = float(DEFAULT_VIDEO_FPS),
+    max_size_bytes: int = MAX_PRODUCTION_VIDEO_BYTES,
+) -> None:
+    """Enforces strict production MP4 quality & sync assertions for Ekko output."""
+    if not isinstance(meta, VideoProbeMetadata):
+        raise PermanentJobError("Invalid VideoProbeMetadata for production validation.")
+    if meta.video_codec.lower() != "h264":
+        raise PermanentJobError(
+            f"Production video codec mismatch: expected h264, got '{meta.video_codec}'."
+        )
+    if meta.pixel_format.lower() != "yuv420p":
+        raise PermanentJobError(
+            f"Production pixel format mismatch: expected yuv420p, got '{meta.pixel_format}'."
+        )
+    if (meta.color_space or "").lower() != "bt709":
+        raise PermanentJobError(
+            f"Production color space mismatch: expected bt709, got '{meta.color_space}'."
+        )
+    if meta.width != expected_width or meta.height != expected_height:
+        raise PermanentJobError(
+            f"Production resolution mismatch: expected {expected_width}x{expected_height}, got {meta.width}x{meta.height}."
+        )
+    if abs(meta.frame_rate - expected_fps) > 0.1:
+        raise PermanentJobError(
+            f"Production FPS mismatch: expected {expected_fps}, got {meta.frame_rate}."
+        )
+    if not meta.has_audio_stream or (meta.audio_codec or "").lower() != "aac":
+        raise PermanentJobError(
+            f"Production audio codec mismatch: expected aac, got '{meta.audio_codec}'."
+        )
+    if meta.audio_sample_rate is None or meta.audio_sample_rate < 24000:
+        raise PermanentJobError(
+            f"Production audio sample rate invalid: got {meta.audio_sample_rate}."
+        )
+    if meta.size_bytes <= 0 or meta.size_bytes > max_size_bytes:
+        raise PermanentJobError(
+            f"Production video size out of bounds: {meta.size_bytes} bytes (limit {max_size_bytes})."
+        )
+    if not math.isfinite(expected_audio_duration_sec) or expected_audio_duration_sec <= 0:
+        raise PermanentJobError("Invalid expected_audio_duration_sec for A/V sync check.")
+    duration_diff = abs(meta.duration_sec - expected_audio_duration_sec)
+    if duration_diff > max_duration_diff_sec:
+        raise PermanentJobError(
+            f"Production A/V duration mismatch: video={meta.duration_sec}s vs audio={expected_audio_duration_sec}s (diff={duration_diff:.3f}s > {max_duration_diff_sec}s)."
+        )
