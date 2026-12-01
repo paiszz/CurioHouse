@@ -5,6 +5,8 @@
  * Do NOT add fields not produced by Python or rename existing keys.
  */
 
+import type { DistriklolCameraPlan } from "./distriklol/camera/types";
+
 export type ChannelSlug = "distriklol" | "lunavault";
 
 export type RenderEpisodeMetadata = {
@@ -39,6 +41,7 @@ export type RenderStoryboardScene = {
   expressionOrPose: string;
   camera: string;
   highlightText: string;
+  cameraPlan?: DistriklolCameraPlan;
 };
 
 export type RenderAssetFormat = "svg" | "png";
@@ -83,6 +86,7 @@ export type RenderTimelineScene = {
   camera: string;
   highlightText: string;
   assets?: RenderSceneAssets;
+  cameraPlan?: DistriklolCameraPlan;
 };
 
 export type RenderWordTimestamp = {

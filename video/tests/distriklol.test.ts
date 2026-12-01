@@ -656,3 +656,53 @@ test("phase3.9-step3: Option C+ layoutConfig enforces cross-platform safe zones 
   // Calibrated 3D ground camera lookAt for raised Option C+ character
   assert.equal(BASE_CAMERA_LOOK_AT[1], 0.45);
 });
+
+test("phase3.9-step4a: ViewModel forwards active scene cameraPlan to evaluator, overrides legacyCamera, and preserves legacy fallback", () => {
+  // Scene 0 (0..2.0s): legacyCamera="Static", cameraPlan overrides with snap_zoom_in + subBeat
+  // Scene 1 (2.0..5.0s): NO cameraPlan, legacyCamera="Wide Shot" -> must NOT inherit Scene 0 cameraPlan
+  const props = makeDistriklolProps();
+  props.timeline[0].camera = "Static";
+  props.timeline[0].cameraPlan = {
+    preset: "snap_zoom_in",
+    easing: "snap_out",
+    holdRatio: 0.7,
+    subBeats: [{ atProgress: 0.6, preset: "reaction_shake", durationSec: 0.5 }],
+  };
+  props.timeline[1].camera = "Wide Shot";
+  delete props.timeline[1].cameraPlan;
+
+  // Frame 24 (t=0.8s, progress=0.4 in Scene 0): snap_zoom_in active & holding, overriding "Static"
+  const vmS0Snap = buildDistriklolFrameViewModel(props, 24, 30);
+  assert.equal(vmS0Snap.timelineState.sceneIndex, 0);
+  assert.equal(vmS0Snap.cameraState.activePreset, "snap_zoom_in");
+  assert.equal(vmS0Snap.cameraState.usedFallback, false);
+  assert.equal(vmS0Snap.cameraState.isHolding, true);
+  assert.ok(vmS0Snap.cameraState.puppet25D.scale > 1.2);
+  assert.ok(vmS0Snap.cameraState.rig3D.position[2] < BASE_CAMERA_POSITION[2] - 1.5);
+
+  // Frame 42 (t=1.4s, progress=0.7 in Scene 0): subBeat reaction_shake activates
+  const vmS0SubBeat = buildDistriklolFrameViewModel(props, 42, 30);
+  assert.equal(vmS0SubBeat.cameraState.activePreset, "reaction_shake");
+  assert.equal(vmS0SubBeat.cameraState.activeSubBeatIndex, 0);
+  assert.ok(Number.isFinite(vmS0SubBeat.cameraState.puppet25D.rotateDeg));
+
+  // Frame 90 (t=3.0s in Scene 1): no cameraPlan -> falls back cleanly to Scene 1 legacy "Wide Shot"
+  const vmS1Legacy = buildDistriklolFrameViewModel(props, 90, 30);
+  assert.equal(vmS1Legacy.timelineState.sceneIndex, 1);
+  assert.equal(vmS1Legacy.cameraState.activePreset, "wide_shot");
+  assert.equal(vmS1Legacy.cameraState.usedFallback, false);
+  assert.ok(vmS1Legacy.cameraState.puppet25D.scale < 1.0);
+  assert.ok(vmS1Legacy.cameraState.rig3D.position[2] > BASE_CAMERA_POSITION[2]);
+
+  // Array/malformed cameraPlan on active scene does not crash and falls back to legacyCamera
+  const badPlanProps = makeDistriklolProps();
+  badPlanProps.timeline[0].camera = "Close-Up";
+  (badPlanProps.timeline[0] as unknown as Record<string, unknown>).cameraPlan = [
+    "not-an-object",
+  ];
+  const vmBadPlan = buildDistriklolFrameViewModel(badPlanProps, 30, 30);
+  assert.equal(vmBadPlan.cameraState.activePreset, "close_up");
+  assert.equal(vmBadPlan.cameraState.usedFallback, false);
+  assert.ok(Number.isFinite(vmBadPlan.cameraState.puppet25D.scale));
+  assert.ok(vmBadPlan.cameraState.rig3D.position.every((n) => Number.isFinite(n)));
+});

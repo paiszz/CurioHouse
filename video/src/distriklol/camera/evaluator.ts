@@ -19,6 +19,7 @@
 
 import { parseCameraPreset } from "../../shared/camera";
 import {
+  VALID_EASING_NAMES,
   applyEasing,
   clamp,
   clamp01,
@@ -75,6 +76,7 @@ export const DISTRIKLOL_CAMERA_PRESETS: readonly DistriklolCameraPreset[] = [
 ] as const;
 
 const VALID_PRESET_SET = new Set<string>(DISTRIKLOL_CAMERA_PRESETS);
+const VALID_EASING_SET = new Set<string>(VALID_EASING_NAMES);
 
 type PresetMotionProfile = {
   startScale: number;
@@ -227,6 +229,10 @@ function isValidPreset(value: unknown): value is DistriklolCameraPreset {
   return typeof value === "string" && VALID_PRESET_SET.has(value);
 }
 
+function isValidEasing(value: unknown): value is EasingName {
+  return typeof value === "string" && VALID_EASING_SET.has(value);
+}
+
 function normalizeLabel(raw: string | null | undefined): string {
   if (typeof raw !== "string") {
     return "";
@@ -261,7 +267,7 @@ export function resolveDistriklolPreset(
   cameraPlan: DistriklolCameraPlan | null | undefined,
   legacyCamera: string | null | undefined
 ): { preset: DistriklolCameraPreset; usedFallback: boolean } {
-  if (cameraPlan && typeof cameraPlan === "object") {
+  if (cameraPlan && typeof cameraPlan === "object" && !Array.isArray(cameraPlan)) {
     if (isValidPreset(cameraPlan.preset)) {
       return { preset: cameraPlan.preset, usedFallback: false };
     }
@@ -511,7 +517,9 @@ export function evaluateDistriklolCamera(
   }
 
   const plan =
-    safeInput.cameraPlan && typeof safeInput.cameraPlan === "object"
+    safeInput.cameraPlan &&
+    typeof safeInput.cameraPlan === "object" &&
+    !Array.isArray(safeInput.cameraPlan)
       ? safeInput.cameraPlan
       : null;
 
@@ -520,7 +528,9 @@ export function evaluateDistriklolCamera(
     safeInput.legacyCamera
   );
   const baseProfile = PRESET_PROFILES[basePreset];
-  const easingName: EasingName = plan?.easing ?? baseProfile.defaultEasing;
+  const easingName: EasingName = isValidEasing(plan?.easing)
+    ? plan.easing
+    : baseProfile.defaultEasing;
 
   const { motionT: baseMotionT, isHolding: baseIsHolding } = computeMotionPhase(
     rawProgress,

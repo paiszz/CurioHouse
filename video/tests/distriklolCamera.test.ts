@@ -458,4 +458,104 @@ test("9. LunaVault isolation: LunaVault viewModel behavior is completely unaffec
   assert.equal(vm.fps, 30);
   assert.equal(vm.cameraTransform.preset, "static");
   assert.equal(vm.cameraTransform.scale, 1);
+
+  // Even if a timeline scene carries cameraPlan, LunaVault ignores it and preserves legacy camera
+  const withPlan = {
+    ...DEFAULT_SMOKE_RENDER_PROPS,
+    episode: { ...DEFAULT_SMOKE_RENDER_PROPS.episode, channelSlug: "lunavault" as const },
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 3,
+        durationSec: 3,
+        originalDurationSec: 3,
+        timeRange: "00:00-00:03",
+        location: "Ruang Arsip",
+        character: "Sang Arsiparis",
+        expressionOrPose: "memegang_map_arsip",
+        camera: "Slow Zoom-In",
+        highlightText: "ARSIP",
+        cameraPlan: { preset: "snap_zoom_in" as const, easing: "snap_out" as const },
+      },
+    ],
+  };
+  const withoutPlan = {
+    ...withPlan,
+    timeline: [{ ...withPlan.timeline[0], cameraPlan: undefined }],
+  };
+  const vmWith = buildLunaVaultFrameViewModel(withPlan, 30, 30);
+  const vmWithout = buildLunaVaultFrameViewModel(withoutPlan, 30, 30);
+  assert.deepEqual(vmWith.cameraTransform, vmWithout.cameraTransform);
+  assert.equal(vmWith.cameraTransform.preset, "slow_zoom_in");
+});
+
+test("10. Phase 3.9 Step 4A defensive guards: array cameraPlan, unknown preset, and unknown easing fallback", () => {
+  // 1. Array cameraPlan is treated as invalid and falls back to legacyCamera
+  const arrayPlan = [] as unknown as DistriklolCameraInput["cameraPlan"];
+  assert.deepEqual(resolveDistriklolPreset(arrayPlan, "Close-Up"), {
+    preset: "close_up",
+    usedFallback: false,
+  });
+  const arrayState = evaluateDistriklolCamera({
+    frame: 30,
+    fps: 30,
+    sceneDurationSec: 2.0,
+    legacyCamera: "Close-Up",
+    cameraPlan: arrayPlan,
+  });
+  assert.equal(arrayState.activePreset, "close_up");
+  assert.equal(arrayState.usedFallback, false);
+  assertAllFiniteAndWithinClamps(arrayState);
+
+  // 2. Unknown preset in cameraPlan falls back cleanly (to legacyCamera, or static if legacy also unknown)
+  const unknownPresetWithLegacy = evaluateDistriklolCamera({
+    frame: 30,
+    fps: 30,
+    sceneDurationSec: 2.0,
+    legacyCamera: "Wide Shot",
+    cameraPlan: { preset: "orbit_360" as unknown as "static" },
+  });
+  assert.equal(unknownPresetWithLegacy.activePreset, "wide_shot");
+  assert.equal(unknownPresetWithLegacy.usedFallback, false);
+  assertAllFiniteAndWithinClamps(unknownPresetWithLegacy);
+
+  const unknownPresetNoLegacy = evaluateDistriklolCamera({
+    frame: 30,
+    fps: 30,
+    sceneDurationSec: 2.0,
+    legacyCamera: "??? unknown ???",
+    cameraPlan: { preset: "orbit_360" as unknown as "static" },
+  });
+  assert.equal(unknownPresetNoLegacy.activePreset, "static");
+  assert.equal(unknownPresetNoLegacy.usedFallback, true);
+  assertAllFiniteAndWithinClamps(unknownPresetNoLegacy);
+
+  // 3. Unknown easing falls back to baseProfile.defaultEasing (NOT linear)
+  // For snap_zoom_in, defaultEasing is "snap_out", which at motionT=0.25 differs sharply from "linear"
+  const snapDefault = evaluateDistriklolCamera({
+    frame: 4, // ~0.133s out of 0.56s move window (rawProgress ~0.0667 / moveRatio 0.28)
+    fps: 30,
+    sceneDurationSec: 2.0,
+    cameraPlan: { preset: "snap_zoom_in" },
+  });
+  const snapUnknownEasing = evaluateDistriklolCamera({
+    frame: 4,
+    fps: 30,
+    sceneDurationSec: 2.0,
+    cameraPlan: {
+      preset: "snap_zoom_in",
+      easing: "bounce_extreme" as unknown as "linear",
+    },
+  });
+  const snapLinear = evaluateDistriklolCamera({
+    frame: 4,
+    fps: 30,
+    sceneDurationSec: 2.0,
+    cameraPlan: { preset: "snap_zoom_in", easing: "linear" },
+  });
+
+  assert.deepEqual(snapUnknownEasing, snapDefault);
+  assert.notEqual(snapUnknownEasing.easedProgress, snapLinear.easedProgress);
+  assertAllFiniteAndWithinClamps(snapUnknownEasing);
 });

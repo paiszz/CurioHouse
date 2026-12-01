@@ -127,6 +127,7 @@ export function buildDistriklolFrameViewModel(
     sceneStartSec: activeScene?.startSec ?? 0,
     sceneProgress: timelineState.sceneProgress,
     legacyCamera: activeScene?.camera,
+    cameraPlan: activeScene?.cameraPlan ?? null,
   });
 
   const locationMatch = matchDistriklolLocation(activeScene?.location);
