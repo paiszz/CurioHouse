@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import subprocess
 import tempfile
 import unittest
@@ -34,8 +35,22 @@ from worker.src.marika.ab_voice_test import (
 )
 from worker.src.marika.ffmpeg_audio import probe_audio, process_and_mix_audio
 from worker.src.marika.handler import create_marika_audio_handler
+from worker.src.marika.providers import (
+    EDGE_TTS_CAPABILITIES,
+    EDGE_TTS_PROVIDER_NAME,
+    EdgeTtsAdapter,
+    ProviderCapabilities,
+    ProviderSynthesisResult,
+    ProviderVoiceIdentity,
+    TtsProviderAdapter,
+    TtsProviderRegistry,
+    TtsSynthesisRequest,
+    validate_provider_voice_identity,
+    validate_synthesis_result,
+)
 from worker.src.marika.tts import (
     DEFAULT_VOICE_ID,
+    WordTimestamp,
     convert_word_boundary_event,
     synthesize_voiceover_edge_tts,
 )
@@ -43,6 +58,7 @@ from worker.src.marika.voice_profiles import (
     BASELINE_VOICE_PROFILE,
     CHANNEL_VOICE_PROFILES,
     VoiceProfile,
+    resolve_provider_voice_identity,
     resolve_voice_profile,
     validate_marika_channel_slug,
     validate_rate_pitch,
@@ -778,6 +794,347 @@ class MarikaAudioEngineTests(unittest.TestCase):
             # Cleanup removes temp directory cleanly
             cleanup_ab_experiment_dir(out_dir)
             self.assertFalse(out_dir.exists())
+
+    # =========================================================================
+    # Phase 3.10 Step 2A — TTS Provider Abstraction & EdgeTtsAdapter Tests
+    # =========================================================================
+
+    def test_12_provider_abstraction_registry_and_multi_channel_routing(self) -> None:
+        edge_adapter = EdgeTtsAdapter(
+            communicate_factory=lambda **_kw: _FakeEdgeCommunicate(_valid_tts_chunks())
+        )
+        self.assertIsInstance(edge_adapter, TtsProviderAdapter)
+        self.assertEqual(edge_adapter.name, EDGE_TTS_PROVIDER_NAME)
+        self.assertTrue(edge_adapter.capabilities.supports_rate)
+        self.assertTrue(edge_adapter.capabilities.supports_pitch)
+        self.assertTrue(edge_adapter.capabilities.supports_word_timestamps)
+        self.assertFalse(edge_adapter.capabilities.supports_emotion)
+
+        # Dummy in-memory adapter (bukan integrasi provider eksternal) untuk uji routing multi-channel
+        class _DummyAltAdapter:
+            @property
+            def name(self) -> str:
+                return "mock_alt_tts"
+
+            @property
+            def capabilities(self) -> ProviderCapabilities:
+                return ProviderCapabilities(
+                    provider_name="mock_alt_tts",
+                    supports_rate=True,
+                    supports_emotion=True,
+                    supported_voices=frozenset({"alt-narrator-v1"}),
+                )
+
+            def validate_config(self, identity: ProviderVoiceIdentity) -> ProviderVoiceIdentity:
+                return validate_provider_voice_identity(identity, self.capabilities)
+
+            def synthesize(self, request: TtsSynthesisRequest) -> ProviderSynthesisResult:
+                raise NotImplementedError
+
+        alt_adapter = _DummyAltAdapter()
+        self.assertIsInstance(alt_adapter, TtsProviderAdapter)
+
+        registry = TtsProviderRegistry(
+            adapters={
+                edge_adapter.name: edge_adapter,
+                alt_adapter.name: alt_adapter,
+            },
+            channel_providers={
+                "distriklol": "edge_tts",
+                "lunavault": "mock_alt_tts",
+            },
+        )
+        self.assertEqual(registry.list_providers(), ("edge_tts", "mock_alt_tts"))
+        self.assertIs(registry.resolve_adapter_for_channel("distriklol"), edge_adapter)
+        self.assertIs(registry.resolve_adapter_for_channel("lunavault"), alt_adapter)
+
+        # Unregistered provider & non-adapter registration rejected
+        with self.assertRaises(PermanentJobError):
+            registry.get_adapter("nonexistent_provider")
+        with self.assertRaises(PermanentJobError):
+            registry.register("not-an-adapter")  # type: ignore[arg-type]
+
+        # channels.voice_id legacy override HANYA berlaku untuk edge_tts, tidak untuk provider lain
+        edge_identity = resolve_provider_voice_identity(
+            "distriklol",
+            provider_name="edge_tts",
+            legacy_db_voice_id="id-ID-GadisNeural",
+        )
+        self.assertEqual(edge_identity.voice_id, "id-ID-GadisNeural")
+        self.assertEqual(edge_identity.rate, "+8%")
+        self.assertEqual(edge_identity.pitch, "+2Hz")
+
+        alt_identity = resolve_provider_voice_identity(
+            "lunavault",
+            provider_name="mock_alt_tts",
+            legacy_db_voice_id="id-ID-GadisNeural",
+        )
+        self.assertEqual(alt_identity.provider_name, "mock_alt_tts")
+        self.assertNotEqual(alt_identity.voice_id, "id-ID-GadisNeural")
+
+    def test_13_provider_config_validation_and_cross_provider_guard(self) -> None:
+        # 1. Valid Edge-TTS identity passes
+        valid_id = ProviderVoiceIdentity(
+            channel_slug="distriklol",
+            provider_name="edge_tts",
+            voice_id="id-ID-ArdiNeural",
+            rate="+8%",
+            pitch="+2Hz",
+            profile_id="distriklol_candidate_a",
+        )
+        checked = validate_provider_voice_identity(valid_id, EDGE_TTS_CAPABILITIES)
+        self.assertEqual(checked.voice_id, "id-ID-ArdiNeural")
+        self.assertEqual(checked.provider_name, "edge_tts")
+
+        # 2. Provider mismatch rejected
+        with self.assertRaises(PermanentJobError):
+            validate_provider_voice_identity(
+                ProviderVoiceIdentity(
+                    channel_slug="distriklol",
+                    provider_name="other_provider",
+                    voice_id="id-ID-ArdiNeural",
+                ),
+                EDGE_TTS_CAPABILITIES,
+            )
+
+        # 3. Cross-provider voice_id rejected by Edge-TTS allowlist
+        for foreign_voice in ("eleven_voice_abc123", "Puck", "en-US-AriaNeural", ""):
+            with self.assertRaises(PermanentJobError):
+                validate_provider_voice_identity(
+                    ProviderVoiceIdentity(
+                        channel_slug="lunavault",
+                        provider_name="edge_tts",
+                        voice_id=foreign_voice,
+                    ),
+                    EDGE_TTS_CAPABILITIES,
+                )
+
+        # 4. Invalid rate/pitch or invalid channel rejected
+        with self.assertRaises(PermanentJobError):
+            validate_provider_voice_identity(
+                ProviderVoiceIdentity(
+                    channel_slug="invalid_channel",
+                    provider_name="edge_tts",
+                    voice_id="id-ID-ArdiNeural",
+                ),
+                EDGE_TTS_CAPABILITIES,
+            )
+        with self.assertRaises(PermanentJobError):
+            validate_provider_voice_identity(
+                ProviderVoiceIdentity(
+                    channel_slug="distriklol",
+                    provider_name="edge_tts",
+                    voice_id="id-ID-ArdiNeural",
+                    rate="+99%",
+                ),
+                EDGE_TTS_CAPABILITIES,
+            )
+
+    def test_14_provider_synthesis_result_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            valid_mp3 = Path(tmp) / "ok.mp3"
+            valid_mp3.write_bytes(b"ID3-FAKE-AUDIO-DATA")
+            empty_mp3 = Path(tmp) / "empty.mp3"
+            empty_mp3.write_bytes(b"")
+
+            w1 = WordTimestamp("Halo", 0, 2_000_000, 0.0, 0.2, 0.2)
+            w2 = WordTimestamp("dunia", 3_000_000, 3_000_000, 0.3, 0.6, 0.3)
+
+            # 1. Valid result passes (including within explicit duration tolerance)
+            ok_res = ProviderSynthesisResult(
+                audio_path=valid_mp3,
+                provider_name="edge_tts",
+                voice_id="id-ID-ArdiNeural",
+                timestamps=(w1, w2),
+                bytes_written=valid_mp3.stat().st_size,
+            )
+            self.assertEqual(
+                validate_synthesis_result(ok_res, max_audio_duration_sec=0.6), ok_res
+            )
+            # Small rounding difference within 0.05s tolerance passes
+            self.assertEqual(
+                validate_synthesis_result(ok_res, max_audio_duration_sec=0.57), ok_res
+            )
+
+            # 2. Missing file & empty file rejected
+            with self.assertRaises(PermanentJobError):
+                validate_synthesis_result(
+                    ProviderSynthesisResult(
+                        audio_path=Path(tmp) / "missing.mp3",
+                        provider_name="edge_tts",
+                        voice_id="id-ID-ArdiNeural",
+                        timestamps=(w1,),
+                        bytes_written=10,
+                    )
+                )
+            with self.assertRaises(PermanentJobError):
+                validate_synthesis_result(
+                    ProviderSynthesisResult(
+                        audio_path=empty_mp3,
+                        provider_name="edge_tts",
+                        voice_id="id-ID-ArdiNeural",
+                        timestamps=(w1,),
+                        bytes_written=0,
+                    )
+                )
+
+            # 3. Empty timestamps: rejected when require_word_timestamps=True, accepted when False
+            empty_ts_res = ProviderSynthesisResult(
+                audio_path=valid_mp3,
+                provider_name="alt_no_ts",
+                voice_id="alt-v1",
+                timestamps=(),
+                bytes_written=valid_mp3.stat().st_size,
+            )
+            with self.assertRaises(PermanentJobError):
+                validate_synthesis_result(empty_ts_res, require_word_timestamps=True)
+            self.assertEqual(
+                validate_synthesis_result(empty_ts_res, require_word_timestamps=False),
+                empty_ts_res,
+            )
+
+            # 4. NaN, +Infinity, -Infinity, negative timestamp, zero/negative duration rejected
+            invalid_timestamps = [
+                WordTimestamp("nan_start", 0, 1, math.nan, 0.2, 0.2),
+                WordTimestamp("nan_end", 0, 1, 0.0, math.nan, 0.2),
+                WordTimestamp("nan_dur", 0, 1, 0.0, 0.2, math.nan),
+                WordTimestamp("inf_start", 0, 1, math.inf, 0.2, 0.2),
+                WordTimestamp("inf_end", 0, 1, 0.0, math.inf, 0.2),
+                WordTimestamp("ninf_dur", 0, 1, 0.0, 0.2, -math.inf),
+                WordTimestamp("neg_start", 0, 1, -0.1, 0.2, 0.3),
+                WordTimestamp("zero_dur", 0, 0, 0.2, 0.2, 0.0),
+                WordTimestamp("zero_dur_field", 0, 0, 0.2, 0.4, 0.0),
+                WordTimestamp("neg_dur", 0, 0, 0.5, 0.2, -0.3),
+            ]
+            for bad_wt in invalid_timestamps:
+                with self.assertRaises(PermanentJobError):
+                    validate_synthesis_result(
+                        ProviderSynthesisResult(
+                            audio_path=valid_mp3,
+                            provider_name="edge_tts",
+                            voice_id="id-ID-ArdiNeural",
+                            timestamps=(bad_wt,),
+                            bytes_written=valid_mp3.stat().st_size,
+                        )
+                    )
+
+            # 5. Out-of-order timestamps rejected
+            with self.assertRaises(PermanentJobError):
+                validate_synthesis_result(
+                    ProviderSynthesisResult(
+                        audio_path=valid_mp3,
+                        provider_name="edge_tts",
+                        voice_id="id-ID-ArdiNeural",
+                        timestamps=(w2, w1),  # 0.3 -> 0.0 out of order!
+                        bytes_written=valid_mp3.stat().st_size,
+                    )
+                )
+
+            # 6. Timestamp exceeding actual audio duration (+ tolerance) rejected
+            with self.assertRaises(PermanentJobError):
+                validate_synthesis_result(ok_res, max_audio_duration_sec=0.50)
+
+            # 7. Handler-level validation rejects timestamps exceeding actual FFprobe duration
+            fake = FullFakeSupabaseClient()
+            fake.rpc(
+                "worker_enqueue_job",
+                {"p_episode_id": EPISODE_ID, "p_job_type": "audio", "p_max_attempts": 1},
+            ).execute()
+            cfg = WorkerConfig(
+                supabase_url="https://example.supabase.co",
+                supabase_secret_key="sb_secret_dummy_test_key_123456",
+                worker_id="worker-marika-ts-bounds",
+                poll_interval_sec=0.05,
+                heartbeat_interval_sec=0.05,
+                temp_root=Path(tmp) / "work_ts_bounds",
+            )
+            disp = JobDispatcher(register_default_stubs=True)
+            disp.register(
+                "audio",
+                create_marika_audio_handler(
+                    fake,
+                    cfg,
+                    # _valid_tts_chunks() ends at 1.0s, while FFprobe reports 0.4s -> must fail!
+                    communicate_factory=lambda **_kw: _FakeEdgeCommunicate(
+                        _valid_tts_chunks()
+                    ),
+                    subprocess_runner=_make_fake_subprocess_runner(ffprobe_duration=0.4),
+                ),
+            )
+            poller = WorkerPoller(cfg, WorkerQueueClient(fake), disp)
+            poller.poll_once()
+            self.assertEqual(fake.jobs[0]["status"], "failed")
+            self.assertIsNone(fake.episodes[EPISODE_ID]["audio_url"])
+            self.assertEqual(fake.storage.uploads, {})
+
+    def test_15_edge_tts_adapter_compatibility_and_error_handling(self) -> None:
+        recorded: list[dict[str, Any]] = []
+
+        def ok_factory(**kwargs: Any) -> _FakeEdgeCommunicate:
+            recorded.append(dict(kwargs))
+            return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+        adapter = EdgeTtsAdapter(communicate_factory=ok_factory)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            identity = resolve_provider_voice_identity("distriklol", provider_name="edge_tts")
+            out_path = Path(tmp) / "vo_adapter.mp3"
+            res = adapter.synthesize(
+                TtsSynthesisRequest(
+                    script_text="Di distrik ini Kiko beli es teh.",
+                    output_path=out_path,
+                    voice_identity=identity,
+                    timeout_sec=30.0,
+                )
+            )
+            self.assertEqual(res.provider_name, "edge_tts")
+            self.assertEqual(res.voice_id, "id-ID-ArdiNeural")
+            self.assertEqual(res.audio_path, out_path)
+            self.assertEqual(len(res.timestamps), 3)
+            self.assertEqual(recorded[0]["rate"], "+8%")
+            self.assertEqual(recorded[0]["pitch"], "+2Hz")
+            self.assertEqual(recorded[0]["boundary"], "WordBoundary")
+
+            # Error handling: empty script -> PermanentJobError
+            with self.assertRaises(PermanentJobError):
+                adapter.synthesize(
+                    TtsSynthesisRequest(
+                        script_text="   ",
+                        output_path=Path(tmp) / "empty_script.mp3",
+                        voice_identity=identity,
+                    )
+                )
+
+            # Error handling: provider network error -> RetryableJobError
+            err_adapter = EdgeTtsAdapter(
+                communicate_factory=lambda **_kw: _FakeEdgeCommunicate(
+                    [], error=ConnectionError("upstream reset")
+                )
+            )
+            with self.assertRaises(RetryableJobError):
+                err_adapter.synthesize(
+                    TtsSynthesisRequest(
+                        script_text="Tes error jaringan.",
+                        output_path=Path(tmp) / "net_err.mp3",
+                        voice_identity=identity,
+                    )
+                )
+
+            # Error handling: timeout -> JobTimeoutError
+            slow_adapter = EdgeTtsAdapter(
+                communicate_factory=lambda **_kw: _FakeEdgeCommunicate(
+                    _valid_tts_chunks(), delay=0.25
+                )
+            )
+            with self.assertRaises(JobTimeoutError):
+                slow_adapter.synthesize(
+                    TtsSynthesisRequest(
+                        script_text="Tes timeout.",
+                        output_path=Path(tmp) / "timeout.mp3",
+                        voice_identity=identity,
+                        timeout_sec=0.05,
+                    )
+                )
 
 
 if __name__ == "__main__":

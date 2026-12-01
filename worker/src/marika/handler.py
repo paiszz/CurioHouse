@@ -15,16 +15,23 @@ from worker.src.marika.ffmpeg_audio import (
     probe_audio,
     process_and_mix_audio,
 )
+from worker.src.marika.providers import (
+    EDGE_TTS_PROVIDER_NAME,
+    EdgeTtsAdapter,
+    TtsProviderRegistry,
+    TtsSynthesisRequest,
+    validate_synthesis_result,
+)
 from worker.src.marika.storage_repo import (
     fetch_episode_audio_input,
     update_episode_audio_url,
     upload_private_media_file,
 )
-from worker.src.marika.tts import (
-    CommunicateFactory,
-    synthesize_voiceover_edge_tts,
+from worker.src.marika.tts import CommunicateFactory
+from worker.src.marika.voice_profiles import (
+    CHANNEL_DEFAULT_PROVIDERS,
+    resolve_provider_voice_identity,
 )
-from worker.src.marika.voice_profiles import resolve_voice_profile
 from worker.src.temp_storage import build_media_storage_key, safe_resolve_child_path
 
 
@@ -58,8 +65,18 @@ def create_marika_audio_handler(
     *,
     communicate_factory: CommunicateFactory | None = None,
     subprocess_runner: SubprocessRunner = subprocess.run,
+    provider_registry: TtsProviderRegistry | None = None,
 ) -> JobHandler:
     """Builds the production `audio` job handler for Marika Audio Engine."""
+    registry = provider_registry or TtsProviderRegistry(
+        adapters={
+            EDGE_TTS_PROVIDER_NAME: EdgeTtsAdapter(
+                communicate_factory=communicate_factory
+            )
+        },
+        channel_providers=CHANNEL_DEFAULT_PROVIDERS,
+        default_provider=EDGE_TTS_PROVIDER_NAME,
+    )
 
     def handle_audio_job(ctx: JobExecutionContext) -> dict[str, Any]:
         _assert_lease_active(ctx)
@@ -70,41 +87,49 @@ def create_marika_audio_handler(
         final_audio_path = safe_resolve_child_path(ctx.work_dir, "final_audio.mp3")
         timestamps_path = safe_resolve_child_path(ctx.work_dir, "timestamps.json")
 
-        # 1. Resolve validated per-channel voice profile (never overridden by untrusted payload)
-        voice_profile = resolve_voice_profile(
-            ep_input.channel_slug,
-            voice_id_override=ep_input.voice_id,
-            strict_channel=True,
+        # 1. Pilih adapter TTS & identitas suara tervalidasi per channel (kebal payload client)
+        adapter = registry.resolve_adapter_for_channel(ep_input.channel_slug)
+        voice_identity = adapter.validate_config(
+            resolve_provider_voice_identity(
+                ep_input.channel_slug,
+                provider_name=adapter.name,
+                legacy_db_voice_id=ep_input.voice_id,
+                strict_channel=True,
+            )
         )
 
-        # 2. Edge-TTS synthesis (voiceover MP3 + WordBoundary events)
+        # 2. Sintesis TTS melalui adapter terstandarisasi (produksi tetap Edge-TTS)
         _assert_lease_active(ctx)
         ctx.log(
-            f"Synthesizing Edge-TTS voiceover ({voice_profile.voice}, "
-            f"rate={voice_profile.rate}, pitch={voice_profile.pitch})..."
+            f"Synthesizing {adapter.name} voiceover ({voice_identity.voice_id}, "
+            f"rate={voice_identity.rate}, pitch={voice_identity.pitch})..."
         )
-        tts_res = synthesize_voiceover_edge_tts(
-            script_text=ep_input.selected_script,
-            output_path=voiceover_path,
-            voice_id=voice_profile.voice,
-            rate=voice_profile.rate,
-            pitch=voice_profile.pitch,
-            timeout_sec=min(120.0, config.job_timeout_sec * 0.5),
-            communicate_factory=communicate_factory,
+        tts_res = adapter.synthesize(
+            TtsSynthesisRequest(
+                script_text=ep_input.selected_script,
+                output_path=voiceover_path,
+                voice_identity=voice_identity,
+                timeout_sec=min(120.0, config.job_timeout_sec * 0.5),
+            )
         )
 
-        # 2. Validate raw voiceover with FFprobe
+        # 3. Validate raw voiceover with FFprobe & verify timestamps against actual audio duration
         _assert_lease_active(ctx)
         vo_meta = probe_audio(
-            tts_res.voiceover_path,
+            tts_res.audio_path,
             ffprobe_bin=config.ffprobe_bin,
             runner=subprocess_runner,
+        )
+        validate_synthesis_result(
+            tts_res,
+            require_word_timestamps=adapter.capabilities.supports_word_timestamps,
+            max_audio_duration_sec=vo_meta.duration_sec,
         )
         ctx.log(
             f"Voiceover validated: {vo_meta.duration_sec}s, {len(tts_res.timestamps)} word boundaries."
         )
 
-        # 3. Optional SFX resolution + FFmpeg normalization / mixing
+        # 4. Optional SFX resolution + FFmpeg normalization / mixing
         sfx_path = _resolve_optional_sfx_path(
             ctx.job.payload_json,
             config.sfx_assets_dir,
@@ -200,7 +225,8 @@ def create_marika_audio_handler(
             "voiceoverUrl": voiceover_uri,
             "timestampsUrl": timestamps_uri,
             "voiceId": tts_res.voice_id,
-            "voiceProfile": voice_profile.to_dict(),
+            "providerName": tts_res.provider_name,
+            "voiceProfile": voice_identity.to_dict(),
             "durationSec": final_meta.duration_sec,
             "voiceoverDurationSec": vo_meta.duration_sec,
             "wordCount": len(tts_res.timestamps),

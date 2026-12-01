@@ -164,3 +164,61 @@ def resolve_voice_profile(
             profile_id=base.profile_id,
         )
     )
+
+
+# Konfigurasi default provider per channel (Step 2A: seluruh channel tetap memakai `edge_tts`).
+CHANNEL_DEFAULT_PROVIDERS: dict[str, str] = {
+    "distriklol": "edge_tts",
+    "lunavault": "edge_tts",
+}
+
+
+def resolve_provider_voice_identity(
+    channel_slug: Any,
+    *,
+    provider_name: str = "edge_tts",
+    legacy_db_voice_id: str | None = None,
+    strict_channel: bool = True,
+):
+    """Menghasilkan `ProviderVoiceIdentity` terikat-provider untuk satu channel.
+
+    Aturan isolasi `channels.voice_id`:
+    - `legacy_db_voice_id` (dari kolom `channels.voice_id` di DB) HANYA digunakan
+      ketika `provider_name == "edge_tts"` agar tidak menimpa identitas suara milik
+      provider alternatif pada tahap mendatang.
+    """
+    from worker.src.marika.providers.base import ProviderVoiceIdentity
+
+    clean_provider = (
+        provider_name.strip().lower() if isinstance(provider_name, str) else ""
+    )
+    if not clean_provider:
+        raise PermanentJobError("Invalid TTS provider_name: expected non-empty string.")
+
+    # Hanya teruskan `channels.voice_id` legacy untuk jalur Edge-TTS.
+    scoped_voice_override = (
+        legacy_db_voice_id if clean_provider == "edge_tts" else None
+    )
+    profile = resolve_voice_profile(
+        channel_slug,
+        voice_id_override=scoped_voice_override,
+        strict_channel=strict_channel,
+    )
+    clean_slug = (
+        validate_marika_channel_slug(channel_slug)
+        if strict_channel
+        else (
+            channel_slug.strip().lower()
+            if isinstance(channel_slug, str) and channel_slug.strip()
+            else "unknown"
+        )
+    )
+    return ProviderVoiceIdentity(
+        channel_slug=clean_slug,
+        provider_name=clean_provider,
+        voice_id=profile.voice,
+        rate=profile.rate,
+        pitch=profile.pitch,
+        profile_id=profile.profile_id,
+        metadata={"source": "channel_voice_profiles"},
+    )
