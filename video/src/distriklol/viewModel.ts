@@ -14,9 +14,9 @@ import {
   type RenderProps,
 } from "../contracts";
 import {
-  evaluateCameraMotion,
-  type CameraTransformState,
-} from "../shared/camera";
+  evaluateDistriklolCamera,
+} from "./camera/evaluator";
+import type { DistriklolCameraState } from "./camera/types";
 import {
   resolveActiveWordAtFrame,
   type ActiveWordResolution,
@@ -60,7 +60,7 @@ export type DistriklolFrameViewModel = {
   totalFrames: number;
   fps: number;
   timelineState: ResolvedTimelineFrame;
-  cameraTransform: CameraTransformState;
+  cameraState: DistriklolCameraState;
   locationMatch: DistriklolLocationMatch;
   character: DistriklolCharacterState;
   puppetMotion: PuppetMotionState;
@@ -120,10 +120,14 @@ export function buildDistriklolFrameViewModel(
   const timelineState = resolveTimelineAtFrame(safeProps.timeline, frame, fps);
   const activeScene = timelineState.scene;
 
-  const cameraTransform = evaluateCameraMotion(
-    activeScene?.camera,
-    timelineState.sceneProgress
-  );
+  const cameraState = evaluateDistriklolCamera({
+    frame,
+    fps,
+    sceneDurationSec: activeScene?.durationSec ?? 0,
+    sceneStartSec: activeScene?.startSec ?? 0,
+    sceneProgress: timelineState.sceneProgress,
+    legacyCamera: activeScene?.camera,
+  });
 
   const locationMatch = matchDistriklolLocation(activeScene?.location);
 
@@ -178,7 +182,7 @@ export function buildDistriklolFrameViewModel(
     totalFrames,
     fps,
     timelineState,
-    cameraTransform,
+    cameraState,
     locationMatch,
     character,
     puppetMotion,

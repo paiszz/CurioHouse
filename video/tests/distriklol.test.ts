@@ -587,3 +587,35 @@ test("step2c: active subtitle word respects exact frame boundaries (before, acti
   // After last word (ends 4.7s -> frame 150 = 5.0s)
   assert.equal(buildDistriklolFrameViewModel(props, 150, 30).subtitle.activeWordText, null);
 });
+
+test("phase3.9-step2: viewModel drives unified rig3D and puppet25D from evaluateDistriklolCamera while preserving puppetMotion", () => {
+  const props = makeDistriklolProps();
+  props.timeline[0].camera = "Close-Up";
+  props.timeline[1].camera = "Wide Shot";
+  const vmClose = buildDistriklolFrameViewModel(props, 30, 30); // t=1.0s (Scene 0: Close-Up)
+  const vmWide = buildDistriklolFrameViewModel(props, 90, 30); // t=3.0s (Scene 1: Wide Shot)
+
+  assert.equal(vmClose.cameraState.activePreset, "close_up");
+  assert.equal(vmWide.cameraState.activePreset, "wide_shot");
+
+  // rig3D and puppet25D move coherently from the single evaluator
+  assert.ok(vmClose.cameraState.puppet25D.scale > vmWide.cameraState.puppet25D.scale);
+  assert.ok(vmClose.cameraState.rig3D.position[2] < vmWide.cameraState.rig3D.position[2]);
+  assert.ok(vmClose.cameraState.puppet25D.cssTransform.includes("scale("));
+
+  // Existing puppetMotion (breathing / speech bobbing / shadow) remains intact
+  assert.ok(vmClose.puppetMotion.cssTransform.includes("translate3d("));
+  assert.ok(Number.isFinite(vmClose.puppetMotion.shadowScaleX));
+  assert.ok(Number.isFinite(vmClose.puppetMotion.shadowOpacity));
+
+  // New camera string presets resolve via legacyCamera without requiring cameraPlan
+  const snapProps = makeDistriklolProps();
+  snapProps.timeline[0].camera = "Snap Zoom";
+  snapProps.timeline[1].camera = "Off Center Left";
+  const vmSnapHold = buildDistriklolFrameViewModel(snapProps, 45, 30);
+  const vmOffLeft = buildDistriklolFrameViewModel(snapProps, 90, 30);
+  assert.equal(vmSnapHold.cameraState.activePreset, "snap_zoom_in");
+  assert.equal(vmSnapHold.cameraState.isHolding, true);
+  assert.equal(vmOffLeft.cameraState.activePreset, "off_center_left");
+  assert.ok(vmOffLeft.cameraState.puppet25D.translateXPx < -90);
+});

@@ -39,13 +39,12 @@ export const DistriklolComposition: React.FC<RenderProps> = (props) => {
       {/* Validated local audio via staticFile() */}
       {vm.audioFileName ? <Audio src={staticFile(vm.audioFileName)} /> : null}
 
-      {/* Layer 1: 3D Stylized Low-Poly World + Ground Contact Shadow */}
+      {/* Layer 1: 3D Stylized Low-Poly World + Deterministic 3D Camera Rig */}
       <DistriklolScene3D
         width={width}
         height={height}
         locationMatch={vm.locationMatch}
-        cameraTransform={vm.cameraTransform}
-        puppetMotion={vm.puppetMotion}
+        rig3D={vm.cameraState.rig3D}
       />
 
       {/* Layer 2: Subtle lower readability scrim behind comedy subtitles */}
@@ -58,10 +57,11 @@ export const DistriklolComposition: React.FC<RenderProps> = (props) => {
         }}
       />
 
-      {/* Layer 3: 2D Cartoon Cutout Puppet (Kiko, Bara, Pak Kumis + accessory) */}
+      {/* Layer 3: 2D Cartoon Cutout Puppet coupled to 2.5D camera framing */}
       <CharacterPuppetLayer
         character={vm.character}
         puppetMotion={vm.puppetMotion}
+        puppet25D={vm.cameraState.puppet25D}
       />
 
       {/* Layer 4: Minimal Distriklol Top HUD */}

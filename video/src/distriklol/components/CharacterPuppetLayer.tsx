@@ -1,11 +1,13 @@
 import React from "react";
 import { Img, staticFile } from "remotion";
+import type { DistriklolPuppet25DState } from "../camera/types";
 import type { PuppetMotionState } from "../puppetMotion";
 import type { DistriklolCharacterState } from "../viewModel";
 
 export type CharacterPuppetLayerProps = {
   character: DistriklolCharacterState;
   puppetMotion: PuppetMotionState;
+  puppet25D: DistriklolPuppet25DState;
 };
 
 /**
@@ -26,6 +28,7 @@ export const DISTRIKLOL_CHARACTER_BOTTOM_PX = 310;
 export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
   character,
   puppetMotion,
+  puppet25D,
 }) => {
   const safeW =
     typeof character.width === "number" && character.width > 0
@@ -61,36 +64,50 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
         zIndex: 20,
       }}
     >
-      {/* Subtle feathered ground ambient shadow anchored directly at the shoes
-          (outside the puppet bounce transform so it stays planted on the floor
-          across every camera preset without creating a hard double oval). */}
-      <div
-        style={{
-          position: "absolute",
-          bottom: 18,
-          width: 340,
-          height: 52,
-          borderRadius: "50%",
-          background:
-            "radial-gradient(ellipse at center, rgba(15, 23, 42, 0.18) 0%, rgba(15, 23, 42, 0.07) 52%, rgba(15, 23, 42, 0) 76%)",
-          transform: `scaleX(${safeShadowScaleX})`,
-          opacity: safeShadowOpacity,
-          pointerEvents: "none",
-        }}
-      />
-
+      {/* Camera-coupled 2.5D grounded stage: moves and scales both character and
+          ground contact shadow coherently with `rig3D` around the feet pivot. */}
       <div
         style={{
           position: "relative",
           width: displayWidth,
           height: displayHeight,
-          transform: puppetMotion.cssTransform,
+          transform: puppet25D.cssTransform,
           transformOrigin: "50% 94%",
           display: "flex",
           alignItems: "flex-end",
           justifyContent: "center",
         }}
       >
+        {/* Subtle feathered ground ambient shadow anchored directly at the shoes
+            (inside the 2.5D camera stage, outside the puppet bounce transform so
+            it stays planted on the floor across every camera preset and bounce). */}
+        <div
+          style={{
+            position: "absolute",
+            bottom: 18,
+            width: 340,
+            height: 52,
+            borderRadius: "50%",
+            background:
+              "radial-gradient(ellipse at center, rgba(15, 23, 42, 0.18) 0%, rgba(15, 23, 42, 0.07) 52%, rgba(15, 23, 42, 0) 76%)",
+            transform: `scaleX(${safeShadowScaleX})`,
+            opacity: safeShadowOpacity,
+            pointerEvents: "none",
+          }}
+        />
+
+        <div
+          style={{
+            position: "relative",
+            width: displayWidth,
+            height: displayHeight,
+            transform: puppetMotion.cssTransform,
+            transformOrigin: "50% 94%",
+            display: "flex",
+            alignItems: "flex-end",
+            justifyContent: "center",
+          }}
+        >
         {character.characterPublicPath ? (
           <Img
             src={staticFile(character.characterPublicPath)}
@@ -137,6 +154,7 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
             }}
           />
         ) : null}
+        </div>
       </div>
     </div>
   );

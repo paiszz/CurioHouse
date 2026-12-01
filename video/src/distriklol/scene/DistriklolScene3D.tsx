@@ -1,13 +1,12 @@
-import React, { useLayoutEffect, useMemo } from "react";
+import React, { useLayoutEffect } from "react";
 import { ThreeCanvas } from "@remotion/three";
 import { useThree } from "@react-three/fiber";
 import * as THREE from "three";
-import type { CameraTransformState } from "../../shared/camera";
+import type { DistriklolRig3DState } from "../camera/types";
 import type {
   DistriklolEnvironmentId,
   DistriklolLocationMatch,
 } from "../locationMatcher";
-import type { PuppetMotionState } from "../puppetMotion";
 import { GuardPostEnv } from "./environments/GuardPostEnv";
 import { HouseYardEnv } from "./environments/HouseYardEnv";
 import { LivingRoomEnv } from "./environments/LivingRoomEnv";
@@ -18,7 +17,6 @@ import {
   BASE_CAMERA_POSITION,
   MAX_SHADOW_MAP_SIZE,
   THREE_CANVAS_DPR,
-  computeDistriklolCameraRig,
   resolveSafeEnvironmentId,
 } from "./sceneConfig";
 
@@ -26,35 +24,30 @@ export type DistriklolScene3DProps = {
   width: number;
   height: number;
   locationMatch: DistriklolLocationMatch;
-  cameraTransform: CameraTransformState;
-  puppetMotion?: PuppetMotionState;
+  rig3D: DistriklolRig3DState;
 };
 
 type CameraRigControllerProps = {
-  cameraTransform: CameraTransformState;
+  rig3D: DistriklolRig3DState;
 };
 
 /**
  * Deterministic frame-driven camera controller.
- * Applies `computeDistriklolCameraRig()` synchronously without `useFrame()` delta time.
+ * Applies `rig3D` from `evaluateDistriklolCamera()` synchronously without `useFrame()` delta time.
  */
 const CameraRigController: React.FC<CameraRigControllerProps> = ({
-  cameraTransform,
+  rig3D,
 }) => {
   const camera = useThree((state) => state.camera);
-  const rig = useMemo(
-    () => computeDistriklolCameraRig(cameraTransform),
-    [cameraTransform]
-  );
 
   useLayoutEffect(() => {
-    camera.position.set(rig.position[0], rig.position[1], rig.position[2]);
-    camera.lookAt(rig.lookAt[0], rig.lookAt[1], rig.lookAt[2]);
-    if (camera instanceof THREE.PerspectiveCamera && camera.fov !== rig.fov) {
-      camera.fov = rig.fov;
+    camera.position.set(rig3D.position[0], rig3D.position[1], rig3D.position[2]);
+    camera.lookAt(rig3D.lookAt[0], rig3D.lookAt[1], rig3D.lookAt[2]);
+    if (camera instanceof THREE.PerspectiveCamera && camera.fov !== rig3D.fov) {
+      camera.fov = rig3D.fov;
       camera.updateProjectionMatrix();
     }
-  }, [camera, rig]);
+  }, [camera, rig3D]);
 
   return null;
 };
@@ -91,7 +84,7 @@ export const DistriklolScene3D: React.FC<DistriklolScene3DProps> = ({
   width,
   height,
   locationMatch,
-  cameraTransform,
+  rig3D,
 }) => {
   const safeEnvId = resolveSafeEnvironmentId(locationMatch?.environmentId);
   const skyColor = locationMatch?.theme?.skyColor ?? "#D2EBFF";
@@ -121,7 +114,7 @@ export const DistriklolScene3D: React.FC<DistriklolScene3DProps> = ({
       <color attach="background" args={[skyColor]} />
       <fog attach="fog" args={[skyColor, 14, 34]} />
 
-      <CameraRigController cameraTransform={cameraTransform} />
+      <CameraRigController rig3D={rig3D} />
 
       {/* Lighting: 1 ambient + 1 shadow-casting directional light */}
       <ambientLight intensity={ambientIntensity} />
