@@ -24,6 +24,9 @@ from worker.src.ekko.contracts import (
     DEFAULT_VIDEO_FPS,
     DEFAULT_VIDEO_HEIGHT,
     DEFAULT_VIDEO_WIDTH,
+    NormalizedSceneTimelineItem,
+    StoryboardScene,
+    _sanitize_camera_plan,
     build_render_props,
     normalize_scene_timeline,
     parse_canonical_storage_uri,
@@ -979,6 +982,363 @@ class EkkoContractsTests(unittest.TestCase):
                     work_dir=Path(tmp),
                     subprocess_runner=_fake_audio_ffprobe_runner(),
                 )
+
+    # =========================================================================
+    # 6. Phase 3.9 Step 4B — Worker cameraPlan Sanitization, Isolation & Passthrough
+    # =========================================================================
+
+    def test_12_camera_plan_sanitizer_rules(self) -> None:
+        # 1. Valid full cameraPlan (all 9 canonical keys + 2 valid subBeats)
+        valid_raw: dict[str, Any] = {
+            "preset": "snap_zoom_in",
+            "shotType": "reaction",
+            "target": "character_face",
+            "movementDurationSec": 0.45,
+            "easing": "snap_out",
+            "holdRatio": 0.72,
+            "characterFraming": "center",
+            "transition": "punch_cut",
+            "subBeats": [
+                {"atProgress": 0.35, "preset": "reaction_shake", "durationSec": 0.4},
+                {"atProgress": 0.75, "preset": "close_up", "durationSec": 10.0},
+            ],
+        }
+        self.assertEqual(_sanitize_camera_plan(valid_raw), valid_raw)
+
+        # 2. Invalid root types -> None (never raises)
+        for bad_root in (None, "snap_zoom_in", 42, 3.14, True, False, [], [{"preset": "static"}]):
+            self.assertIsNone(_sanitize_camera_plan(bad_root))
+
+        # 3. Unknown extra fields & unknown enums dropped per-field; valid siblings preserved
+        mixed = _sanitize_camera_plan(
+            {
+                "preset": "orbit_360_unknown",
+                "shotType": "close_up",
+                "target": "ceiling_fan",
+                "easing": "bounce_extreme",
+                "characterFraming": "upside_down",
+                "transition": "star_wipe",
+                "lensFlare": True,
+                "extraNested": {"foo": "bar"},
+                "holdRatio": 0.5,
+            }
+        )
+        self.assertEqual(mixed, {"shotType": "close_up", "holdRatio": 0.5})
+
+        # 4. Booleans as numbers, NaN, +Inf, -Inf rejected
+        non_finite = _sanitize_camera_plan(
+            {
+                "preset": "medium_shot",
+                "movementDurationSec": True,
+                "holdRatio": False,
+                "subBeats": [
+                    {"atProgress": True, "preset": "close_up"},
+                    {"atProgress": math.nan, "preset": "close_up"},
+                    {"atProgress": math.inf, "preset": "close_up"},
+                    {"atProgress": -math.inf, "preset": "close_up"},
+                ],
+            }
+        )
+        self.assertEqual(non_finite, {"preset": "medium_shot"})
+
+        for bad_num in (math.nan, math.inf, -math.inf, True, False, "0.5"):
+            self.assertEqual(
+                _sanitize_camera_plan(
+                    {
+                        "preset": "static",
+                        "movementDurationSec": bad_num,
+                        "holdRatio": bad_num,
+                    }
+                ),
+                {"preset": "static"},
+            )
+
+        # 5. holdRatio clamping (< 0 -> 0.0, > 1 -> 1.0)
+        self.assertEqual(_sanitize_camera_plan({"holdRatio": -0.5}), {"holdRatio": 0.0})
+        self.assertEqual(_sanitize_camera_plan({"holdRatio": 1.75}), {"holdRatio": 1.0})
+
+        # 6. movementDurationSec bounds (0, negative, > 10 dropped; 0 < v <= 10 kept)
+        for bad_dur in (0, 0.0, -1.25, 10.0001, 25.0):
+            self.assertIsNone(_sanitize_camera_plan({"movementDurationSec": bad_dur}))
+        self.assertEqual(
+            _sanitize_camera_plan({"movementDurationSec": 10.0}),
+            {"movementDurationSec": 10.0},
+        )
+
+        # 7. subBeats: max 2 valid items, skips corrupt items in between, clamps atProgress,
+        #    and drops invalid subBeats.durationSec without losing the valid sub-beat
+        sub_beats_res = _sanitize_camera_plan(
+            {
+                "subBeats": [
+                    "not-a-dict",
+                    {"atProgress": -0.2, "preset": "pan_left", "durationSec": -1.0, "extra": 1},
+                    {"atProgress": 0.4, "preset": "invalid_preset"},
+                    {"atProgress": 1.8, "preset": "snap_zoom_in", "durationSec": 0.35},
+                    {"atProgress": 0.9, "preset": "wide_shot", "durationSec": 0.5},
+                ]
+            }
+        )
+        self.assertEqual(
+            sub_beats_res,
+            {
+                "subBeats": [
+                    {"atProgress": 0.0, "preset": "pan_left"},
+                    {"atProgress": 1.0, "preset": "snap_zoom_in", "durationSec": 0.35},
+                ]
+            },
+        )
+
+        # subBeats with invalid durationSec values (>10, 0, bool, NaN) drop only durationSec
+        sub_dur_res = _sanitize_camera_plan(
+            {
+                "subBeats": [
+                    {"atProgress": 0.2, "preset": "close_up", "durationSec": 12.0},
+                    {"atProgress": 0.6, "preset": "wide_shot", "durationSec": True},
+                ]
+            }
+        )
+        self.assertEqual(
+            sub_dur_res,
+            {
+                "subBeats": [
+                    {"atProgress": 0.2, "preset": "close_up"},
+                    {"atProgress": 0.6, "preset": "wide_shot"},
+                ]
+            },
+        )
+
+        # 8. Empty result returns None
+        self.assertIsNone(_sanitize_camera_plan({}))
+        self.assertIsNone(
+            _sanitize_camera_plan(
+                {
+                    "preset": "unknown",
+                    "movementDurationSec": 0,
+                    "holdRatio": math.nan,
+                    "unknownKey": "abc",
+                    "subBeats": [{"atProgress": 0.5, "preset": "unknown"}],
+                }
+            )
+        )
+
+    def test_13_camera_plan_backward_compatibility(self) -> None:
+        # 1. Legacy positional & keyword constructors still work with default camera_plan=None
+        pos_scene = StoryboardScene(
+            0, "00:00-00:03", 3.0, "Warung", "Kiko", "datar", "Static", "HALO"
+        )
+        self.assertIsNone(pos_scene.camera_plan)
+        self.assertNotIn("cameraPlan", pos_scene.to_dict())
+
+        pos_tl = NormalizedSceneTimelineItem(
+            0, 0.0, 3.0, 3.0, 3.0, "00:00-00:03", "Warung", "Kiko", "datar", "Static", "HALO"
+        )
+        self.assertIsNone(pos_tl.camera_plan)
+        self.assertNotIn("cameraPlan", pos_tl.to_dict())
+
+        # 2. Legacy storyboard without cameraPlan keeps exact legacy shape & schemaVersion=1
+        audio_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{EPISODE_ID}/audio/final_audio.mp3"
+        ep_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="distriklol",
+            episode_number=7,
+            status="rendering",
+            audio_url=audio_uri,
+            storyboard_json=_sample_storyboard(),
+        )
+        timeline = normalize_scene_timeline(ep_input.storyboard, 10.0)
+        ts_doc = validate_timestamps_document(
+            _sample_timestamps_doc(),
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            props = build_render_props(
+                episode_input=ep_input,
+                normalized_timeline=timeline,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=ts_doc,
+            )
+        self.assertEqual(props["schemaVersion"], 1)
+        for sb_item in props["storyboard"]:
+            self.assertNotIn("cameraPlan", sb_item)
+        for tl_item in props["timeline"]:
+            self.assertNotIn("cameraPlan", tl_item)
+
+        # 3. Malformed cameraPlan on a valid 7-field storyboard must NOT fail validation
+        raw_malformed = _sample_storyboard()
+        raw_malformed[0]["cameraPlan"] = ["not-an-object"]
+        raw_malformed[1]["cameraPlan"] = {"preset": "bad", "movementDurationSec": -99}
+        raw_malformed[2]["cameraPlan"] = None
+        scenes = validate_storyboard(raw_malformed, channel_slug="distriklol")
+        self.assertEqual(len(scenes), 3)
+        self.assertTrue(all(s.camera_plan is None for s in scenes))
+
+    def test_14_camera_plan_channel_isolation(self) -> None:
+        raw_with_plan = _sample_storyboard()
+        raw_with_plan[0]["cameraPlan"] = {
+            "preset": "snap_zoom_in",
+            "easing": "snap_out",
+            "holdRatio": 0.7,
+        }
+
+        # 1. Production Distriklol (even with mixed casing/whitespace) retains sanitized cameraPlan
+        distrik_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{EPISODE_ID}/audio/final_audio.mp3"
+        distrik_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="  DISTRIKLOL ",
+            episode_number=8,
+            status="rendering",
+            audio_url=distrik_uri,
+            storyboard_json=raw_with_plan,
+        )
+        self.assertEqual(
+            distrik_input.storyboard[0].camera_plan,
+            {"preset": "snap_zoom_in", "easing": "snap_out", "holdRatio": 0.7},
+        )
+
+        # 2. Production LunaVault with injected cameraPlan MUST strip it completely
+        luna_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/lunavault/{EPISODE_ID}/audio/final_audio.mp3"
+        luna_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="LunaVault",
+            episode_number=9,
+            status="rendering",
+            audio_url=luna_uri,
+            storyboard_json=raw_with_plan,
+        )
+        self.assertTrue(all(s.camera_plan is None for s in luna_input.storyboard))
+        luna_tl = normalize_scene_timeline(luna_input.storyboard, 10.0)
+        self.assertTrue(all(s.camera_plan is None for s in luna_tl))
+        luna_ts = validate_timestamps_document(
+            _sample_timestamps_doc(channel_slug="lunavault"),
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="lunavault",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            luna_props = build_render_props(
+                episode_input=luna_input,
+                normalized_timeline=luna_tl,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=luna_ts,
+            )
+        for item in luna_props["storyboard"]:
+            self.assertNotIn("cameraPlan", item)
+        for item in luna_props["timeline"]:
+            self.assertNotIn("cameraPlan", item)
+
+        # 3. Direct unit-level validate_storyboard(raw) with channel_slug=None retains sanitized cameraPlan
+        unit_scenes = validate_storyboard(raw_with_plan)
+        self.assertEqual(
+            unit_scenes[0].camera_plan,
+            {"preset": "snap_zoom_in", "easing": "snap_out", "holdRatio": 0.7},
+        )
+
+        # 4. Direct validate_storyboard with invalid channel_slug rejects via shared helper
+        with self.assertRaises(PermanentJobError):
+            validate_storyboard(raw_with_plan, channel_slug="unknown_channel")
+
+    def test_15_camera_plan_passthrough_and_serialize_allow_nan_false(self) -> None:
+        raw_sb = _sample_storyboard()
+        raw_sb[0]["cameraPlan"] = {
+            "preset": "snap_zoom_in",
+            "shotType": "reaction",
+            "target": "character_face",
+            "movementDurationSec": 0.4,
+            "easing": "snap_out",
+            "holdRatio": 1.25,  # clamped -> 1.0
+            "characterFraming": "left",
+            "transition": "punch_cut",
+            "unknownField": "dropped",
+            "subBeats": [
+                {"atProgress": 0.55, "preset": "reaction_shake", "durationSec": 0.35},
+                {"atProgress": 0.85, "preset": "close_up"},
+                {"atProgress": 0.95, "preset": "wide_shot"},  # 3rd dropped (max 2)
+            ],
+        }
+        raw_sb[1]["cameraPlan"] = {
+            "preset": "off_center_left",
+            "movementDurationSec": math.nan,
+            "holdRatio": math.inf,
+            "subBeats": [{"atProgress": -math.inf, "preset": "close_up"}],
+        }
+        # Scene 2 intentionally has no cameraPlan
+
+        audio_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{EPISODE_ID}/audio/final_audio.mp3"
+        ep_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="distriklol",
+            episode_number=10,
+            status="rendering",
+            audio_url=audio_uri,
+            storyboard_json=raw_sb,
+        )
+
+        expected_s0_plan = {
+            "preset": "snap_zoom_in",
+            "shotType": "reaction",
+            "target": "character_face",
+            "movementDurationSec": 0.4,
+            "easing": "snap_out",
+            "holdRatio": 1.0,
+            "characterFraming": "left",
+            "transition": "punch_cut",
+            "subBeats": [
+                {"atProgress": 0.55, "preset": "reaction_shake", "durationSec": 0.35},
+                {"atProgress": 0.85, "preset": "close_up"},
+            ],
+        }
+        expected_s1_plan = {"preset": "off_center_left"}
+
+        # 1. Present on StoryboardScene
+        self.assertEqual(ep_input.storyboard[0].camera_plan, expected_s0_plan)
+        self.assertEqual(ep_input.storyboard[1].camera_plan, expected_s1_plan)
+        self.assertIsNone(ep_input.storyboard[2].camera_plan)
+
+        # 2. Forwarded to NormalizedSceneTimelineItem
+        timeline = normalize_scene_timeline(ep_input.storyboard, 10.0)
+        self.assertEqual(timeline[0].camera_plan, expected_s0_plan)
+        self.assertEqual(timeline[1].camera_plan, expected_s1_plan)
+        self.assertIsNone(timeline[2].camera_plan)
+
+        # 3. Present in build_render_props() on both storyboard[i] and timeline[i],
+        #    and serializes cleanly with allow_nan=False
+        ts_doc = validate_timestamps_document(
+            _sample_timestamps_doc(),
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            props = build_render_props(
+                episode_input=ep_input,
+                normalized_timeline=timeline,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=ts_doc,
+            )
+            serialized = serialize_render_props(props)
+            parsed = json.loads(serialized)
+
+        self.assertEqual(parsed["schemaVersion"], 1)
+        self.assertEqual(parsed["storyboard"][0]["cameraPlan"], expected_s0_plan)
+        self.assertEqual(parsed["timeline"][0]["cameraPlan"], expected_s0_plan)
+        self.assertEqual(parsed["storyboard"][1]["cameraPlan"], expected_s1_plan)
+        self.assertEqual(parsed["timeline"][1]["cameraPlan"], expected_s1_plan)
+        self.assertNotIn("cameraPlan", parsed["storyboard"][2])
+        self.assertNotIn("cameraPlan", parsed["timeline"][2])
+
+        # Defensive copy check: mutating returned to_dict() does not mutate dataclass state
+        mutated = ep_input.storyboard[0].to_dict()
+        mutated["cameraPlan"]["preset"] = "static"
+        self.assertEqual(ep_input.storyboard[0].camera_plan["preset"], "snap_zoom_in")  # type: ignore[index]
 
 
 if __name__ == "__main__":

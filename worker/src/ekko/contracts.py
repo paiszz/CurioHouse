@@ -58,6 +58,132 @@ MAX_SCENE_DURATION_SEC = 120.0
 MAX_AUDIO_DURATION_SEC = 600.0
 MAX_SCENES = 200
 
+# Canonical Distriklol cameraPlan contract allowlists (mirroring
+# `video/src/distriklol/camera/types.ts` & `docs/BLUEPRINT.md` §10.4).
+_ALLOWED_CAMERA_PRESETS = frozenset(
+    {
+        "static",
+        "wide_shot",
+        "medium_shot",
+        "close_up",
+        "slow_zoom_in",
+        "slow_zoom_out",
+        "pan_left",
+        "pan_right",
+        "snap_zoom_in",
+        "reaction_shake",
+        "off_center_left",
+        "off_center_right",
+    }
+)
+_ALLOWED_CAMERA_SHOT_TYPES = frozenset({"wide", "medium", "close_up", "reaction"})
+_ALLOWED_CAMERA_TARGETS = frozenset(
+    {
+        "character_center",
+        "character_face",
+        "environment_wide",
+        "left_third",
+        "right_third",
+    }
+)
+_ALLOWED_CAMERA_EASINGS = frozenset(
+    {"linear", "ease_out_cubic", "ease_in_out_sine", "snap_out"}
+)
+_ALLOWED_CHARACTER_FRAMINGS = frozenset({"center", "left", "right"})
+_ALLOWED_CAMERA_TRANSITIONS = frozenset({"hard_cut", "punch_cut"})
+MAX_CAMERA_MOVEMENT_DURATION_SEC = 10.0
+MAX_CAMERA_SUB_BEATS = 2
+
+
+def _read_optional_finite_number(value: Any) -> float | None:
+    """Returns a finite float for real int/float values; rejects booleans, NaN, and Infinity."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _clone_camera_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
+    """Creates a defensive plain-dict copy of a sanitized `cameraPlan`."""
+    cloned: dict[str, Any] = {}
+    for key, val in plan.items():
+        if key == "subBeats" and isinstance(val, list):
+            cloned[key] = [dict(item) for item in val if isinstance(item, Mapping)]
+        else:
+            cloned[key] = val
+    return cloned
+
+
+def _sanitize_camera_plan(raw: Any) -> dict[str, Any] | None:
+    """Soft-sanitizes optional Distriklol `cameraPlan` without ever failing a valid storyboard.
+
+    Rules:
+    - Only plain Mapping objects are accepted at root (`None`, primitives, bool, list -> `None`).
+    - Whitelist fields strictly matching `DistriklolCameraPlan`; unknown keys are dropped.
+    - Unknown enum values are dropped per field rather than rejecting the scene.
+    - Numbers reject booleans, `NaN`, and `±Infinity`.
+    - `movementDurationSec` and `subBeats[i].durationSec`: finite, `0 < v <= 10.0`.
+    - `holdRatio` and `subBeats[i].atProgress`: finite, clamped to `[0.0, 1.0]`.
+    - `subBeats`: keeps up to `MAX_CAMERA_SUB_BEATS` (2) valid items, skipping malformed items.
+    - Returns `None` if empty after sanitization. Never raises `PermanentJobError`.
+    """
+    if not isinstance(raw, Mapping):
+        return None
+
+    sanitized: dict[str, Any] = {}
+
+    enum_fields: tuple[tuple[str, frozenset[str]], ...] = (
+        ("preset", _ALLOWED_CAMERA_PRESETS),
+        ("shotType", _ALLOWED_CAMERA_SHOT_TYPES),
+        ("target", _ALLOWED_CAMERA_TARGETS),
+        ("easing", _ALLOWED_CAMERA_EASINGS),
+        ("characterFraming", _ALLOWED_CHARACTER_FRAMINGS),
+        ("transition", _ALLOWED_CAMERA_TRANSITIONS),
+    )
+    for field_name, allowed in enum_fields:
+        val = raw.get(field_name)
+        if isinstance(val, str) and val in allowed:
+            sanitized[field_name] = val
+
+    move_dur = _read_optional_finite_number(raw.get("movementDurationSec"))
+    if move_dur is not None and 0.0 < move_dur <= MAX_CAMERA_MOVEMENT_DURATION_SEC:
+        sanitized["movementDurationSec"] = round(move_dur, 4)
+
+    hold_ratio = _read_optional_finite_number(raw.get("holdRatio"))
+    if hold_ratio is not None:
+        clamped_hold = min(1.0, max(0.0, hold_ratio))
+        sanitized["holdRatio"] = round(clamped_hold, 4)
+
+    raw_sub_beats = raw.get("subBeats")
+    if isinstance(raw_sub_beats, list):
+        valid_beats: list[dict[str, Any]] = []
+        for item in raw_sub_beats:
+            if len(valid_beats) >= MAX_CAMERA_SUB_BEATS:
+                break
+            if not isinstance(item, Mapping):
+                continue
+            sb_preset = item.get("preset")
+            if not isinstance(sb_preset, str) or sb_preset not in _ALLOWED_CAMERA_PRESETS:
+                continue
+            sb_at = _read_optional_finite_number(item.get("atProgress"))
+            if sb_at is None:
+                continue
+            clamped_at = round(min(1.0, max(0.0, sb_at)), 4)
+            beat: dict[str, Any] = {
+                "atProgress": clamped_at,
+                "preset": sb_preset,
+            }
+            sb_dur = _read_optional_finite_number(item.get("durationSec"))
+            if sb_dur is not None and 0.0 < sb_dur <= MAX_CAMERA_MOVEMENT_DURATION_SEC:
+                beat["durationSec"] = round(sb_dur, 4)
+            valid_beats.append(beat)
+        if valid_beats:
+            sanitized["subBeats"] = valid_beats
+
+    return sanitized if sanitized else None
+
 
 def _require_non_empty_str(value: Any, field_name: str, *, max_len: int = 2000) -> str:
     if not isinstance(value, str):
@@ -230,9 +356,10 @@ class StoryboardScene:
     expression_or_pose: str
     camera: str
     highlight_text: str
+    camera_plan: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "index": self.index,
             "timeRange": self.time_range,
             "durationSec": self.duration_sec,
@@ -242,6 +369,9 @@ class StoryboardScene:
             "camera": self.camera,
             "highlightText": self.highlight_text,
         }
+        if self.camera_plan is not None:
+            payload["cameraPlan"] = _clone_camera_plan(self.camera_plan)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -310,9 +440,10 @@ class NormalizedSceneTimelineItem:
     expression_or_pose: str
     camera: str
     highlight_text: str
+    camera_plan: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "sceneIndex": self.scene_index,
             "startSec": self.start_sec,
             "endSec": self.end_sec,
@@ -325,14 +456,35 @@ class NormalizedSceneTimelineItem:
             "camera": self.camera,
             "highlightText": self.highlight_text,
         }
+        if self.camera_plan is not None:
+            payload["cameraPlan"] = _clone_camera_plan(self.camera_plan)
+        return payload
 
 
-def validate_storyboard(raw_storyboard: Any) -> tuple[StoryboardScene, ...]:
+def validate_storyboard(
+    raw_storyboard: Any,
+    *,
+    channel_slug: str | None = None,
+) -> tuple[StoryboardScene, ...]:
     """Validates `episodes.storyboard_json` against Rohan's `RohanSceneItem` contract.
 
     Accepts either a list of scenes directly (`episodes.storyboard_json` array) or
     an object with `{"scenes": [...]}` (`RohanOutput` wrapper).
+
+    Channel isolation for optional `cameraPlan`:
+    - Production paths MUST pass `channel_slug` explicitly (enforced by
+      `validate_episode_render_input()`): only `"distriklol"` retains sanitized
+      `cameraPlan`; all other channels (e.g. `"lunavault"`) drop it.
+    - Direct unit-test/legacy calls omitting `channel_slug` (`None`) retain
+      sanitized `cameraPlan` for backward compatibility.
     """
+    clean_slug = (
+        _validate_channel_slug(channel_slug, "channel_slug")
+        if channel_slug is not None
+        else None
+    )
+    allow_camera_plan = clean_slug is None or clean_slug == "distriklol"
+
     raw_scenes: Any
     if isinstance(raw_storyboard, Mapping):
         raw_scenes = raw_storyboard.get("scenes")
@@ -379,6 +531,11 @@ def validate_storyboard(raw_storyboard: Any) -> tuple[StoryboardScene, ...]:
         highlight_text = _require_non_empty_str(
             item.get("highlightText"), f"storyboard[{idx}].highlightText", max_len=300
         )
+        camera_plan = (
+            _sanitize_camera_plan(item.get("cameraPlan"))
+            if allow_camera_plan
+            else None
+        )
         validated.append(
             StoryboardScene(
                 index=idx,
@@ -389,6 +546,7 @@ def validate_storyboard(raw_storyboard: Any) -> tuple[StoryboardScene, ...]:
                 expression_or_pose=expression_or_pose,
                 camera=camera,
                 highlight_text=highlight_text,
+                camera_plan=camera_plan,
             )
         )
 
@@ -551,7 +709,7 @@ def validate_episode_render_input(
         expected_episode_id=clean_ep_id,
         expected_asset_kind="final_audio",
     )
-    storyboard = validate_storyboard(storyboard_json)
+    storyboard = validate_storyboard(storyboard_json, channel_slug=clean_slug)
     clean_style = str(style_type or "").strip()
 
     return EpisodeRenderInput(
@@ -661,6 +819,11 @@ def normalize_scene_timeline(
                 expression_or_pose=scene.expression_or_pose,
                 camera=scene.camera,
                 highlight_text=scene.highlight_text,
+                camera_plan=(
+                    _clone_camera_plan(scene.camera_plan)
+                    if scene.camera_plan is not None
+                    else None
+                ),
             )
         )
 
