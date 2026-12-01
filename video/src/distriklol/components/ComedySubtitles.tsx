@@ -1,4 +1,13 @@
 import React from "react";
+import {
+  SUBTITLE_BANNER_FONT_SIZE,
+  SUBTITLE_FONT_SIZE,
+  SUBTITLE_GAP_PX,
+  SUBTITLE_LEFT_PX,
+  SUBTITLE_MIN_HEIGHT_PX,
+  SUBTITLE_RIGHT_PX,
+  SUBTITLE_SAFE_BOTTOM_PX,
+} from "../layoutConfig";
 import type { DistriklolSubtitleState } from "../viewModel";
 
 export type ComedySubtitlesProps = {
@@ -10,7 +19,7 @@ export type ComedySubtitlesProps = {
  *
  * - Strictly driven by `vm.subtitle` (sourced from `shared/subtitles.ts`).
  * - Renders nothing for the active word during silence gaps (never shows stale words).
- * - High-contrast yellow/white typography with crisp dark outline inside mobile safe area.
+ * - Positioned via centralized `layoutConfig.ts` (Option C+ cross-platform safe zone).
  */
 export const ComedySubtitles: React.FC<ComedySubtitlesProps> = ({
   subtitle,
@@ -19,32 +28,32 @@ export const ComedySubtitles: React.FC<ComedySubtitlesProps> = ({
     <div
       style={{
         position: "absolute",
-        left: 48,
-        right: 48,
-        bottom: 112,
+        left: SUBTITLE_LEFT_PX,
+        right: SUBTITLE_RIGHT_PX,
+        bottom: SUBTITLE_SAFE_BOTTOM_PX,
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: 14,
+        gap: SUBTITLE_GAP_PX,
         pointerEvents: "none",
         zIndex: 35,
       }}
     >
-      {/* Active spoken 1-word punchy caption (hidden cleanly during gaps) */}
+      {/* Active spoken punchy caption (hidden cleanly during gaps) */}
       <div
         style={{
-          minHeight: 110,
+          minHeight: SUBTITLE_MIN_HEIGHT_PX,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          maxWidth: "96%",
+          maxWidth: "100%",
         }}
       >
         {subtitle.activeWordText ? (
           <div
             style={{
               fontFamily: "sans-serif",
-              fontSize: 78,
+              fontSize: SUBTITLE_FONT_SIZE,
               fontWeight: 900,
               lineHeight: 1.08,
               letterSpacing: 1.5,
@@ -53,8 +62,9 @@ export const ComedySubtitles: React.FC<ComedySubtitlesProps> = ({
               color: "#FACC15",
               WebkitTextStroke: "4px #111827",
               textShadow:
-                "0 6px 0 #111827, 0 10px 22px rgba(15, 23, 42, 0.55)",
-              padding: "4px 16px",
+                "0 6px 0 #111827, 0 10px 22px rgba(15, 23, 42, 0.62)",
+              padding: "4px 12px",
+              wordBreak: "break-word",
             }}
           >
             {subtitle.activeWordText}
@@ -66,17 +76,17 @@ export const ComedySubtitles: React.FC<ComedySubtitlesProps> = ({
       {subtitle.highlightText ? (
         <div
           style={{
-            padding: "10px 24px",
+            padding: "8px 20px",
             borderRadius: 14,
             backgroundColor: "rgba(17, 24, 39, 0.9)",
             border: "3px solid #F4C430",
             fontFamily: "sans-serif",
-            fontSize: 28,
+            fontSize: SUBTITLE_BANNER_FONT_SIZE,
             fontWeight: 800,
             letterSpacing: 1.0,
             color: "#F8FAFC",
             textAlign: "center",
-            maxWidth: "92%",
+            maxWidth: "96%",
             boxShadow: "0 4px 0 rgba(17, 24, 39, 0.65)",
           }}
         >

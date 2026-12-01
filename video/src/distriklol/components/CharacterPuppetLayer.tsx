@@ -1,6 +1,14 @@
 import React from "react";
 import { Img, staticFile } from "remotion";
 import type { DistriklolPuppet25DState } from "../camera/types";
+import {
+  CHARACTER_BOTTOM_PX,
+  CHARACTER_CONTACT_SHADOW_BOTTOM_PX,
+  CHARACTER_CONTACT_SHADOW_HEIGHT_PX,
+  CHARACTER_CONTACT_SHADOW_WIDTH_PX,
+  CHARACTER_DISPLAY_HEIGHT,
+  CHARACTER_TRANSFORM_ORIGIN,
+} from "../layoutConfig";
 import type { PuppetMotionState } from "../puppetMotion";
 import type { DistriklolCharacterState } from "../viewModel";
 
@@ -11,11 +19,10 @@ export type CharacterPuppetLayerProps = {
 };
 
 /**
- * Calibratable baseline layout constants for aligning the 2D SVG cutout feet
- * above the 3D ground contact shadow (`CONTACT_SHADOW_POSITION` in `sceneConfig.ts`).
+ * Re-exported baseline layout constants sourced from `layoutConfig.ts` (Option C+).
  */
-export const DISTRIKLOL_CHARACTER_DISPLAY_HEIGHT = 880;
-export const DISTRIKLOL_CHARACTER_BOTTOM_PX = 310;
+export const DISTRIKLOL_CHARACTER_DISPLAY_HEIGHT = CHARACTER_DISPLAY_HEIGHT;
+export const DISTRIKLOL_CHARACTER_BOTTOM_PX = CHARACTER_BOTTOM_PX;
 
 /**
  * 2D Cartoon Cutout Puppet Layer for Distriklol (Kiko, Bara, Pak Kumis + accessory).
@@ -72,7 +79,7 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
           width: displayWidth,
           height: displayHeight,
           transform: puppet25D.cssTransform,
-          transformOrigin: "50% 94%",
+          transformOrigin: CHARACTER_TRANSFORM_ORIGIN,
           display: "flex",
           alignItems: "flex-end",
           justifyContent: "center",
@@ -84,9 +91,9 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
         <div
           style={{
             position: "absolute",
-            bottom: 18,
-            width: 340,
-            height: 52,
+            bottom: CHARACTER_CONTACT_SHADOW_BOTTOM_PX,
+            width: CHARACTER_CONTACT_SHADOW_WIDTH_PX,
+            height: CHARACTER_CONTACT_SHADOW_HEIGHT_PX,
             borderRadius: "50%",
             background:
               "radial-gradient(ellipse at center, rgba(15, 23, 42, 0.18) 0%, rgba(15, 23, 42, 0.07) 52%, rgba(15, 23, 42, 0) 76%)",
@@ -102,7 +109,7 @@ export const CharacterPuppetLayer: React.FC<CharacterPuppetLayerProps> = ({
             width: displayWidth,
             height: displayHeight,
             transform: puppetMotion.cssTransform,
-            transformOrigin: "50% 94%",
+            transformOrigin: CHARACTER_TRANSFORM_ORIGIN,
             display: "flex",
             alignItems: "flex-end",
             justifyContent: "center",

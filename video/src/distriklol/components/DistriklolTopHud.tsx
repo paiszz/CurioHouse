@@ -1,4 +1,9 @@
 import React from "react";
+import {
+  TOP_HUD_LEFT_PX,
+  TOP_HUD_RIGHT_PX,
+  TOP_HUD_TOP_PX,
+} from "../layoutConfig";
 
 export type DistriklolTopHudProps = {
   episodeTag: string;
@@ -24,9 +29,9 @@ export const DistriklolTopHud: React.FC<DistriklolTopHudProps> = ({
     <div
       style={{
         position: "absolute",
-        top: 72,
-        left: 48,
-        right: 48,
+        top: TOP_HUD_TOP_PX,
+        left: TOP_HUD_LEFT_PX,
+        right: TOP_HUD_RIGHT_PX,
         display: "flex",
         justifyContent: "space-between",
         alignItems: "center",

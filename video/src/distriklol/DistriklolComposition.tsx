@@ -47,11 +47,11 @@ export const DistriklolComposition: React.FC<RenderProps> = (props) => {
         rig3D={vm.cameraState.rig3D}
       />
 
-      {/* Layer 2: Subtle lower readability scrim behind comedy subtitles */}
+      {/* Layer 2: Subtle lower readability scrim behind Option C+ comedy subtitles */}
       <AbsoluteFill
         style={{
           background:
-            "linear-gradient(180deg, rgba(15,23,42,0.0) 68%, rgba(15,23,42,0.42) 100%)",
+            "linear-gradient(180deg, rgba(15,23,42,0.0) 60%, rgba(15,23,42,0.46) 100%)",
           pointerEvents: "none",
           zIndex: 15,
         }}

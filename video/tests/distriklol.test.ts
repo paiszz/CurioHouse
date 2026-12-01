@@ -28,6 +28,7 @@ import {
 } from "../src/distriklol/viewModel";
 import {
   BASE_CAMERA_FOV,
+  BASE_CAMERA_LOOK_AT,
   BASE_CAMERA_POSITION,
   CONTACT_SHADOW_POSITION,
   DISTRIKLOL_ENVIRONMENT_IDS,
@@ -37,6 +38,18 @@ import {
   computeDistriklolCameraRig,
   resolveSafeEnvironmentId,
 } from "../src/distriklol/scene/sceneConfig";
+import {
+  CHARACTER_BOTTOM_PX,
+  CHARACTER_DISPLAY_HEIGHT,
+  CHARACTER_TRANSFORM_ORIGIN,
+  SUBTITLE_FONT_SIZE,
+  SUBTITLE_LEFT_PX,
+  SUBTITLE_RIGHT_PX,
+  SUBTITLE_SAFE_BOTTOM_PX,
+  TOP_HUD_LEFT_PX,
+  TOP_HUD_RIGHT_PX,
+  TOP_HUD_TOP_PX,
+} from "../src/distriklol/layoutConfig";
 import { evaluateCameraMotion } from "../src/shared/camera";
 
 function makeDistriklolProps(overrides?: Partial<RenderProps>): RenderProps {
@@ -618,4 +631,28 @@ test("phase3.9-step2: viewModel drives unified rig3D and puppet25D from evaluate
   assert.equal(vmSnapHold.cameraState.isHolding, true);
   assert.equal(vmOffLeft.cameraState.activePreset, "off_center_left");
   assert.ok(vmOffLeft.cameraState.puppet25D.translateXPx < -90);
+});
+
+test("phase3.9-step3: Option C+ layoutConfig enforces cross-platform safe zones and calibrated 3D ground lookAt", () => {
+  // Character Option C+ constants
+  assert.equal(CHARACTER_DISPLAY_HEIGHT, 780);
+  assert.equal(CHARACTER_BOTTOM_PX, 595);
+  assert.equal(CHARACTER_TRANSFORM_ORIGIN, "50% 94%");
+
+  // Subtitle Option C+ safe zone (clear of 440px bottom UI & 170px right rail)
+  assert.equal(SUBTITLE_SAFE_BOTTOM_PX, 450);
+  assert.equal(SUBTITLE_LEFT_PX, 90);
+  assert.equal(SUBTITLE_RIGHT_PX, 170);
+  assert.equal(SUBTITLE_FONT_SIZE, 64);
+
+  // Top HUD Option C+ safe zone (clear of top overlays & right rail)
+  assert.equal(TOP_HUD_TOP_PX, 225);
+  assert.equal(TOP_HUD_LEFT_PX, 64);
+  assert.equal(TOP_HUD_RIGHT_PX, 170);
+
+  // Vertical separation: character sits comfortably above subtitle safe bottom
+  assert.ok(CHARACTER_BOTTOM_PX > SUBTITLE_SAFE_BOTTOM_PX + 100);
+
+  // Calibrated 3D ground camera lookAt for raised Option C+ character
+  assert.equal(BASE_CAMERA_LOOK_AT[1], 0.45);
 });

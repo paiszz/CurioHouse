@@ -10,7 +10,9 @@
  * - Road / rug surface overlays: `y = 0.01`
  * - Character ground contact shadow: `[0, 0.025, 1.35]`
  * - Reference character world height: `2.6` units (standing at `z = 1.35`)
- * - Base camera position: `[0, 2.15, 7.6]`, looking at `[0, 1.35, -1.5]`
+ * - Base camera position: `[0, 2.15, 7.6]`, looking at `[0, 0.45, -1.5]`
+ *   (calibrated for Option C+ `CHARACTER_BOTTOM_PX = 595px` so the 3D ground plane
+ *    at `z = 1.35` projects directly beneath the 2D cutout shoes and contact shadow)
  */
 
 import type { CameraTransformState } from "../../shared/camera";
@@ -30,7 +32,7 @@ export const BASE_CAMERA_POSITION: readonly [number, number, number] = [
   0, 2.15, 7.6,
 ];
 export const BASE_CAMERA_LOOK_AT: readonly [number, number, number] = [
-  0, 1.35, -1.5,
+  0, 0.45, -1.5,
 ];
 export const BASE_CAMERA_FOV = 40;
 
