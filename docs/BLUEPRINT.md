@@ -161,45 +161,48 @@ CurioHouse/
 
 ---
 
-## 10. Distriklol Cinematic 3D Comedy Camera System (`PLANNED DESIGN`) & Batas Arsitektur LunaVault
+## 10. Distriklol Cinematic 3D Comedy Camera System (`IMPLEMENTED` — Phase 3.9) & Batas Arsitektur LunaVault
 
-> **Hubungan Dokumen:** Kebutuhan produk dan *acceptance criteria* ditetapkan di [docs/PRD.md](./PRD.md) (Bagian 7). Bagian ini menetapkan rancangan arsitektur teknis, alur data, kontrak storyboard, backward compatibility, dan strategi pengujian. **Status: `PLANNED DESIGN` (belum diimplementasikan).**
+> **Hubungan Dokumen:** Kebutuhan produk, status fitur, dan *acceptance criteria* ditetapkan di [docs/PRD.md](./PRD.md) (Bagian 7 & 8.1). Bagian ini mendokumentasikan arsitektur teknis aktual, alur data, kontrak opsional `cameraPlan`, pembagian tanggung jawab lapisan, dan cakupan pengujian. **Status Distriklol Camera System: `IMPLEMENTED` (Phase 3.9 Step 1–4C). Status LunaVault Motion Graphics System: `DEFERRED FEATURES`.**
 
 ### 10.1 Kondisi Aktual Terverifikasi (`VERIFIED CURRENT BEHAVIOR`)
-Berdasarkan audit source code saat ini:
-* [video/src/shared/camera.ts](../video/src/shared/camera.ts) menyediakan 8 preset linear (`static`, `close_up`, `medium_shot`, `wide_shot`, `slow_zoom_in`, `slow_zoom_out`, `pan_left`, `pan_right`) dengan rentang kecil (`scale 0.96..1.12`, `translateX ±2%`, `translateY -2%..0%`), tanpa easing, *hold*, *snap zoom*, atau *shake*.
-* [video/src/distriklol/scene/sceneConfig.ts](../video/src/distriklol/scene/sceneConfig.ts) (`computeDistriklolCameraRig`) memetakan `CameraTransformState` ke kamera perspektif Three.js (`BASE_CAMERA_POSITION = [0, 2.15, 7.6]`, `BASE_CAMERA_LOOK_AT = [0, 1.35, -1.5]`, `FOV = 40°`) secara sinkron di `DistriklolScene3D.tsx` (`useLayoutEffect`, deterministik tanpa `useFrame` delta time).
-* [video/src/distriklol/components/CharacterPuppetLayer.tsx](../video/src/distriklol/components/CharacterPuppetLayer.tsx) merender SVG karakter (`displayHeight = 880px`, `bottom = 310px`, `transformOrigin = 50% 94%`) **hanya** menggunakan `puppetMotion` — **belum menerima `cameraTransform`**, sehingga karakter tidak ikut terskala/bergeser bersama kamera 3D.
-* [video/src/contracts.ts](../video/src/contracts.ts) & [worker/src/ekko/contracts.py](../worker/src/ekko/contracts.py) mengunci `render_props.json` pada `schemaVersion: 1` dengan field wajib `camera: string` per scene.
+Berdasarkan audit source code aktual (pasca-Phase 3.9 Step 1–4C):
+* [video/src/shared/easing.ts](../video/src/shared/easing.ts) menyediakan utilitas math & easing murni deterministik (`linear`, `ease_out_cubic`, `ease_in_out_sine`, `snap_out`) yang aman terhadap `NaN`/`Infinity`.
+* [video/src/distriklol/camera/types.ts](../video/src/distriklol/camera/types.ts) & [video/src/distriklol/camera/evaluator.ts](../video/src/distriklol/camera/evaluator.ts) mengimplementasikan `evaluateDistriklolCamera()` (12 preset, *hold*, `subBeats`, array guard, dan fallback easing tidak dikenal ke `baseProfile.defaultEasing`).
+* [video/src/distriklol/scene/sceneConfig.ts](../video/src/distriklol/scene/sceneConfig.ts) & [DistriklolScene3D.tsx](../video/src/distriklol/scene/DistriklolScene3D.tsx) menggerakkan kamera perspektif Three.js (`BASE_CAMERA_POSITION = [0, 2.15, 7.6]`, `BASE_CAMERA_LOOK_AT = [0, 0.45, -1.5]` terkalibrasi untuk lantai 3D Option C+, `FOV = 40°`) secara deterministik dari `rig3D` tanpa `useFrame` delta time.
+* [video/src/distriklol/layoutConfig.ts](../video/src/distriklol/layoutConfig.ts), [CharacterPuppetLayer.tsx](../video/src/distriklol/components/CharacterPuppetLayer.tsx), [ComedySubtitles.tsx](../video/src/distriklol/components/ComedySubtitles.tsx), dan [DistriklolTopHud.tsx](../video/src/distriklol/components/DistriklolTopHud.tsx) mengimplementasikan **Option C+ Platform Safe Universal Layout** (`CHARACTER_DISPLAY_HEIGHT = 780`, `CHARACTER_BOTTOM_PX = 595`, `SUBTITLE_SAFE_BOTTOM_PX = 450`, `SUBTITLE_LEFT_PX = 90`, `SUBTITLE_RIGHT_PX = 170`, `TOP_HUD_TOP_PX = 225`, `TOP_HUD_LEFT_PX = 64`, `TOP_HUD_RIGHT_PX = 170`) dengan `puppet25D` membungkus karakter beserta contact shadow dan `puppetMotion` di container dalam.
+* [web/src/lib/ai/contracts/prompts.ts](../web/src/lib/ai/contracts/prompts.ts), [validators.ts](../web/src/lib/ai/contracts/validators.ts), [rohan.ts](../web/src/lib/ai/agents/rohan.ts), [worker/src/ekko/contracts.py](../worker/src/ekko/contracts.py), [video/src/contracts.ts](../video/src/contracts.ts), dan [video/src/distriklol/viewModel.ts](../video/src/distriklol/viewModel.ts) meneruskan `cameraPlan` opsional khusus Distriklol dengan `render_props.json` tetap terkunci pada `schemaVersion: 1`.
+* [video/src/shared/camera.ts](../video/src/shared/camera.ts) & [video/src/lunavault/viewModel.ts](../video/src/lunavault/viewModel.ts) tetap melayani **LunaVault** secara terisolasi tanpa membaca `cameraPlan`.
 
-### 10.2 Arsitektur Target Distriklol (`PLANNED DESIGN`)
+### 10.2 Arsitektur Distriklol (`IMPLEMENTED`)
 1. **Single-Source Deterministic Camera Evaluator (`video/src/distriklol/camera/`):**
    * Menghitung state kamera per `(frame, fps, sceneProgress, sceneDurationSec, cameraPlan | legacyCamera)` secara murni (*pure function*, nol `Math.random()`, nol wall-clock).
    * Menghasilkan **dua proyeksi tersinkronisasi** dari satu state logis:
      * `rig3D`: `{ position: [x, y, z], lookAt: [x, y, z], fov }` untuk `DistriklolScene3D`.
-     * `puppet25D`: `{ scale, translateXPx, translateYPx, rotateDeg }` untuk `CharacterPuppetLayer` dengan rasio parallax terkontrol (karakter bergerak/membesar proporsional terhadap dolly Z & pan X kamera 3D).
-2. **Kopling Bayangan & Anti-Clipping:**
-   * Transformasi `puppet25D` diterapkan pada container *grounded* yang membungkus karakter **beserta** bayangan kontaknya, sedangkan `puppetMotion` (bounce/tilt) tetap di dalam container karakter agar bayangan tidak pernah lepas dari sepatu.
-   * Batas clamping ketat: skala puppet dibatasi `0.88..1.32`, Z kamera `5.2..9.2`, dan pergeseran horizontal/vertikal diklem terhadap margin aman viewport `1080×1920` (mempertimbangkan Top HUD dan zona subtitle).
+     * `puppet25D`: `{ scale, translateXPx, translateYPx, rotateDeg, cssTransform }` untuk `CharacterPuppetLayer` dengan rasio parallax terkontrol.
+2. **Kopling Bayangan, Layout Option C+, & Anti-Clipping:**
+   * Transformasi `puppet25D` diterapkan pada container *grounded* yang membungkus karakter **beserta** bayangan kontaknya (`bottom: 595px`, `displayHeight: 780px`, `transformOrigin: 50% 94%`), sedangkan `puppetMotion` (bounce/tilt/breathing) tetap di dalam container karakter agar bayangan tidak pernah lepas dari sepatu.
+   * Batas clamping ketat di `evaluator.ts`: skala puppet `0.88..1.32`, Z kamera `5.2..9.2`, FOV `34..48`, `translateX` maks `±180px` (diperketat dinamis saat zoom-in), `translateY` `±90px`, dan `rotate` `±6°`.
 3. **Mekanisme Pemilihan Gerak (Shot, Hold, & Sub-Beat):**
-   * Setiap scene mendukung fase gerak ber-easing (`movementDurationSec` atau rasio) diikuti fase **camera hold** (`holdRatio`) agar dialog terbaca tenang.
-   * Dukungan opsional `subBeats[]` memungkinkan 1 scene memiliki transisi framing internal (mis. `medium_shot` → `snap_zoom_in` atau `reaction_shake` saat *punchline*) tanpa memecah aset scene.
+   * Setiap scene mendukung fase gerak ber-easing (`movementDurationSec` atau `1 - holdRatio`) diikuti fase **camera hold** agar dialog dan subtitle terbaca tenang.
+   * Dukungan opsional `subBeats[]` (maksimal **2 item valid per scene** pada lapisan Rohan & Worker) memungkinkan transisi framing internal dalam 1 scene tanpa memecah aset scene.
 
-### 10.3 Alur Data (Data Flow)
+### 10.3 Alur Data Aktual (`IMPLEMENTED`)
 ```text
-Rohan (web/src/lib/ai/contracts/types.ts)
-  └─► episodes.storyboard_json (field wajib `camera: string` + opsional `cameraPlan?`)
-        └─► worker/src/ekko/contracts.py (validasi & normalisasi timeline, pertahankan `schemaVersion: 1`)
-              └─► render_props.json (`timeline[i].camera` + opsional `timeline[i].cameraPlan`)
-                    └─► video/src/distriklol/viewModel.ts
-                          ├─► DistriklolScene3D (rig3D: position, lookAt, fov)
-                          └─► CharacterPuppetLayer (puppet25D parallax + puppetMotion)
+Rohan Prompt (web/src/lib/ai/contracts/prompts.ts — Distriklol only)
+  └─► Web Contract & Soft Sanitizer (types.ts + validators.ts)
+        └─► episodes.storyboard_json (web/src/lib/ai/agents/rohan.ts — field wajib `camera` + opsional `cameraPlan?`)
+              └─► Worker Defensive Sanitizer & Passthrough (worker/src/ekko/contracts.py — `schemaVersion: 1`)
+                    └─► render_props.json (`storyboard[i].cameraPlan?` & `timeline[i].cameraPlan?`)
+                          └─► Video Camera Evaluator (viewModel.ts → evaluateDistriklolCamera)
+                                ├─► DistriklolScene3D (`rig3D`: position, lookAt, fov)
+                                └─► CharacterPuppetLayer (`puppet25D` parallax + `puppetMotion`)
 ```
 
-### 10.4 Rancangan Kontrak Storyboard (`PLANNED DESIGN`, Backward-Compatible `schemaVersion: 1`)
-Field wajib `camera: string` pada `RohanSceneItem` dan `RenderTimelineScene` **tidak diubah**. Ditambahkan objek opsional `cameraPlan?: DistriklolCameraPlan`:
+### 10.4 Kontrak Storyboard `cameraPlan` (`IMPLEMENTED`, Backward-Compatible `schemaVersion: 1`)
+Field wajib `camera: string` pada `RohanSceneItem`, `StoryboardScene`, `RenderStoryboardScene`, dan `RenderTimelineScene` **tidak diubah**. Ditambahkan objek opsional `cameraPlan?: DistriklolCameraPlan` (dicerminkan sebagai `RohanCameraPlan` di `web/` dan disanitasi sebagai `dict | None` di `worker/`):
 ```ts
-// PLANNED DESIGN — opsional pada storyboard_json & render_props.json (schemaVersion: 1)
+// IMPLEMENTED — opsional khusus Distriklol pada storyboard_json & render_props.json (schemaVersion: 1)
 export type DistriklolCameraPreset =
   | "static" | "wide_shot" | "medium_shot" | "close_up"
   | "slow_zoom_in" | "slow_zoom_out" | "pan_left" | "pan_right"
@@ -209,32 +212,41 @@ export type DistriklolCameraPlan = {
   shotType?: "wide" | "medium" | "close_up" | "reaction";
   preset?: DistriklolCameraPreset;
   target?: "character_center" | "character_face" | "environment_wide" | "left_third" | "right_third";
-  movementDurationSec?: number;
+  movementDurationSec?: number; // finite, 0 < v <= 10
   easing?: "linear" | "ease_out_cubic" | "ease_in_out_sine" | "snap_out";
-  holdRatio?: number; // 0..1 — porsi akhir scene saat kamera diam stabil
+  holdRatio?: number; // finite, clamped 0..1 — porsi akhir scene saat kamera diam stabil
   characterFraming?: "center" | "left" | "right";
   transition?: "hard_cut" | "punch_cut";
   subBeats?: Array<{
-    atProgress: number; // 0..1
+    atProgress: number; // finite, clamped 0..1
     preset: DistriklolCameraPreset;
-    durationSec?: number;
-  }>;
+    durationSec?: number; // finite, 0 < v <= 10
+  }>; // maksimal 2 item valid per scene (sanitasi Web & Worker)
 };
 ```
-* **Strategi Migrasi & Fallback Episode Lama:** Tidak diperlukan migrasi database maupun kenaikan `schemaVersion`. Jika `cameraPlan` tidak ada, `null`, atau memiliki nilai tidak valid, validator worker meneruskan/mengabaikannya dengan aman dan `viewModel.ts` otomatis jatuh kembali (*fallback*) ke parsing string `timeline[i].camera` melalui `parseCameraPreset()`.
+* **Aturan Sanitasi, Soft Failure, & Fallback:**
+  * Hanya plain object/mapping yang diterima di root (`null`, primitif, boolean, dan array dianggap invalid → `None`/`undefined`).
+  * Field tambahan tidak dikenal dan nilai enum tidak dikenal dibuang pada level field (**soft failure** — tidak pernah menolak storyboard selama 7 field wajib lama valid).
+  * Nilai numerik menolak boolean, `NaN`, dan `±Infinity`; `movementDurationSec` dan `subBeats[].durationSec` wajib `0 < v <= 10` (di luar rentang dibuang); `holdRatio` dan `subBeats[].atProgress` di-clamp ke `[0, 1]`.
+  * `subBeats` dibatasi maksimal **2 item valid per scene** (item rusak dilewati); jika seluruh hasil sanitasi kosong, key `"cameraPlan"` tidak ditulis.
+  * **Backward Compatibility & Fallback:** Tidak diperlukan migrasi database maupun kenaikan `schemaVersion`. Jika `cameraPlan` tidak ada, kosong, atau invalid, `evaluateDistriklolCamera()` otomatis jatuh kembali ke parsing string legacy `timeline[i].camera` (dan easing tidak dikenal jatuh ke `baseProfile.defaultEasing`).
+  * **Isolasi LunaVault (3 Lapis):** Prompt Rohan hanya menginstruksikan `cameraPlan` untuk `slug === "distriklol"`; validator & persistensi Web (`channelSlug`) serta Worker `validate_episode_render_input()` (`channel_slug`) membuang `cameraPlan` untuk channel selain Distriklol; dan `LunaVaultComposition` tidak membaca `cameraPlan`.
 
 ### 10.5 Pembagian Tanggung Jawab Modul & Batas Arsitektur LunaVault
 | Modul / Sistem | Status | Tanggung Jawab |
 | :--- | :--- | :--- |
-| **Shared Infrastructure** (`video/src/shared/timeline.ts`, `subtitles.ts`, utilitas math/easing murni, `video/src/contracts.ts`) | `IMPLEMENTED` / `PLANNED` (easing) | Resolusi frame/timeline deterministik, sinkronisasi kata, validasi path & `RenderProps` `schemaVersion: 1`. **Tidak** mendikte gaya visual channel. |
-| **Distriklol Camera System** (`video/src/distriklol/camera/*`, `sceneConfig.ts`, `DistriklolScene3D.tsx`, `CharacterPuppetLayer.tsx`) | `PLANNED DESIGN` | Cinematic 3D Comedy Camera System (dolly/pan 3D, kopling parallax 2.5D karakter, *hold*, *snap zoom*, *reaction shake*, framing komedi). |
+| **Web / Rohan** (`web/src/lib/ai/contracts/*`, `web/src/lib/ai/agents/rohan.ts`) | `IMPLEMENTED` | Prompt `cameraPlan` khusus Distriklol, soft sanitization, dan persistensi `episodes.storyboard_json` dengan isolasi LunaVault. |
+| **Worker** (`worker/src/ekko/contracts.py`) | `IMPLEMENTED` | Defensive sanitization (`allow_nan=False`), isolasi channel eksplisit di `validate_episode_render_input()`, serta passthrough `storyboard` & `timeline` ke `render_props.json` (`schemaVersion: 1`). |
+| **Shared Infrastructure** (`video/src/shared/timeline.ts`, `subtitles.ts`, `easing.ts`, `video/src/contracts.ts`) | `IMPLEMENTED` | Resolusi frame/timeline deterministik, sinkronisasi kata, easing murni, validasi path, & kontrak `RenderProps` `schemaVersion: 1`. **Tidak** mendikte gaya visual channel. |
+| **Distriklol Camera & Layout System** (`video/src/distriklol/camera/*`, `layoutConfig.ts`, `sceneConfig.ts`, `viewModel.ts`, `DistriklolScene3D.tsx`, `CharacterPuppetLayer.tsx`) | `IMPLEMENTED` | Cinematic 3D Comedy Camera System (evaluator deterministik 12 preset, kopling `rig3D ↔ puppet25D`, *hold*, `subBeats`, dan layout Option C+). |
 | **LunaVault Motion Graphics System** (`video/src/lunavault/*`) | `DEFERRED FEATURES` | Sistem terpisah khusus *dark documentary motion graphics*: transformasi layer, parallax antar-elemen, pergerakan dokumen bukti, fokus & highlight objek bukti (koran/peta/stempel), animasi tipografi & HUD, transisi komposisi, dan gerak halus *Sang Arsiparis*. **Bukan** turunan preset kamera Distriklol. |
 
-### 10.6 Strategi Pengujian Offline (`PLANNED DESIGN`)
-Sebelum render live dilakukan pada tahap implementasi nanti, seluruh logika kamera wajib lulus pengujian offline murni:
-1. **Unit test pure-math (`node --test` di `video/`):** Determinisme frame-ke-frame, rentang clamping anti-clipping untuk semua 12 preset, ketepatan fase *camera hold*, transisi `subBeats`, dan konsistensi kopling `rig3D ↔ puppet25D`.
-2. **Contract & fallback tests (`worker/tests/` & `video/`):** Episode lama tanpa `cameraPlan` (termasuk fixture Episode `#9001`), `cameraPlan` parsial/invalid, dan validasi `schemaVersion === 1`.
-3. **Offline E2E & visual frame spot-check:** Jalankan `EkkoOfflineE2ERealRenderTests` (`concurrency=1`) untuk memverifikasi zero regresi pada Distriklol & LunaVault serta strict FFprobe QA.
+### 10.6 Cakupan Pengujian Offline (`VERIFIED`)
+Seluruh lapisan kamera Distriklol telah diverifikasi secara offline tanpa akses layanan eksternal:
+1. **Video tests (`npx --prefix video tsx --test video/tests/*.test.ts`):** 40/40 lulus — mencakup shared easing, determinisme 12 preset, *hold*, `subBeats`, clamping, kopling `rig3D ↔ puppet25D`, Option C+ `layoutConfig`, wiring `viewModel` → `evaluator` (Step 4A), defensive guards (array & unknown easing), serta isolasi LunaVault.
+2. **Worker tests (`python -m unittest discover -s worker/tests -v`):** 90/90 offline lulus (4 opt-in live/real render skipped) — mencakup `_sanitize_camera_plan`, batas `subBeats` maks 2, `allow_nan=False`, backward compatibility storyboard lama, isolasi LunaVault, dan passthrough hingga `render_props.json` (Step 4B).
+3. **Web tests (`node web/tests/*.test.mjs` & `tsc -p web/tsconfig.json --noEmit`):** 107/107 lulus — mencakup isolasi prompt Distriklol vs LunaVault, `sanitizeRohanCameraPlan`, soft failure, dan persistensi `episodes.storyboard_json` (Step 4C).
+4. **Validasi visual offline (`concurrency=1`):** Render offline 6 detik `Distriklol` pada Step 3 terverifikasi secara visual (contact sheet + frame `1080×1920`) dan strict FFprobe QA untuk grounding 3D Option C+ tanpa clipping/overlap.
 
 ---
 
@@ -247,3 +259,4 @@ Sebelum render live dilakukan pada tahap implementasi nanti, seluruh logika kame
 | :--- | :--- | :--- |
 | `v1.0` | Phase 1A–1D | Blueprint awal arsitektur monorepo, 3-Tier AI Router, skema DB, keamanan, dan desain kanvas HiDPI. |
 | `v1.1` | 2026-12-01 (Phase 3.8) | Penambahan Bagian 10 (Distriklol Cinematic 3D Comedy Camera System `PLANNED DESIGN`, kontrak opsional `cameraPlan`, batas arsitektur LunaVault `DEFERRED FEATURES`, strategi pengujian offline) dan Bagian 11 (Revision History). |
+| `v1.2` | 2026-12-01 (Phase 3.9 Step 4D) | Sinkronisasi Bagian 10 ke status `IMPLEMENTED` / `VERIFIED` sesuai Phase 3.9 Step 1–4C (alur end-to-end Rohan → Worker → Video, aturan sanitasi & batas 2 `subBeats`, layout Option C+, pembagian tanggung jawab lapisan, dan isolasi LunaVault `DEFERRED FEATURES`). |

@@ -64,8 +64,10 @@ This file defines the mandatory rules for all AI agents working in the **CurioHo
 ## 6. Documentation Governance & Source-of-Truth Rules (MANDATORY)
 * **Read Before Acting:** Always read `docs/PRD.md` and `docs/BLUEPRINT.md` before starting any task that affects product behavior, visual direction, data contracts, or technical architecture.
 * **Clear Ownership (No Duplication):**
-  * `docs/PRD.md` is the authoritative source of truth for **product requirements**, channel identity, UX expectations, acceptance criteria, and high-level roadmap status.
+  * `docs/PRD.md` is the authoritative source of truth for **product requirements**, channel identity, UX expectations, acceptance criteria, and high-level feature/roadmap status.
   * `docs/BLUEPRINT.md` is the authoritative source of truth for **technical architecture**, data flow, module boundaries, schema/contracts, and testing strategy.
+  * **Code & Tests as Proof:** Actual source code and passing test suites are the authoritative proof of implementation status.
   * Use cross-references between documents instead of duplicating detailed specifications.
-* **Never Treat Planned Work as Implemented:** Never assume sections marked `PLANNED DESIGN` or `DEFERRED FEATURES` already exist in code. Always verify current behavior against the actual source files before relying on it.
+* **Strict Status Separation:** Never mix or conflate `PLANNED DESIGN`, `IMPLEMENTED`, `VERIFIED`, and `DEFERRED FEATURES`. Never assume planned or deferred items already exist in code; always verify against actual source files.
+* **Cross-Layer Contract Alignment (`cameraPlan`):** Any change to the optional Distriklol `cameraPlan` contract (enums, numeric bounds, `subBeats` cap, or field names) MUST stay synchronized across all three layers (`web/`, `worker/`, and `video/`), their unit tests, and `docs/BLUEPRINT.md`.
 * **Keep Docs Synchronized:** Whenever approved product requirements or technical architecture change, update `docs/PRD.md` and/or `docs/BLUEPRINT.md` accordingly so documentation stays aligned with the codebase.

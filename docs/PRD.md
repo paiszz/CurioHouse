@@ -123,17 +123,19 @@ Pengerjaan dilakukan bertahap dalam langkah-langkah kecil dan terukur:
 
 ---
 
-## 7. Distriklol Cinematic Camera System (`PLANNED DESIGN`) & Batas Cakupan LunaVault
+## 7. Distriklol Cinematic Camera System (`IMPLEMENTED` — Phase 3.9) & Batas Cakupan LunaVault
 
-> **Status:** `PLANNED DESIGN` (belum diimplementasikan pada source code). Spesifikasi arsitektur teknis, kontrak data, dan strategi pengujian berada di [docs/BLUEPRINT.md](./BLUEPRINT.md) (Bagian 10).
+> **Status:** `IMPLEMENTED` (Phase 3.9 Step 1–4C — evaluator deterministik, shared easing, kopling `rig3D` + `puppet25D`, layout vertikal aman **Option C+**, serta alur opsional `cameraPlan` khusus Distriklol dari Rohan → Web Validator → Worker → Video Pipeline). Spesifikasi arsitektur teknis, kontrak data, dan pembagian tanggung jawab lapisan berada di [docs/BLUEPRINT.md](./BLUEPRINT.md) (Bagian 10).
 
 ### 7.1 Scope & Non-Goals
-* **In-Scope (`Distriklol` — Cinematic 3D Comedy Camera System):**
-  * Pergerakan kamera 3D Three.js yang terkopel secara visual (*2.5D parallax coupling*) dengan karakter 2D cutout (**Kiko**, **Bara**, **Pak Kumis**).
-  * Framing shot dan perubahan komposisi yang melayani ritme komedi, reaksi, dan *punchline*.
+* **In-Scope (`Distriklol` — Cinematic 3D Comedy Camera System, `IMPLEMENTED`):**
+  * Pergerakan kamera 3D Three.js yang terkopel secara visual (*2.5D parallax coupling*) dengan karakter 2D cutout (**Kiko**, **Bara**, **Pak Kumis**) melalui evaluator deterministik dan utilitas *shared easing*.
+  * Framing shot, *sub-beats* (maks 2 per scene), dan perubahan komposisi yang melayani ritme komedi, reaksi, dan *punchline*.
   * Dukungan **camera hold** (kamera diam stabil) selama dialog cepat agar ekspresi dan subtitle mudah dibaca.
+  * **Layout Option C+ (Platform Safe Universal Layout):** Penataan vertikal aman `1080×1920` (karakter, subtitle, dan Top HUD bebas dari overlay UI TikTok, Instagram Reels, dan YouTube Shorts) dengan kalibrasi lantai 3D agar karakter menapak solid.
+  * **Kontrak Opsional `cameraPlan` (Khusus Distriklol):** Rohan dapat menghasilkan `cameraPlan` opsional melalui prompt khusus Distriklol, disanitasi secara permisif (*soft sanitization*) di Web validator, disanitasi defensif & diteruskan oleh Worker ke `render_props.json` (`schemaVersion: 1`), lalu dievaluasi oleh Video Pipeline. Storyboard lama tanpa `cameraPlan` tetap 100% kompatibel.
 * **Non-Goals / Out-of-Scope saat ini:**
-  * **LunaVault (`DEFERRED FEATURES`):** LunaVault **tidak** menggunakan sistem kamera 3D Distriklol dan **bukan** turunan preset kamera Distriklol. LunaVault akan dirancang secara terpisah sebagai **Cinematic Motion Graphics System** (transformasi layer, parallax multi-bidang, pergerakan dokumen bukti, fokus/highlight objek bukti, animasi tipografi & HUD, transisi komposisi, serta gerak halus *Sang Arsiparis*).
+  * **LunaVault (`DEFERRED FEATURES`):** LunaVault **tidak** menggunakan sistem kamera 3D Distriklol, tidak menerima prompt/field `cameraPlan`, dan **bukan** turunan preset kamera Distriklol. LunaVault tetap menggunakan pipeline motion graphics terpisah dan akan dikembangkan secara tersendiri sebagai **Cinematic Motion Graphics System** (transformasi layer, parallax multi-bidang, pergerakan dokumen bukti, fokus/highlight objek bukti, animasi tipografi & HUD, transisi komposisi, serta gerak halus *Sang Arsiparis*).
   * Lip-sync berbasis viseme/fonem dan *multi-character two-shot* berada di luar cakupan paket kamera ini (`DEFERRED FEATURES` ke tahap berikutnya).
 
 ### 7.2 Perilaku Kamera yang Diharapkan (`Distriklol`)
@@ -169,9 +171,9 @@ Pengerjaan dilakukan bertahap dalam langkah-langkah kecil dan terukur:
 ### 8.1 Status Fitur Saat Ini
 | Status | Cakupan |
 | :--- | :--- |
-| **`IMPLEMENTED FEATURES`** | Web Studio PWA & Desktop Command Center, CEO PIN Gate, Supabase Schema & Migrations 001–005, 3-Tier AI Router (Nolan, Tifa, Rohan, Evelyn), Worker Queue + Lease/Heartbeat + Quarantine, Marika Audio Engine (`Edge-TTS` + `FFmpeg`), Ekko Render Engine (`Remotion` + `Three.js` + strict `FFprobe` + private Storage + Migration 005), Controlled Offline & Live E2E (Distriklol & LunaVault). |
-| **`VERIFIED CURRENT BEHAVIOR`** | Distriklol memakai 8 preset linear dasar di `video/src/shared/camera.ts` (`scale 0.96..1.12`, `translate ±2%`); kamera 3D bergerak tipis di `DistriklolScene3D.tsx`, namun `CharacterPuppetLayer.tsx` belum terkopel dengan `cameraTransform`. |
-| **`PLANNED DESIGN`** | Distriklol Cinematic 3D Comedy Camera System (Bagian 7 PRD & Bagian 10 BLUEPRINT), kontrak opsional `cameraPlan` pada storyboard/render props (`schemaVersion: 1`). |
+| **`IMPLEMENTED FEATURES`** | Web Studio PWA & Desktop Command Center, CEO PIN Gate, Supabase Schema & Migrations 001–005, 3-Tier AI Router (Nolan, Tifa, Rohan, Evelyn), Worker Queue + Lease/Heartbeat + Quarantine, Marika Audio Engine (`Edge-TTS` + `FFmpeg`), Ekko Render Engine (`Remotion` + `Three.js` + strict `FFprobe` + private Storage + Migration 005), Controlled Offline & Live E2E (Distriklol & LunaVault), serta **Distriklol Cinematic 3D Comedy Camera System (Phase 3.9 Step 1–4C)**: shared easing, evaluator deterministik 12 preset, kopling `rig3D ↔ puppet25D`, layout vertikal aman **Option C+**, dan alur opsional `cameraPlan` khusus Distriklol (Rohan prompt + Web soft sanitization + Worker defensive sanitization/passthrough + Video Pipeline evaluation) dengan kompatibilitas penuh storyboard lama & isolasi LunaVault. |
+| **`VERIFIED CURRENT BEHAVIOR`** | Distriklol mengevaluasi `cameraPlan` opsional (atau fallback legacy `camera`) secara deterministik untuk mengendalikan `DistriklolScene3D` (`rig3D`) dan `CharacterPuppetLayer` (`puppet25D`) pada layout Option C+ (`1080×1920`, terverifikasi lewat unit test Web/Worker/Video dan validasi visual render offline Step 3); LunaVault tetap terisolasi memakai `video/src/shared/camera.ts` tanpa prompt maupun payload `cameraPlan`. |
+| **`PLANNED DESIGN`** | Validasi Live E2E opsional pasca-Phase 3.9 (atas persetujuan CEO) serta dukungan pratinjau metadata `cameraPlan` pada UI InspectionPanel bila dibutuhkan pada tahap berikutnya. |
 | **`DEFERRED FEATURES`** | LunaVault Cinematic Motion Graphics System (rancangan terpisah), Viseme/Phoneme Lip-Sync & Modular SVG Rig, Two-Shot & 2D Punchline VFX, Fase 3 `n8n` Auto-Upload, Fase 4 VPS/`9Router`/`Whisper`. |
 
 ### 8.2 Revision History
@@ -179,5 +181,6 @@ Pengerjaan dilakukan bertahap dalam langkah-langkah kecil dan terukur:
 | :--- | :--- | :--- |
 | `v1.0` | Phase 1A | Draft final PRD awal (Visi, Channel DNA, 6 Karyawan, Office Design, Roadmap). |
 | `v1.1` | 2026-12-01 (Phase 3.8) | Penambahan Bagian 7 (Distriklol Cinematic Camera System `PLANNED DESIGN`, batas LunaVault `DEFERRED FEATURES`, acceptance criteria) dan Bagian 8 (Implementation Status & Revision History). |
+| `v1.2` | 2026-12-01 (Phase 3.9 Step 4D) | Pembaruan status Bagian 7 & 8.1 menjadi `IMPLEMENTED` / `VERIFIED` sesuai implementasi Phase 3.9 Step 1–4C (evaluator deterministik, shared easing, kopling `rig3D` + `puppet25D`, layout Option C+, serta integrasi opsional `cameraPlan` khusus Distriklol dengan isolasi LunaVault). |
 * **Fase 3 — Distribusi Multi-Platform:** Semi-auto (download dari PWA/Telegram) → Integrasi **n8n** untuk auto-publish terjadwal ke YT Shorts, TikTok, IG Reels, dan FB Reels.
 * **Fase 4 — Analitik & Skala 24/7 (Opsional):** Tarik data *views* asli ke HUD `Tayang/Views`, tambah `Whisper` jika memakai suara sendiri/clone, dan pindah worker + `9Router` ke VPS 24/7.
