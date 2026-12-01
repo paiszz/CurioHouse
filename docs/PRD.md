@@ -118,5 +118,66 @@ Kanvas isometrik studio dibagi menjadi 5 zona fungsional yang rapi dan saling te
 Pengerjaan dilakukan bertahap dalam langkah-langkah kecil dan terukur:
 * **Fase 1 — Kantor Hidup & Tim Teks:** Setup Next.js PWA + Login PIN + Kantor Pixel-Art (HP & Desktop) + Supabase Realtime + 3-Tier AI Fallback (Nolan, Tifa, Rohan, Evelyn) + Deploy ke `curiohouse.ridwanfaiz.web.id` + `yt-dlp` lokal untuk riset Nolan.
 * **Fase 2 — Pabrik Audio & Video:** Aset 2D Kiko/Bara/Pak Kumis & Sang Arsiparis + Worker lokal Marika (`Edge-TTS` + `FFmpeg`) & Ekko (`Remotion` + `Three.js` Hybrid 2.5D & Collage).
+* **Fase 3 — Publikasi Otomatis (`DEFERRED`):** Integrasi `n8n` untuk penjadwalan & auto-upload 4 platform oleh Evelyn.
+* **Fase 4 — Skala 24/7 (`DEFERRED`):** Migrasi worker ke VPS Linux, `9Router`, & `Whisper` bila dibutuhkan suara kustom.
+
+---
+
+## 7. Distriklol Cinematic Camera System (`PLANNED DESIGN`) & Batas Cakupan LunaVault
+
+> **Status:** `PLANNED DESIGN` (belum diimplementasikan pada source code). Spesifikasi arsitektur teknis, kontrak data, dan strategi pengujian berada di [docs/BLUEPRINT.md](./BLUEPRINT.md) (Bagian 10).
+
+### 7.1 Scope & Non-Goals
+* **In-Scope (`Distriklol` — Cinematic 3D Comedy Camera System):**
+  * Pergerakan kamera 3D Three.js yang terkopel secara visual (*2.5D parallax coupling*) dengan karakter 2D cutout (**Kiko**, **Bara**, **Pak Kumis**).
+  * Framing shot dan perubahan komposisi yang melayani ritme komedi, reaksi, dan *punchline*.
+  * Dukungan **camera hold** (kamera diam stabil) selama dialog cepat agar ekspresi dan subtitle mudah dibaca.
+* **Non-Goals / Out-of-Scope saat ini:**
+  * **LunaVault (`DEFERRED FEATURES`):** LunaVault **tidak** menggunakan sistem kamera 3D Distriklol dan **bukan** turunan preset kamera Distriklol. LunaVault akan dirancang secara terpisah sebagai **Cinematic Motion Graphics System** (transformasi layer, parallax multi-bidang, pergerakan dokumen bukti, fokus/highlight objek bukti, animasi tipografi & HUD, transisi komposisi, serta gerak halus *Sang Arsiparis*).
+  * Lip-sync berbasis viseme/fonem dan *multi-character two-shot* berada di luar cakupan paket kamera ini (`DEFERRED FEATURES` ke tahap berikutnya).
+
+### 7.2 Perilaku Kamera yang Diharapkan (`Distriklol`)
+1. **Gerak Kamera Bertujuan (Purposeful Comedy Motion):** Setiap pergerakan kamera wajib mendukung cerita—*wide/medium* untuk eksposisi lingkungan, *camera hold* saat penyampaian dialog, *snap zoom-in* atau *close-up* untuk *punchline*, dan *reaction shake* singkat saat kaget/marah. Hindari gerak kamera terus-menerus tanpa tujuan.
+2. **Kopling Karakter ↔ Lingkungan 2.5D:** Saat kamera Three.js melakukan *dolly* atau *pan*, karakter 2D dan bayangan kontaknya di lantai harus ikut terskala dan bergeser secara proporsional sehingga karakter terasa menyatu di ruang 3D, bukan menempel statis di layar.
+3. **Framing Aman & Anti-Clipping:** Karakter tidak boleh terpotong keluar batas frame `1080×1920`, tidak menutupi Top HUD (`DISTRIKLOL // EP #XXX`), dan tidak bertabrakan dengan zona aman subtitle.
+4. **Deterministik per Frame:** Setiap posisi dan skala kamera harus 100% deterministik terhadap `(frame, fps)` Remotion agar hasil render identik pada setiap eksekusi.
+
+### 7.3 Kebutuhan Shot & Preset (`Distriklol`)
+* **Preset Inti (Wajib untuk tahap implementasi Distriklol):**
+  * `static` — kamera diam (*deadpan* / dialog cepat).
+  * `wide_shot` — eksposisi lokasi 3D.
+  * `medium_shot` — framing narasi utama.
+  * `close_up` — reaksi emosi / pengantar *punchline*.
+  * `slow_zoom_in` — membangun ketegangan atau eskalasi absurditas.
+  * `snap_zoom_in` — dorongan cepat ke wajah/karakter pada momen *punchline* lalu *hold*.
+  * `reaction_shake` — getaran singkat teredam saat marah/kaget.
+  * `pan_left` & `pan_right` — sapuan horizontal lingkungan atau arah pandang.
+  * `off_center_left` & `off_center_right` — framing *rule-of-thirds* untuk variasi komposisi dan persiapan interaksi.
+* **Preset Opsional (Tetap Didukung):** `slow_zoom_out` (tarikan keluar untuk *absurd reveal*).
+
+### 7.4 Acceptance Criteria (Dapat Diuji)
+1. **Kopling 2.5D Terukur:** Pada preset `close_up` dan `snap_zoom_in`, skala & posisi `CharacterPuppetLayer` berubah sinkron dengan posisi Z/X kamera Three.js; bayangan lantai tetap menempel di bawah sepatu karakter.
+2. **Camera Hold Terbukti:** Pada shot yang menetapkan fase *hold*, transformasi kamera tetap konstan sepanjang rentang *hold* tersebut.
+3. **Zero Clipping & Overflow:** Pada seluruh preset dengan batas clamping aktif, bounding box karakter tetap di dalam viewport `1080×1920` pada frame awal, tengah, dan akhir scene.
+4. **Backward Compatibility 100%:** Episode lama (termasuk Episode `#9001` dari Phase 3.5) yang hanya memiliki string `camera` sederhana tanpa field kamera terstruktur tetap ter-render valid tanpa error dengan `render_props.json` `schemaVersion: 1`.
+5. **Isolasi LunaVault:** Tidak ada perubahan perilaku visual maupun regresi pada `LunaVaultComposition`.
+
+---
+
+## 8. Implementation Status & Revision History
+
+### 8.1 Status Fitur Saat Ini
+| Status | Cakupan |
+| :--- | :--- |
+| **`IMPLEMENTED FEATURES`** | Web Studio PWA & Desktop Command Center, CEO PIN Gate, Supabase Schema & Migrations 001–005, 3-Tier AI Router (Nolan, Tifa, Rohan, Evelyn), Worker Queue + Lease/Heartbeat + Quarantine, Marika Audio Engine (`Edge-TTS` + `FFmpeg`), Ekko Render Engine (`Remotion` + `Three.js` + strict `FFprobe` + private Storage + Migration 005), Controlled Offline & Live E2E (Distriklol & LunaVault). |
+| **`VERIFIED CURRENT BEHAVIOR`** | Distriklol memakai 8 preset linear dasar di `video/src/shared/camera.ts` (`scale 0.96..1.12`, `translate ±2%`); kamera 3D bergerak tipis di `DistriklolScene3D.tsx`, namun `CharacterPuppetLayer.tsx` belum terkopel dengan `cameraTransform`. |
+| **`PLANNED DESIGN`** | Distriklol Cinematic 3D Comedy Camera System (Bagian 7 PRD & Bagian 10 BLUEPRINT), kontrak opsional `cameraPlan` pada storyboard/render props (`schemaVersion: 1`). |
+| **`DEFERRED FEATURES`** | LunaVault Cinematic Motion Graphics System (rancangan terpisah), Viseme/Phoneme Lip-Sync & Modular SVG Rig, Two-Shot & 2D Punchline VFX, Fase 3 `n8n` Auto-Upload, Fase 4 VPS/`9Router`/`Whisper`. |
+
+### 8.2 Revision History
+| Versi | Tanggal | Ringkasan Perubahan |
+| :--- | :--- | :--- |
+| `v1.0` | Phase 1A | Draft final PRD awal (Visi, Channel DNA, 6 Karyawan, Office Design, Roadmap). |
+| `v1.1` | 2026-12-01 (Phase 3.8) | Penambahan Bagian 7 (Distriklol Cinematic Camera System `PLANNED DESIGN`, batas LunaVault `DEFERRED FEATURES`, acceptance criteria) dan Bagian 8 (Implementation Status & Revision History). |
 * **Fase 3 — Distribusi Multi-Platform:** Semi-auto (download dari PWA/Telegram) → Integrasi **n8n** untuk auto-publish terjadwal ke YT Shorts, TikTok, IG Reels, dan FB Reels.
 * **Fase 4 — Analitik & Skala 24/7 (Opsional):** Tarik data *views* asli ke HUD `Tayang/Views`, tambah `Whisper` jika memakai suara sendiri/clone, dan pindah worker + `9Router` ke VPS 24/7.

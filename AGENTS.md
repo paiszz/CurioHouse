@@ -58,3 +58,14 @@ This file defines the mandatory rules for all AI agents working in the **CurioHo
 * **Zero Secret Leakage:** Never commit `.env` or `.env.local`, and never expose `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `SUPABASE_SECRET_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` to client-side code.
 * **Database Safety:** Enforce Supabase Row Level Security (RLS) on all tables.
 * **Command Injection Prevention:** Any invocation of `yt-dlp` or `FFmpeg` in `worker/` must validate URLs against a strict domain allowlist (`youtube.com`, `youtu.be`, `tiktok.com`, `instagram.com`) and execute via argument arrays (`execFile` / `spawn`)—never interpolated shell strings.
+
+---
+
+## 6. Documentation Governance & Source-of-Truth Rules (MANDATORY)
+* **Read Before Acting:** Always read `docs/PRD.md` and `docs/BLUEPRINT.md` before starting any task that affects product behavior, visual direction, data contracts, or technical architecture.
+* **Clear Ownership (No Duplication):**
+  * `docs/PRD.md` is the authoritative source of truth for **product requirements**, channel identity, UX expectations, acceptance criteria, and high-level roadmap status.
+  * `docs/BLUEPRINT.md` is the authoritative source of truth for **technical architecture**, data flow, module boundaries, schema/contracts, and testing strategy.
+  * Use cross-references between documents instead of duplicating detailed specifications.
+* **Never Treat Planned Work as Implemented:** Never assume sections marked `PLANNED DESIGN` or `DEFERRED FEATURES` already exist in code. Always verify current behavior against the actual source files before relying on it.
+* **Keep Docs Synchronized:** Whenever approved product requirements or technical architecture change, update `docs/PRD.md` and/or `docs/BLUEPRINT.md` accordingly so documentation stays aligned with the codebase.
