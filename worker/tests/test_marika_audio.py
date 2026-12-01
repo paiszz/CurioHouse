@@ -27,12 +27,26 @@ from typing import Any
 from worker.src.config import WorkerConfig
 from worker.src.dispatcher import JobDispatcher
 from worker.src.errors import JobTimeoutError, PermanentJobError, RetryableJobError
+from worker.src.marika.ab_voice_test import (
+    DEFAULT_AB_SAMPLES,
+    cleanup_ab_experiment_dir,
+    run_offline_ab_voice_experiment,
+)
 from worker.src.marika.ffmpeg_audio import probe_audio, process_and_mix_audio
 from worker.src.marika.handler import create_marika_audio_handler
 from worker.src.marika.tts import (
     DEFAULT_VOICE_ID,
     convert_word_boundary_event,
     synthesize_voiceover_edge_tts,
+)
+from worker.src.marika.voice_profiles import (
+    BASELINE_VOICE_PROFILE,
+    CHANNEL_VOICE_PROFILES,
+    VoiceProfile,
+    resolve_voice_profile,
+    validate_marika_channel_slug,
+    validate_rate_pitch,
+    validate_voice_profile,
 )
 from worker.src.poller import WorkerPoller
 from worker.src.supabase_queue import WorkerQueueClient
@@ -549,6 +563,221 @@ class MarikaAudioEngineTests(unittest.TestCase):
             self.assertIsNone(fake.episodes[EPISODE_ID]["audio_url"])
             self.assertEqual(fake.storage.uploads, {})
             self.assertEqual(list((Path(tmp) / "work_wb").glob("job-*")), [])
+
+    # =========================================================================
+    # Phase 3.10 Step 1 — Voice Profile, Handler Integration & A/B Harness Tests
+    # =========================================================================
+
+    def test_08_voice_profiles_resolution_validation_and_fallback(self) -> None:
+        # 1. Distriklol & LunaVault resolve their distinct experimental candidates
+        distrik = resolve_voice_profile("distriklol")
+        self.assertEqual(distrik.voice, "id-ID-ArdiNeural")
+        self.assertEqual(distrik.rate, "+8%")
+        self.assertEqual(distrik.pitch, "+2Hz")
+
+        luna = resolve_voice_profile("LunaVault")
+        self.assertEqual(luna.voice, "id-ID-ArdiNeural")
+        self.assertEqual(luna.rate, "-6%")
+        self.assertEqual(luna.pitch, "-5Hz")
+
+        # 2. Baseline profile preserved unchanged for A/B comparison & fallback
+        self.assertEqual(BASELINE_VOICE_PROFILE.rate, "+0%")
+        self.assertEqual(BASELINE_VOICE_PROFILE.pitch, "+0Hz")
+        self.assertIn("distriklol", CHANNEL_VOICE_PROFILES)
+        self.assertIn("lunavault", CHANNEL_VOICE_PROFILES)
+
+        # 3. Unknown channel with strict_channel=False falls back safely to baseline
+        fallback = resolve_voice_profile("unknown_channel", strict_channel=False)
+        self.assertEqual(fallback, BASELINE_VOICE_PROFILE)
+        self.assertEqual(
+            resolve_voice_profile(None, strict_channel=False), BASELINE_VOICE_PROFILE
+        )
+
+        # 4. Invalid channel slug with strict_channel=True (production) raises PermanentJobError
+        for bad_slug in ("", "   ", "evil_channel", None, 123):
+            with self.assertRaises(PermanentJobError):
+                validate_marika_channel_slug(bad_slug)
+            with self.assertRaises(PermanentJobError):
+                resolve_voice_profile(bad_slug, strict_channel=True)
+
+        # 5. Malformed rate/pitch/voice rejected loudly (no silent corruption)
+        for bad_rate in ("8%", "+99%", "fast", "", 10):
+            with self.assertRaises(PermanentJobError):
+                validate_rate_pitch(bad_rate, "+0Hz")
+        for bad_pitch in ("2Hz", "+99Hz", "-2st", "", 5):
+            with self.assertRaises(PermanentJobError):
+                validate_rate_pitch("+0%", bad_pitch)
+        with self.assertRaises(PermanentJobError):
+            validate_voice_profile(VoiceProfile(voice="  ", rate="+0%", pitch="+0Hz"))
+
+    def test_09_marika_handler_forwards_distinct_channel_profiles_and_blocks_payload_override(self) -> None:
+        luna_ep_id = "33333333-3333-4333-8333-333333333333"
+        luna_ch_id = "44444444-4444-4444-8444-444444444444"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FullFakeSupabaseClient()
+            fake.channels.append(
+                {
+                    "id": luna_ch_id,
+                    "slug": "lunavault",
+                    "voice_id": "id-ID-ArdiNeural",
+                }
+            )
+            fake.episodes[luna_ep_id] = {
+                "id": luna_ep_id,
+                "channel_id": luna_ch_id,
+                "channel_slug": "lunavault",
+                "episode_number": 2,
+                "status": "script_approved",
+                "selected_script": "Berkas nomor dua dibuka malam ini.",
+                "audio_url": None,
+            }
+
+            # Enqueue both channels; attempt untrusted payload override on Distriklol
+            fake.rpc(
+                "worker_enqueue_job",
+                {
+                    "p_episode_id": EPISODE_ID,
+                    "p_job_type": "audio",
+                    "p_payload_json": {
+                        "rate": "+40%",
+                        "pitch": "+30Hz",
+                        "voice": "evil-voice",
+                    },
+                },
+            ).execute()
+            fake.rpc(
+                "worker_enqueue_job",
+                {"p_episode_id": luna_ep_id, "p_job_type": "audio"},
+            ).execute()
+
+            tts_calls: list[dict[str, Any]] = []
+
+            def recording_factory(**kwargs: Any) -> _FakeEdgeCommunicate:
+                tts_calls.append(dict(kwargs))
+                return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+            cfg = WorkerConfig(
+                supabase_url="https://example.supabase.co",
+                supabase_secret_key="sb_secret_dummy_test_key_123456",
+                worker_id="worker-marika-profiles",
+                poll_interval_sec=0.05,
+                heartbeat_interval_sec=0.05,
+                temp_root=Path(tmp) / "work_profiles",
+            )
+            dispatcher = JobDispatcher(register_default_stubs=True)
+            dispatcher.register(
+                "audio",
+                create_marika_audio_handler(
+                    fake,
+                    cfg,
+                    communicate_factory=recording_factory,
+                    subprocess_runner=_make_fake_subprocess_runner(ffprobe_duration=12.5),
+                ),
+            )
+            poller = WorkerPoller(cfg, WorkerQueueClient(fake), dispatcher)
+            poller.poll_once()
+            poller.poll_once()
+
+            self.assertEqual(len(tts_calls), 2)
+            # Distriklol received +8% / +2Hz and IGNORED untrusted payload override
+            self.assertEqual(tts_calls[0]["voice"], "id-ID-ArdiNeural")
+            self.assertEqual(tts_calls[0]["rate"], "+8%")
+            self.assertEqual(tts_calls[0]["pitch"], "+2Hz")
+            self.assertEqual(tts_calls[0]["boundary"], "WordBoundary")
+
+            # LunaVault received distinct -6% / -5Hz profile
+            self.assertEqual(tts_calls[1]["voice"], "id-ID-ArdiNeural")
+            self.assertEqual(tts_calls[1]["rate"], "-6%")
+            self.assertEqual(tts_calls[1]["pitch"], "-5Hz")
+            self.assertEqual(tts_calls[1]["boundary"], "WordBoundary")
+
+            # Backward-compatible timestamps schema & t=0 alignment preserved on both
+            for slug, ep_id in (("distriklol", EPISODE_ID), ("lunavault", luna_ep_id)):
+                ts_key = f"{slug}/{ep_id}/audio/timestamps.json"
+                ts_doc = json.loads(fake.storage.uploads[ts_key]["bytes"].decode("utf-8"))
+                self.assertEqual(ts_doc["version"], 1)
+                self.assertEqual(ts_doc["channelSlug"], slug)
+                self.assertEqual(ts_doc["wordCount"], 3)
+                self.assertEqual(ts_doc["words"][0]["startSec"], 0.0)
+
+    def test_10_tts_rate_pitch_forwarding_and_backward_compatibility(self) -> None:
+        recorded: list[dict[str, Any]] = []
+
+        def fake_factory(**kwargs: Any) -> _FakeEdgeCommunicate:
+            recorded.append(dict(kwargs))
+            return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Legacy call without rate/pitch defaults to +0% / +0Hz
+            res_default = synthesize_voiceover_edge_tts(
+                script_text="Di distrik ini.",
+                output_path=Path(tmp) / "legacy.mp3",
+                communicate_factory=fake_factory,
+            )
+            self.assertEqual(recorded[0]["rate"], "+0%")
+            self.assertEqual(recorded[0]["pitch"], "+0Hz")
+            self.assertEqual(recorded[0]["boundary"], "WordBoundary")
+            self.assertEqual(len(res_default.timestamps), 3)
+            self.assertEqual(res_default.timestamps[0].start_sec, 0.0)
+
+            # 2. Explicit rate/pitch forwarded to Communicate
+            synthesize_voiceover_edge_tts(
+                script_text="Di distrik ini.",
+                output_path=Path(tmp) / "custom.mp3",
+                voice_id="id-ID-ArdiNeural",
+                rate="+8%",
+                pitch="+2Hz",
+                communicate_factory=fake_factory,
+            )
+            self.assertEqual(recorded[1]["rate"], "+8%")
+            self.assertEqual(recorded[1]["pitch"], "+2Hz")
+
+            # 3. Invalid rate/pitch fails loudly before calling Edge-TTS
+            with self.assertRaises(PermanentJobError):
+                synthesize_voiceover_edge_tts(
+                    script_text="Di distrik ini.",
+                    output_path=Path(tmp) / "bad.mp3",
+                    rate="bad",
+                    pitch="+0Hz",
+                    communicate_factory=fake_factory,
+                )
+
+    def test_11_offline_ab_voice_experiment_harness_mocked_and_cleanup(self) -> None:
+        calls: list[dict[str, Any]] = []
+
+        def fake_factory(**kwargs: Any) -> _FakeEdgeCommunicate:
+            calls.append(dict(kwargs))
+            return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "ab_out"
+            script = "Di distrik ini, Kiko cuma mau beli es teh tapi disuruh bayar parkir dulu."
+            results = run_offline_ab_voice_experiment(
+                channel_slug="distriklol",
+                script_text=script,
+                output_dir=out_dir,
+                samples=DEFAULT_AB_SAMPLES,
+                communicate_factory=fake_factory,
+                subprocess_runner=_make_fake_subprocess_runner(ffprobe_duration=4.2),
+            )
+            self.assertEqual(len(results), 3)
+            self.assertEqual([r.sample_name for r in results], ["baseline", "candidate_a", "candidate_b"])
+            self.assertEqual([c["rate"] for c in calls], ["+0%", "+8%", "-6%"])
+            self.assertEqual([c["pitch"] for c in calls], ["+0Hz", "+2Hz", "-5Hz"])
+            # Identical text used across all 3 samples
+            self.assertTrue(all(c["text"] == script for c in calls))
+            # Never writes production final_audio.mp3
+            self.assertFalse((out_dir / "distriklol" / "final_audio.mp3").exists())
+            meta_file = out_dir / "distriklol" / "ab_metadata.json"
+            self.assertTrue(meta_file.is_file())
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            self.assertEqual(meta["channel"], "distriklol")
+            self.assertEqual(len(meta["samples"]), 3)
+
+            # Cleanup removes temp directory cleanly
+            cleanup_ab_experiment_dir(out_dir)
+            self.assertFalse(out_dir.exists())
 
 
 if __name__ == "__main__":

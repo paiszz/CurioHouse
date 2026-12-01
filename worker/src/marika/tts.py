@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
 from worker.src.errors import JobTimeoutError, PermanentJobError, RetryableJobError
+from worker.src.marika.voice_profiles import DEFAULT_VOICE_ID, validate_rate_pitch
 
-DEFAULT_VOICE_ID = "id-ID-ArdiNeural"
 TICKS_PER_SECOND = 10_000_000  # Edge-TTS emits 100-nanosecond ticks
 MAX_SCRIPT_LENGTH = 20_000
 
@@ -175,6 +175,7 @@ def synthesize_voiceover_edge_tts(
         )
 
     resolved_voice = (voice_id or "").strip() or DEFAULT_VOICE_ID
+    clean_rate, clean_pitch = validate_rate_pitch(rate, pitch)
     factory = communicate_factory or _default_communicate_factory
 
     async def _runner() -> TtsSynthesisResult:
@@ -183,8 +184,8 @@ def synthesize_voiceover_edge_tts(
                 script_text=clean_script,
                 voice_id=resolved_voice,
                 output_path=output_path,
-                rate=rate,
-                pitch=pitch,
+                rate=clean_rate,
+                pitch=clean_pitch,
                 communicate_factory=factory,
             ),
             timeout=timeout_sec,

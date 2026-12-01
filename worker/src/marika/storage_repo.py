@@ -7,6 +7,10 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from worker.src.errors import PermanentJobError, RetryableJobError
+from worker.src.marika.voice_profiles import (
+    DEFAULT_VOICE_ID,
+    validate_marika_channel_slug,
+)
 
 
 @dataclass(frozen=True)
@@ -85,14 +89,16 @@ def fetch_episode_audio_input(
             "Episode selected_script is empty; cannot produce audio."
         )
 
+    clean_slug = validate_marika_channel_slug(ch.get("slug"))
+
     return EpisodeAudioInput(
         episode_id=str(ep["id"]),
         channel_id=str(ch["id"]),
-        channel_slug=str(ch["slug"]).strip().lower(),
+        channel_slug=clean_slug,
         episode_number=int(ep.get("episode_number", 0)),
         status=str(ep.get("status", "")),
         selected_script=script,
-        voice_id=str(ch.get("voice_id") or "id-ID-ArdiNeural").strip(),
+        voice_id=str(ch.get("voice_id") or DEFAULT_VOICE_ID).strip(),
     )
 
 
