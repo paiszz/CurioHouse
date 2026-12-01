@@ -1136,6 +1136,51 @@ class MarikaAudioEngineTests(unittest.TestCase):
                     )
                 )
 
+    def test_16_step2b_voice_direction_plan_compatible_with_step2a_edge_adapter(self) -> None:
+        from worker.src.marika.voice_direction import build_voice_direction_plan
+
+        recorded: list[dict[str, Any]] = []
+
+        def fake_factory(**kwargs: Any) -> _FakeEdgeCommunicate:
+            recorded.append(dict(kwargs))
+            return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+        adapter = EdgeTtsAdapter(communicate_factory=fake_factory)
+        registry = TtsProviderRegistry(
+            adapters={EDGE_TTS_PROVIDER_NAME: adapter},
+            channel_providers={"distriklol": "edge_tts", "lunavault": "edge_tts"},
+        )
+
+        script = (
+            "Di distrik ini Kiko beli es teh. "
+            "Eh, disuruh bayar parkir dulu?! "
+            "Bara cuma senyum datar..."
+        )
+        chosen_adapter = registry.resolve_adapter_for_channel("distriklol")
+        base_id = resolve_provider_voice_identity("distriklol", provider_name=chosen_adapter.name)
+        plan = build_voice_direction_plan(
+            script_text=script,
+            channel_slug="distriklol",
+            base_identity=base_id,
+            capabilities=chosen_adapter.capabilities,
+        )
+        self.assertEqual("".join(seg.text for seg in plan), script)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for seg in plan:
+                res = chosen_adapter.synthesize(
+                    TtsSynthesisRequest(
+                        script_text=seg.text,
+                        output_path=Path(tmp) / f"seg_{seg.index}.mp3",
+                        voice_identity=seg.voice_identity,
+                    )
+                )
+                self.assertEqual(res.provider_name, "edge_tts")
+                self.assertEqual(res.voice_id, "id-ID-ArdiNeural")
+                self.assertGreater(len(res.timestamps), 0)
+
+        self.assertEqual(len(recorded), len(plan))
+
 
 if __name__ == "__main__":
     unittest.main()
