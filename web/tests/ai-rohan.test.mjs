@@ -989,6 +989,122 @@ async function run() {
     );
   });
 
+  // 14. Phase 3.9 Step 4C: Distriklol persists sanitized cameraPlan & preserves legacy scenes without cameraPlan
+  await test("14. Rohan Distriklol: menyimpan cameraPlan hasil sanitasi ke storyboard_json & mempertahankan scene legacy", async () => {
+    const { client, db } = createMockSupabase();
+    let capturedSystemPrompt = "";
+
+    const res = await runRohanVisualDirector(
+      { episodeId: EPISODE_ID, channelSlug: "distriklol" },
+      {
+        supabase: client,
+        fetchSnapshot: async () => FAKE_SNAPSHOT,
+        generateJson: async ({ systemPrompt, validate }) => {
+          capturedSystemPrompt = systemPrompt;
+          const raw = makeValidDistriklolStoryboard();
+          raw.scenes[0].cameraPlan = {
+            preset: "snap_zoom_in",
+            shotType: "reaction",
+            easing: "snap_out",
+            holdRatio: 0.7,
+            extraJunk: "dropped",
+            subBeats: [
+              { atProgress: 0.5, preset: "reaction_shake", durationSec: 0.4 },
+              { atProgress: 0.85, preset: "close_up" },
+              { atProgress: 0.95, preset: "wide_shot" },
+            ],
+          };
+          raw.scenes[1].cameraPlan = {
+            preset: "invalid_enum",
+            movementDurationSec: -5,
+            holdRatio: Number.NaN,
+          };
+          // Scene 2 intentionally omits cameraPlan
+          const v = validate(raw);
+          assert.equal(v.valid, true);
+          return { ok: true, data: v.value, metadata: FAKE_AI_META };
+        },
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.match(capturedSystemPrompt, /cameraPlan/);
+    assert.equal(db.episodes[0].status, "waiting_script_approval");
+    assert.deepEqual(db.episodes[0].storyboard_json[0].cameraPlan, {
+      preset: "snap_zoom_in",
+      shotType: "reaction",
+      easing: "snap_out",
+      holdRatio: 0.7,
+      subBeats: [
+        { atProgress: 0.5, preset: "reaction_shake", durationSec: 0.4 },
+        { atProgress: 0.85, preset: "close_up" },
+      ],
+    });
+    assert.equal("cameraPlan" in db.episodes[0].storyboard_json[1], false);
+    assert.equal("cameraPlan" in db.episodes[0].storyboard_json[2], false);
+
+    // Defense-in-depth: even if a mocked generateJson returned unsanitized cameraPlan bypassing validate,
+    // persistence still sanitizes before writing to episodes.storyboard_json
+    const { client: cBypass, db: dbBypass } = createMockSupabase();
+    const resBypass = await runRohanVisualDirector(
+      { episodeId: EPISODE_ID, channelSlug: "distriklol" },
+      {
+        supabase: cBypass,
+        fetchSnapshot: async () => FAKE_SNAPSHOT,
+        generateJson: async () => {
+          const raw = makeValidDistriklolStoryboard();
+          raw.scenes[0].cameraPlan = {
+            preset: "medium_shot",
+            holdRatio: 2.5,
+            injectedKey: "must_never_persist",
+            movementDurationSec: Number.NaN,
+          };
+          return { ok: true, data: raw, metadata: FAKE_AI_META };
+        },
+      }
+    );
+    assert.equal(resBypass.ok, true);
+    assert.deepEqual(dbBypass.episodes[0].storyboard_json[0].cameraPlan, {
+      preset: "medium_shot",
+      holdRatio: 1,
+    });
+  });
+
+  // 15. Phase 3.9 Step 4C: LunaVault prompt & persistence isolation (never writes cameraPlan)
+  await test("15. Rohan LunaVault: prompt tanpa cameraPlan & persistence membuang cameraPlan yang disuntikkan", async () => {
+    const { client, db } = createMockSupabase();
+    let capturedSystemPrompt = "";
+
+    const res = await runRohanVisualDirector(
+      { episodeId: EPISODE_LUNA_ID, channelSlug: "lunavault" },
+      {
+        supabase: client,
+        fetchSnapshot: async () => FAKE_SNAPSHOT,
+        generateJson: async ({ systemPrompt, validate }) => {
+          capturedSystemPrompt = systemPrompt;
+          const injected = makeValidLunaVaultStoryboard();
+          injected.scenes[0].cameraPlan = {
+            preset: "snap_zoom_in",
+            easing: "snap_out",
+            holdRatio: 0.7,
+          };
+          const v = validate(injected);
+          assert.equal(v.valid, true);
+          // Validator itself must already strip cameraPlan for lunavault
+          assert.equal("cameraPlan" in v.value.scenes[0], false);
+          return { ok: true, data: v.value, metadata: FAKE_AI_META };
+        },
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.ok(!capturedSystemPrompt.includes("cameraPlan"));
+    assert.equal(db.episodes[1].status, "waiting_script_approval");
+    for (const persistedScene of db.episodes[1].storyboard_json) {
+      assert.equal("cameraPlan" in persistedScene, false);
+    }
+  });
+
   const passed = results.filter((r) => r.ok).length;
   console.log(`\nSUMMARY: ${passed}/${results.length} Rohan unit tests passed.`);
 }

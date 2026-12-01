@@ -11,6 +11,14 @@ export type {
   NolanInput,
   NolanOutput,
   PromptPair,
+  RohanCameraEasing,
+  RohanCameraPlan,
+  RohanCameraPreset,
+  RohanCameraShotType,
+  RohanCameraSubBeat,
+  RohanCameraTarget,
+  RohanCameraTransition,
+  RohanCharacterFraming,
   RohanInput,
   RohanOutput,
   RohanSceneItem,
@@ -34,6 +42,7 @@ export type {
 } from "@/lib/ai/contracts/validators";
 
 export {
+  sanitizeRohanCameraPlan,
   toSerializedPlatformCaptions,
   validateChannelDna,
   validateEvelynInput,

@@ -1,6 +1,7 @@
 import "server-only";
 import {
   buildRohanPrompt,
+  sanitizeRohanCameraPlan,
   validateRohanInput,
   validateRohanOutput,
   type RohanInput,
@@ -461,13 +462,14 @@ export async function runRohanVisualDirector(
 
     hasActiveClaim = true;
 
-    // 5. Invoke 3-Tier AI Router with strict Rohan contract validator + allowedCharacters
+    // 5. Invoke 3-Tier AI Router with strict Rohan contract validator + allowedCharacters + channelSlug
     const prompt = buildRohanPrompt(rohanInput);
     const aiRes = await generateJson<RohanOutput>({
       ...prompt,
       validate: (parsed) =>
         validateRohanOutput(parsed, {
           allowedCharacters: availableAssets.characters,
+          channelSlug: channel.slug,
         }),
     });
 
@@ -497,15 +499,24 @@ export async function runRohanVisualDirector(
     );
 
     // 6. Persist validated storyboard_json & advance episode to Checkpoint 1 (`waiting_script_approval`)
-    const storyboardJson: Json = storyboardResult.scenes.map((scene) => ({
-      timeRange: scene.timeRange,
-      durationSec: scene.durationSec,
-      location: scene.location,
-      character: scene.character,
-      expressionOrPose: scene.expressionOrPose,
-      camera: scene.camera,
-      highlightText: scene.highlightText,
-    }));
+    const isDistriklolChannel = channel.slug.trim().toLowerCase() === "distriklol";
+    const storyboardJson: Json = storyboardResult.scenes.map((scene) => {
+      const sanitizedPlan = isDistriklolChannel
+        ? sanitizeRohanCameraPlan(scene.cameraPlan)
+        : undefined;
+      return {
+        timeRange: scene.timeRange,
+        durationSec: scene.durationSec,
+        location: scene.location,
+        character: scene.character,
+        expressionOrPose: scene.expressionOrPose,
+        camera: scene.camera,
+        highlightText: scene.highlightText,
+        ...(sanitizedPlan !== undefined
+          ? { cameraPlan: sanitizedPlan as unknown as Json }
+          : {}),
+      };
+    });
 
     const { data: savedEpRows, error: saveEpErr } = await supabase
       .from("episodes")

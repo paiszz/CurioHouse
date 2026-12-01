@@ -107,6 +107,62 @@ export interface RohanInput {
   };
 }
 
+export type RohanCameraPreset =
+  | "static"
+  | "wide_shot"
+  | "medium_shot"
+  | "close_up"
+  | "slow_zoom_in"
+  | "slow_zoom_out"
+  | "pan_left"
+  | "pan_right"
+  | "snap_zoom_in"
+  | "reaction_shake"
+  | "off_center_left"
+  | "off_center_right";
+
+export type RohanCameraShotType = "wide" | "medium" | "close_up" | "reaction";
+
+export type RohanCameraTarget =
+  | "character_center"
+  | "character_face"
+  | "environment_wide"
+  | "left_third"
+  | "right_third";
+
+export type RohanCameraEasing =
+  | "linear"
+  | "ease_out_cubic"
+  | "ease_in_out_sine"
+  | "snap_out";
+
+export type RohanCharacterFraming = "center" | "left" | "right";
+
+export type RohanCameraTransition = "hard_cut" | "punch_cut";
+
+export interface RohanCameraSubBeat {
+  atProgress: number;
+  preset: RohanCameraPreset;
+  durationSec?: number;
+}
+
+/**
+ * Optional Distriklol camera plan mirroring the canonical contract in
+ * `video/src/distriklol/camera/types.ts`, `worker/src/ekko/contracts.py`,
+ * and `docs/BLUEPRINT.md` (§10.4).
+ */
+export interface RohanCameraPlan {
+  shotType?: RohanCameraShotType;
+  preset?: RohanCameraPreset;
+  target?: RohanCameraTarget;
+  movementDurationSec?: number;
+  easing?: RohanCameraEasing;
+  holdRatio?: number;
+  characterFraming?: RohanCharacterFraming;
+  transition?: RohanCameraTransition;
+  subBeats?: RohanCameraSubBeat[];
+}
+
 export interface RohanSceneItem {
   timeRange: string;
   durationSec: number;
@@ -115,6 +171,7 @@ export interface RohanSceneItem {
   expressionOrPose: string;
   camera: string;
   highlightText: string;
+  cameraPlan?: RohanCameraPlan;
 }
 
 export interface RohanOutput {

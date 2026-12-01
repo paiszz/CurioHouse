@@ -7,6 +7,14 @@ import type {
   NolanIdeaItem,
   NolanInput,
   NolanOutput,
+  RohanCameraEasing,
+  RohanCameraPlan,
+  RohanCameraPreset,
+  RohanCameraShotType,
+  RohanCameraSubBeat,
+  RohanCameraTarget,
+  RohanCameraTransition,
+  RohanCharacterFraming,
   RohanInput,
   RohanOutput,
   RohanSceneItem,
@@ -71,6 +79,163 @@ export interface ValidateTifaOptions {
 
 export interface ValidateRohanOptions {
   allowedCharacters?: readonly string[];
+  channelSlug?: string;
+}
+
+const ALLOWED_ROHAN_CAMERA_PRESETS = new Set<string>([
+  "static",
+  "wide_shot",
+  "medium_shot",
+  "close_up",
+  "slow_zoom_in",
+  "slow_zoom_out",
+  "pan_left",
+  "pan_right",
+  "snap_zoom_in",
+  "reaction_shake",
+  "off_center_left",
+  "off_center_right",
+]);
+
+const ALLOWED_ROHAN_CAMERA_SHOT_TYPES = new Set<string>([
+  "wide",
+  "medium",
+  "close_up",
+  "reaction",
+]);
+
+const ALLOWED_ROHAN_CAMERA_TARGETS = new Set<string>([
+  "character_center",
+  "character_face",
+  "environment_wide",
+  "left_third",
+  "right_third",
+]);
+
+const ALLOWED_ROHAN_CAMERA_EASINGS = new Set<string>([
+  "linear",
+  "ease_out_cubic",
+  "ease_in_out_sine",
+  "snap_out",
+]);
+
+const ALLOWED_ROHAN_CHARACTER_FRAMINGS = new Set<string>([
+  "center",
+  "left",
+  "right",
+]);
+
+const ALLOWED_ROHAN_CAMERA_TRANSITIONS = new Set<string>([
+  "hard_cut",
+  "punch_cut",
+]);
+
+const MAX_ROHAN_CAMERA_MOVEMENT_DURATION_SEC = 10;
+const MAX_ROHAN_CAMERA_SUB_BEATS = 2;
+
+function round4(value: number): number {
+  const rounded = Math.round(value * 10_000) / 10_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function readOptionalFiniteNumber(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Soft-sanitizes an optional Distriklol `cameraPlan` aligned with
+ * `video/src/distriklol/camera/types.ts` and `worker/src/ekko/contracts.py`.
+ *
+ * Never rejects a valid 7-field storyboard scene: invalid fields/enums/numbers
+ * are stripped per-field and empty/malformed roots yield `undefined`.
+ */
+export function sanitizeRohanCameraPlan(raw: unknown): RohanCameraPlan | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+
+  const sanitized: RohanCameraPlan = {};
+
+  if (typeof raw.preset === "string" && ALLOWED_ROHAN_CAMERA_PRESETS.has(raw.preset)) {
+    sanitized.preset = raw.preset as RohanCameraPreset;
+  }
+  if (
+    typeof raw.shotType === "string" &&
+    ALLOWED_ROHAN_CAMERA_SHOT_TYPES.has(raw.shotType)
+  ) {
+    sanitized.shotType = raw.shotType as RohanCameraShotType;
+  }
+  if (typeof raw.target === "string" && ALLOWED_ROHAN_CAMERA_TARGETS.has(raw.target)) {
+    sanitized.target = raw.target as RohanCameraTarget;
+  }
+  if (typeof raw.easing === "string" && ALLOWED_ROHAN_CAMERA_EASINGS.has(raw.easing)) {
+    sanitized.easing = raw.easing as RohanCameraEasing;
+  }
+  if (
+    typeof raw.characterFraming === "string" &&
+    ALLOWED_ROHAN_CHARACTER_FRAMINGS.has(raw.characterFraming)
+  ) {
+    sanitized.characterFraming = raw.characterFraming as RohanCharacterFraming;
+  }
+  if (
+    typeof raw.transition === "string" &&
+    ALLOWED_ROHAN_CAMERA_TRANSITIONS.has(raw.transition)
+  ) {
+    sanitized.transition = raw.transition as RohanCameraTransition;
+  }
+
+  const moveDur = readOptionalFiniteNumber(raw.movementDurationSec);
+  if (
+    moveDur !== null &&
+    moveDur > 0 &&
+    moveDur <= MAX_ROHAN_CAMERA_MOVEMENT_DURATION_SEC
+  ) {
+    sanitized.movementDurationSec = round4(moveDur);
+  }
+
+  const holdRatio = readOptionalFiniteNumber(raw.holdRatio);
+  if (holdRatio !== null) {
+    sanitized.holdRatio = round4(Math.min(1, Math.max(0, holdRatio)));
+  }
+
+  if (Array.isArray(raw.subBeats)) {
+    const validBeats: RohanCameraSubBeat[] = [];
+    for (const item of raw.subBeats) {
+      if (validBeats.length >= MAX_ROHAN_CAMERA_SUB_BEATS) {
+        break;
+      }
+      if (!isRecord(item)) {
+        continue;
+      }
+      if (
+        typeof item.preset !== "string" ||
+        !ALLOWED_ROHAN_CAMERA_PRESETS.has(item.preset)
+      ) {
+        continue;
+      }
+      const atProgress = readOptionalFiniteNumber(item.atProgress);
+      if (atProgress === null) {
+        continue;
+      }
+      const beat: RohanCameraSubBeat = {
+        atProgress: round4(Math.min(1, Math.max(0, atProgress))),
+        preset: item.preset as RohanCameraPreset,
+      };
+      const dur = readOptionalFiniteNumber(item.durationSec);
+      if (dur !== null && dur > 0 && dur <= MAX_ROHAN_CAMERA_MOVEMENT_DURATION_SEC) {
+        beat.durationSec = round4(dur);
+      }
+      validBeats.push(beat);
+    }
+    if (validBeats.length > 0) {
+      sanitized.subBeats = validBeats;
+    }
+  }
+
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
 function normalizeIdeaTitle(title: string): string {
@@ -540,6 +705,13 @@ export function validateRohanOutput(
     }
   }
 
+  const normalizedChannelSlug =
+    typeof options?.channelSlug === "string"
+      ? options.channelSlug.trim().toLowerCase()
+      : null;
+  const allowCameraPlan =
+    normalizedChannelSlug === null || normalizedChannelSlug === "distriklol";
+
   const scenes: RohanSceneItem[] = [];
   for (const rawScene of parsed.scenes) {
     if (!isRecord(rawScene)) {
@@ -603,6 +775,10 @@ export function validateRohanOutput(
       };
     }
 
+    const cameraPlan = allowCameraPlan
+      ? sanitizeRohanCameraPlan(rawScene.cameraPlan)
+      : undefined;
+
     scenes.push({
       timeRange,
       durationSec,
@@ -611,6 +787,7 @@ export function validateRohanOutput(
       expressionOrPose,
       camera,
       highlightText,
+      ...(cameraPlan !== undefined ? { cameraPlan } : {}),
     });
   }
 

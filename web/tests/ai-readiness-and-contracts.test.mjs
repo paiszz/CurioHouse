@@ -848,6 +848,205 @@ async function run() {
     );
   });
 
+  // --- H. PHASE 3.9 STEP 4C: ROHAN cameraPlan PROMPT & SOFT SANITIZATION TESTS (18 - 19) ---
+
+  await test("18. Rohan prompt isolation: Distriklol menerima panduan cameraPlan; LunaVault identik baseline", async () => {
+    const distrikPrompt = contracts.buildRohanPrompt({
+      channelDna: DISTRIKLOL_DNA,
+      finalScript: "Kiko kaget melihat tagihan parkir warung Pak Kumis.",
+      availableAssets: {
+        characters: ["Kiko", "Bara", "Pak Kumis"],
+        propsOrLocations: ["Warung Pak Kumis", "Trotoar Distrik"],
+      },
+    });
+    assert.match(distrikPrompt.systemPrompt, /cameraPlan/);
+    assert.match(distrikPrompt.systemPrompt, /snap_zoom_in/);
+    assert.match(distrikPrompt.systemPrompt, /reaction_shake/);
+    assert.match(distrikPrompt.systemPrompt, /off_center_left/);
+    assert.match(distrikPrompt.systemPrompt, /Option C\+/);
+    assert.match(distrikPrompt.systemPrompt, /maksimal 2/i);
+    assert.match(distrikPrompt.systemPrompt, /OPSIONAL/i);
+
+    const lunaPrompt = contracts.buildRohanPrompt({
+      channelDna: LUNAVAULT_DNA,
+      finalScript: "Berkas rahasia tahun 1974 dibuka kembali oleh Sang Arsiparis.",
+      availableAssets: {
+        characters: ["Sang Arsiparis"],
+        propsOrLocations: ["Papan Arsip Gelap"],
+      },
+    });
+    assert.ok(!lunaPrompt.systemPrompt.includes("cameraPlan"));
+    assert.ok(!lunaPrompt.systemPrompt.includes("snap_zoom_in"));
+    assert.ok(!lunaPrompt.systemPrompt.includes("reaction_shake"));
+    assert.ok(!lunaPrompt.systemPrompt.includes("subBeats"));
+    assert.ok(!lunaPrompt.systemPrompt.includes("Option C+"));
+
+    const expectedLunaSystemBaseline = [
+      "Kamu adalah Rohan, Sutradara Visual di studio CurioHouse.",
+      "Tugasmu memecah naskah final menjadi storyboard JSON yang dinamis dengan pergantian adegan cepat (hard cut 1–3 detik per scene) untuk video vertikal 9:16.",
+      "ATURAN KETAT:",
+      "1. Gunakan hanya karakter dan aset yang tersedia pada daftar aset & Channel DNA.",
+      "2. Setiap scene berdurasi antara 1 hingga 3 detik (`durationSec`: 1–3) dengan `timeRange` berurutan.",
+      "3. Balas HANYA dengan objek JSON valid sesuai skema berikut:",
+      `{`,
+      `  "scenes": [`,
+      `    {`,
+      `      "timeRange": "00:00-00:02",`,
+      `      "durationSec": 2,`,
+      `      "location": "string (setting/latar)",`,
+      `      "character": "string (nama karakter dari aset)",`,
+      `      "expressionOrPose": "string (ekspresi atau pose spesifik)",`,
+      `      "camera": "string (misal: Close-Up, Medium Shot, Slow Zoom-In)",`,
+      `      "highlightText": "string (1–3 kata subtitle tebal)"`,
+      `    }`,
+      `  ]`,
+      `}`,
+    ].join("\n");
+    assert.equal(lunaPrompt.systemPrompt, expectedLunaSystemBaseline);
+  });
+
+  await test("19. Rohan validator: soft sanitization cameraPlan Distriklol, malformed non-blocking, & LunaVault strip", async () => {
+    const baseScenes = () => [
+      {
+        timeRange: "00:00-00:02",
+        durationSec: 2,
+        location: "Halaman depan rumah Kiko",
+        character: "Kiko",
+        expressionOrPose: "kaget_melotot",
+        camera: "Snap Zoom",
+        highlightText: "LOH KOK?!",
+      },
+      {
+        timeRange: "00:02-00:05",
+        durationSec: 3,
+        location: "Trotoar Distrik",
+        character: "Bara",
+        expressionOrPose: "datar",
+        camera: "Off Center Left",
+        highlightText: "BAYAR PARKIR",
+      },
+      {
+        timeRange: "00:05-00:07",
+        durationSec: 2,
+        location: "Warung Pak Kumis",
+        character: "Pak Kumis",
+        expressionOrPose: "senyum_pede",
+        camera: "Wide Shot",
+        highlightText: "ATURAN BARU",
+      },
+    ];
+
+    // 1. Legacy storyboard without cameraPlan remains valid without cameraPlan keys
+    const legacyRes = contracts.validateRohanOutput(
+      { scenes: baseScenes() },
+      { allowedCharacters: ["Kiko", "Bara", "Pak Kumis"], channelSlug: "distriklol" }
+    );
+    assert.equal(legacyRes.valid, true);
+    for (const s of legacyRes.value.scenes) {
+      assert.equal("cameraPlan" in s, false);
+    }
+
+    // 2. Valid full cameraPlan + mixed sanitization + malformed roots do NOT reject storyboard
+    const richScenes = baseScenes();
+    richScenes[0].cameraPlan = {
+      preset: "snap_zoom_in",
+      shotType: "reaction",
+      target: "character_face",
+      movementDurationSec: 0.45,
+      easing: "snap_out",
+      holdRatio: 0.72,
+      characterFraming: "center",
+      transition: "punch_cut",
+      subBeats: [
+        { atProgress: 0.4, preset: "reaction_shake", durationSec: 0.35 },
+        { atProgress: 0.8, preset: "close_up", durationSec: 10 },
+      ],
+    };
+    richScenes[1].cameraPlan = {
+      preset: "invalid_orbit",
+      shotType: "medium",
+      target: "invalid_target",
+      easing: "bounce_extreme",
+      characterFraming: "left",
+      transition: "star_wipe",
+      unknownField: "must_be_dropped",
+      movementDurationSec: 15, // > 10 -> dropped
+      holdRatio: 1.5, // clamped -> 1
+      subBeats: [
+        "corrupt-entry",
+        { atProgress: -0.3, preset: "pan_left", durationSec: -2, extra: true },
+        { atProgress: Number.NaN, preset: "close_up" },
+        { atProgress: true, preset: "close_up" },
+        { atProgress: 1.4, preset: "snap_zoom_in", durationSec: 0.5 },
+        { atProgress: 0.9, preset: "wide_shot", durationSec: 0.4 }, // 3rd valid -> dropped (max 2)
+      ],
+    };
+    richScenes[2].cameraPlan = ["invalid-array-root"];
+
+    const distrikRes = contracts.validateRohanOutput(
+      { scenes: richScenes },
+      { allowedCharacters: ["Kiko", "Bara", "Pak Kumis"], channelSlug: "distriklol" }
+    );
+    assert.equal(distrikRes.valid, true);
+    assert.deepEqual(distrikRes.value.scenes[0].cameraPlan, richScenes[0].cameraPlan);
+    assert.deepEqual(distrikRes.value.scenes[1].cameraPlan, {
+      shotType: "medium",
+      characterFraming: "left",
+      holdRatio: 1,
+      subBeats: [
+        { atProgress: 0, preset: "pan_left" },
+        { atProgress: 1, preset: "snap_zoom_in", durationSec: 0.5 },
+      ],
+    });
+    assert.equal("cameraPlan" in distrikRes.value.scenes[2], false);
+
+    // 3. Direct sanitizer checks for invalid roots, booleans, NaN, Infinity, zero/neg/over-10, and empty result
+    for (const badRoot of [null, undefined, "static", 123, true, false, []]) {
+      assert.equal(contracts.sanitizeRohanCameraPlan(badRoot), undefined);
+    }
+    assert.equal(
+      contracts.sanitizeRohanCameraPlan({
+        preset: "unknown",
+        movementDurationSec: 0,
+        holdRatio: Number.NaN,
+        extra: "ignored",
+        subBeats: [{ atProgress: Number.POSITIVE_INFINITY, preset: "close_up" }],
+      }),
+      undefined
+    );
+    assert.deepEqual(
+      contracts.sanitizeRohanCameraPlan({
+        preset: "medium_shot",
+        movementDurationSec: true,
+        holdRatio: -0.5,
+      }),
+      { preset: "medium_shot", holdRatio: 0 }
+    );
+    assert.deepEqual(
+      contracts.sanitizeRohanCameraPlan({
+        preset: "wide_shot",
+        movementDurationSec: Number.NEGATIVE_INFINITY,
+        holdRatio: false,
+      }),
+      { preset: "wide_shot" }
+    );
+
+    // 4. LunaVault strips injected cameraPlan completely while keeping storyboard valid
+    const lunaScenes = baseScenes().map((s) => ({
+      ...s,
+      character: "Sang Arsiparis",
+      cameraPlan: { preset: "snap_zoom_in", easing: "snap_out", holdRatio: 0.7 },
+    }));
+    const lunaRes = contracts.validateRohanOutput(
+      { scenes: lunaScenes },
+      { allowedCharacters: ["Sang Arsiparis"], channelSlug: "lunavault" }
+    );
+    assert.equal(lunaRes.valid, true);
+    for (const s of lunaRes.value.scenes) {
+      assert.equal("cameraPlan" in s, false);
+    }
+  });
+
   const passed = results.filter((r) => r.ok).length;
   console.log(`\nSUMMARY: ${passed}/${results.length} readiness & contract unit tests passed.`);
 }
