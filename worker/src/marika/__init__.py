@@ -1,5 +1,20 @@
 """Marika Audio Engine package (Milestone 2.2 + Phase 3.10 Voice Direction Engine)."""
 
+from worker.src.marika.audio_assembly import (
+    DEFAULT_MAX_SEGMENT_RETRIES,
+    FINAL_DURATION_SANITY_TOLERANCE_SEC,
+    AssembledAudioResult,
+    AssembledSegmentTiming,
+    AudioAssembler,
+    AudioValidator,
+    ReconstructedTimestamps,
+    SegmentSynthesisOrchestrator,
+    SynthesizedSegment,
+    TimestampReconstructor,
+    pause_ms_to_pcm_frames,
+    pcm_frames_to_ticks,
+    read_canonical_wav_frame_count,
+)
 from worker.src.marika.voice_direction import (
     CHANNEL_DIRECTION_PROFILES,
     DISTRIKLOL_DIRECTION_PROFILE,
@@ -19,6 +34,19 @@ from worker.src.marika.voice_direction import (
 )
 
 __all__ = [
+    "DEFAULT_MAX_SEGMENT_RETRIES",
+    "FINAL_DURATION_SANITY_TOLERANCE_SEC",
+    "AssembledAudioResult",
+    "AssembledSegmentTiming",
+    "AudioAssembler",
+    "AudioValidator",
+    "ReconstructedTimestamps",
+    "SegmentSynthesisOrchestrator",
+    "SynthesizedSegment",
+    "TimestampReconstructor",
+    "pause_ms_to_pcm_frames",
+    "pcm_frames_to_ticks",
+    "read_canonical_wav_frame_count",
     "CHANNEL_DIRECTION_PROFILES",
     "DISTRIKLOL_DIRECTION_PROFILE",
     "LUNAVAULT_DIRECTION_PROFILE",

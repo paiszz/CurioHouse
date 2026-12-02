@@ -251,3 +251,142 @@ def process_and_mix_audio(
         raise RetryableJobError("FFmpeg exited 0 but produced empty output file.")
 
     return output_path
+
+
+CANONICAL_PCM_SAMPLE_RATE = 44100
+CANONICAL_PCM_CHANNELS = 2
+CANONICAL_PCM_SAMPLE_WIDTH_BYTES = 2  # pcm_s16le
+
+
+def _run_ffmpeg_command(
+    cmd: list[str],
+    *,
+    ffmpeg_bin: str,
+    timeout_sec: float,
+    runner: SubprocessRunner,
+    output_path: Path,
+    operation: str,
+) -> Path:
+    """Menjalankan perintah FFmpeg secara aman (`shell=False`) dengan timeout eksplisit."""
+    try:
+        proc = runner(
+            cmd,
+            shell=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise PermanentJobError(
+            f"FFmpeg binary '{ffmpeg_bin}' not found in PATH."
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise JobTimeoutError(
+            f"FFmpeg {operation} timed out after {timeout_sec}s."
+        ) from exc
+    except Exception as exc:
+        raise RetryableJobError(
+            f"FFmpeg {operation} execution failed ({type(exc).__name__})."
+        ) from exc
+
+    if proc.returncode != 0:
+        raise RetryableJobError(
+            f"FFmpeg {operation} failed with exit code {proc.returncode}."
+        )
+    if not output_path.exists() or output_path.stat().st_size <= 0:
+        raise RetryableJobError(
+            f"FFmpeg {operation} exited 0 but produced empty output file."
+        )
+    return output_path
+
+
+def decode_audio_to_pcm_wav(
+    *,
+    input_path: Path,
+    output_wav_path: Path,
+    sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
+    channels: int = CANONICAL_PCM_CHANNELS,
+    ffmpeg_bin: str = "ffmpeg",
+    timeout_sec: float = 60.0,
+    runner: SubprocessRunner = subprocess.run,
+) -> Path:
+    """Men-decode audio segmen (MP3/WAV/OGG) ke PCM WAV kanonik (pcm_s16le, 44.1kHz, stereo)."""
+    if not input_path.exists() or not input_path.is_file() or input_path.stat().st_size <= 0:
+        raise PermanentJobError(
+            f"Input segment audio missing or empty before PCM decode: {input_path.name}"
+        )
+    output_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(input_path),
+        "-vn",
+        "-c:a",
+        "pcm_s16le",
+        "-ar",
+        str(int(sample_rate)),
+        "-ac",
+        str(int(channels)),
+        str(output_wav_path),
+    ]
+    return _run_ffmpeg_command(
+        cmd,
+        ffmpeg_bin=ffmpeg_bin,
+        timeout_sec=timeout_sec,
+        runner=runner,
+        output_path=output_wav_path,
+        operation="PCM decode",
+    )
+
+
+def encode_wav_to_mp3(
+    *,
+    input_wav_path: Path,
+    output_mp3_path: Path,
+    sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
+    channels: int = CANONICAL_PCM_CHANNELS,
+    bitrate: str = "192k",
+    ffmpeg_bin: str = "ffmpeg",
+    timeout_sec: float = 120.0,
+    runner: SubprocessRunner = subprocess.run,
+) -> Path:
+    """Meng-encode WAV tergabung menjadi MP3 kanonik (libmp3lame, 192k, 44.1kHz, stereo)."""
+    if (
+        not input_wav_path.exists()
+        or not input_wav_path.is_file()
+        or input_wav_path.stat().st_size <= 0
+    ):
+        raise PermanentJobError(
+            f"Assembled WAV missing or empty before MP3 encode: {input_wav_path.name}"
+        )
+    output_mp3_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(input_wav_path),
+        "-vn",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        bitrate,
+        "-ar",
+        str(int(sample_rate)),
+        "-ac",
+        str(int(channels)),
+        str(output_mp3_path),
+    ]
+    return _run_ffmpeg_command(
+        cmd,
+        ffmpeg_bin=ffmpeg_bin,
+        timeout_sec=timeout_sec,
+        runner=runner,
+        output_path=output_mp3_path,
+        operation="MP3 encode",
+    )

@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from worker.src.config import WorkerConfig
 from worker.src.dispatcher import JobExecutionContext, JobHandler
 from worker.src.errors import LeaseLostError, PermanentJobError
+from worker.src.marika.audio_assembly import (
+    AudioAssembler,
+    AudioValidator,
+    SegmentSynthesisOrchestrator,
+    TimestampReconstructor,
+)
 from worker.src.marika.ffmpeg_audio import (
     SubprocessRunner,
     probe_audio,
@@ -28,6 +35,7 @@ from worker.src.marika.storage_repo import (
     upload_private_media_file,
 )
 from worker.src.marika.tts import CommunicateFactory
+from worker.src.marika.voice_direction import build_voice_direction_plan
 from worker.src.marika.voice_profiles import (
     CHANNEL_DEFAULT_PROVIDERS,
     resolve_provider_voice_identity,
@@ -66,8 +74,21 @@ def create_marika_audio_handler(
     communicate_factory: CommunicateFactory | None = None,
     subprocess_runner: SubprocessRunner = subprocess.run,
     provider_registry: TtsProviderRegistry | None = None,
+    voice_direction_enabled: bool | None = None,
+    retry_sleep_fn: Callable[[float], None] = time.sleep,
 ) -> JobHandler:
-    """Builds the production `audio` job handler for Marika Audio Engine."""
+    """Builds the production `audio` job handler for Marika Audio Engine.
+
+    Feature flag `voice_direction_enabled` (default `False` via `WorkerConfig`):
+    - `False` (default): jalur single-shot produksi lama (Step 2A).
+    - `True`: jalur multi-segment Voice Direction + PCM/WAV Assembly +
+      Integer-Tick Timestamp Reconstruction + Pre-Upload AudioValidator (Step 2B+2C).
+    """
+    use_voice_direction = (
+        bool(voice_direction_enabled)
+        if voice_direction_enabled is not None
+        else bool(config.voice_direction_enabled)
+    )
     registry = provider_registry or TtsProviderRegistry(
         adapters={
             EDGE_TTS_PROVIDER_NAME: EdgeTtsAdapter(
@@ -98,83 +119,179 @@ def create_marika_audio_handler(
             )
         )
 
-        # 2. Sintesis TTS melalui adapter terstandarisasi (produksi tetap Edge-TTS)
-        _assert_lease_active(ctx)
-        ctx.log(
-            f"Synthesizing {adapter.name} voiceover ({voice_identity.voice_id}, "
-            f"rate={voice_identity.rate}, pitch={voice_identity.pitch})..."
-        )
-        tts_res = adapter.synthesize(
-            TtsSynthesisRequest(
-                script_text=ep_input.selected_script,
-                output_path=voiceover_path,
-                voice_identity=voice_identity,
-                timeout_sec=min(120.0, config.job_timeout_sec * 0.5),
-            )
-        )
-
-        # 3. Validate raw voiceover with FFprobe & verify timestamps against actual audio duration
-        _assert_lease_active(ctx)
-        vo_meta = probe_audio(
-            tts_res.audio_path,
-            ffprobe_bin=config.ffprobe_bin,
-            runner=subprocess_runner,
-        )
-        validate_synthesis_result(
-            tts_res,
-            require_word_timestamps=adapter.capabilities.supports_word_timestamps,
-            max_audio_duration_sec=vo_meta.duration_sec,
-        )
-        ctx.log(
-            f"Voiceover validated: {vo_meta.duration_sec}s, {len(tts_res.timestamps)} word boundaries."
-        )
-
-        # 4. Optional SFX resolution + FFmpeg normalization / mixing
+        # 2. Optional SFX resolution (dipakai oleh kedua jalur sebelum upload)
         sfx_path = _resolve_optional_sfx_path(
             ctx.job.payload_json,
             config.sfx_assets_dir,
         )
-        _assert_lease_active(ctx)
-        ctx.log(
-            "Mixing voiceover with SFX via FFmpeg..."
-            if sfx_path
-            else "Normalizing voiceover via FFmpeg (no SFX)..."
-        )
-        process_and_mix_audio(
-            voiceover_path=voiceover_path,
-            output_path=final_audio_path,
-            voiceover_duration_sec=vo_meta.duration_sec,
-            sfx_path=sfx_path,
-            ffmpeg_bin=config.ffmpeg_bin,
-            timeout_sec=min(180.0, config.job_timeout_sec * 0.5),
-            runner=subprocess_runner,
-        )
 
-        # 4. Validate final mixed MP3 with FFprobe
-        _assert_lease_active(ctx)
-        final_meta = probe_audio(
-            final_audio_path,
-            ffprobe_bin=config.ffprobe_bin,
-            runner=subprocess_runner,
-        )
+        extra_result_fields: dict[str, Any] = {}
 
-        # 5. Write structured word-level timestamps JSON
-        timestamps_doc = {
-            "version": 1,
-            "episodeId": ep_input.episode_id,
-            "channelSlug": ep_input.channel_slug,
-            "voiceId": tts_res.voice_id,
-            "durationSec": final_meta.duration_sec,
-            "voiceoverDurationSec": vo_meta.duration_sec,
-            "wordCount": len(tts_res.timestamps),
-            "words": [wt.to_dict() for wt in tts_res.timestamps],
-        }
+        if use_voice_direction:
+            # --- JALUR MULTI-SEGMENT (Step 2B + Step 2C, feature-flagged) ---
+            _assert_lease_active(ctx)
+            ctx.log(
+                f"Planning Voice Direction segments for {ep_input.channel_slug} "
+                f"via {adapter.name} ({voice_identity.voice_id})..."
+            )
+            directed_segments = build_voice_direction_plan(
+                script_text=ep_input.selected_script,
+                channel_slug=ep_input.channel_slug,
+                base_identity=voice_identity,
+                capabilities=adapter.capabilities,
+            )
+            ctx.log(
+                f"Synthesizing {len(directed_segments)} directed segments sequentially..."
+            )
+            orchestrator = SegmentSynthesisOrchestrator(
+                registry=registry,
+                sleep_fn=retry_sleep_fn,
+            )
+            synthesized = orchestrator.synthesize_segments(
+                directed_segments,
+                work_dir=ctx.work_dir,
+                total_timeout_sec=min(180.0, config.job_timeout_sec * 0.5),
+                check_lease=lambda: _assert_lease_active(ctx),
+                cancel_event=ctx.cancel_event,
+                log=ctx.log,
+            )
+
+            _assert_lease_active(ctx)
+            ctx.log("Assembling segments via PCM WAV intermediate and normalizing...")
+            assembler = AudioAssembler(
+                ffmpeg_bin=config.ffmpeg_bin,
+                ffprobe_bin=config.ffprobe_bin,
+                runner=subprocess_runner,
+            )
+            assembled = assembler.assemble(
+                synthesized,
+                work_dir=ctx.work_dir,
+                voiceover_path=voiceover_path,
+                final_audio_path=final_audio_path,
+                sfx_path=sfx_path,
+                require_word_timestamps=adapter.capabilities.supports_word_timestamps,
+                timeout_sec=min(180.0, config.job_timeout_sec * 0.5),
+                check_lease=lambda: _assert_lease_active(ctx),
+                cancel_event=ctx.cancel_event,
+            )
+
+            reconstructor = TimestampReconstructor()
+            reconstructed = reconstructor.reconstruct(
+                assembled.segment_timings,
+                sample_rate=assembled.sample_rate,
+                supports_word_timestamps=adapter.capabilities.supports_word_timestamps,
+            )
+
+            vo_meta = assembled.voiceover_meta
+            final_meta = assembled.final_meta
+            resolved_voice_id = voice_identity.voice_id
+            resolved_provider_name = adapter.name
+            final_words = reconstructed.words
+
+            timestamps_doc = {
+                "version": 1,
+                "episodeId": ep_input.episode_id,
+                "channelSlug": ep_input.channel_slug,
+                "voiceId": resolved_voice_id,
+                "durationSec": final_meta.duration_sec,
+                "voiceoverDurationSec": vo_meta.duration_sec,
+                "wordCount": len(final_words),
+                "words": [wt.to_dict() for wt in final_words],
+            }
+
+            # Gate validasi lokal pra-upload (fail-closed untuk Ekko v1; 0 upload bila gagal)
+            AudioValidator().validate(
+                assembled=assembled,
+                timestamps_doc=timestamps_doc,
+                require_word_timestamps=True,
+            )
+            extra_result_fields = {
+                "voiceDirectionEnabled": True,
+                "segmentCount": len(directed_segments),
+                "assembledWavDurationSec": assembled.assembled_wav_duration_sec,
+            }
+        else:
+            # --- JALUR PRODUKSI LAMA (Single-Shot Step 2A, DEFAULT) ---
+            _assert_lease_active(ctx)
+            ctx.log(
+                f"Synthesizing {adapter.name} voiceover ({voice_identity.voice_id}, "
+                f"rate={voice_identity.rate}, pitch={voice_identity.pitch})..."
+            )
+            tts_res = adapter.synthesize(
+                TtsSynthesisRequest(
+                    script_text=ep_input.selected_script,
+                    output_path=voiceover_path,
+                    voice_identity=voice_identity,
+                    timeout_sec=min(120.0, config.job_timeout_sec * 0.5),
+                )
+            )
+
+            # Validate raw voiceover with FFprobe & verify timestamps against actual audio duration
+            _assert_lease_active(ctx)
+            vo_meta = probe_audio(
+                tts_res.audio_path,
+                ffprobe_bin=config.ffprobe_bin,
+                runner=subprocess_runner,
+            )
+            validate_synthesis_result(
+                tts_res,
+                require_word_timestamps=adapter.capabilities.supports_word_timestamps,
+                max_audio_duration_sec=vo_meta.duration_sec,
+            )
+            ctx.log(
+                f"Voiceover validated: {vo_meta.duration_sec}s, {len(tts_res.timestamps)} word boundaries."
+            )
+
+            _assert_lease_active(ctx)
+            ctx.log(
+                "Mixing voiceover with SFX via FFmpeg..."
+                if sfx_path
+                else "Normalizing voiceover via FFmpeg (no SFX)..."
+            )
+            process_and_mix_audio(
+                voiceover_path=voiceover_path,
+                output_path=final_audio_path,
+                voiceover_duration_sec=vo_meta.duration_sec,
+                sfx_path=sfx_path,
+                ffmpeg_bin=config.ffmpeg_bin,
+                timeout_sec=min(180.0, config.job_timeout_sec * 0.5),
+                runner=subprocess_runner,
+            )
+
+            _assert_lease_active(ctx)
+            final_meta = probe_audio(
+                final_audio_path,
+                ffprobe_bin=config.ffprobe_bin,
+                runner=subprocess_runner,
+            )
+            resolved_voice_id = tts_res.voice_id
+            resolved_provider_name = tts_res.provider_name
+            final_words = tts_res.timestamps
+
+            timestamps_doc = {
+                "version": 1,
+                "episodeId": ep_input.episode_id,
+                "channelSlug": ep_input.channel_slug,
+                "voiceId": resolved_voice_id,
+                "durationSec": final_meta.duration_sec,
+                "voiceoverDurationSec": vo_meta.duration_sec,
+                "wordCount": len(final_words),
+                "words": [wt.to_dict() for wt in final_words],
+            }
+
+        # 5. Write structured word-level timestamps JSON (hanya setelah validasi lokal lulus)
         timestamps_path.write_text(
             json.dumps(timestamps_doc, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
 
-        # 6. Upload all 3 artifacts to private bucket `curiohouse-media`
+        # 6. Upload all 3 artifacts to private bucket `curiohouse-media`.
+        #    Catatan risiko artefak parsial (tanpa mengubah storage schema/lifecycle):
+        #    Supabase Storage tidak menyediakan multi-object atomic transaction; karena itu
+        #    seluruh validasi lokal dijalankan SEBELUM upload pertama, lease diperiksa
+        #    sebelum tiap upload, `final_audio.mp3` diunggah terakhir, dan `episodes.audio_url`
+        #    hanya diperbarui sesudah ketiga upload sukses. Pada re-run, jika upload #2/#3
+        #    gagal di tengah jalan, `voiceover.mp3` bisa sempat tertimpa sementara hingga retry sukses.
         _assert_lease_active(ctx)
         vo_key = build_media_storage_key(
             ep_input.channel_slug, ep_input.episode_id, "voiceover"
@@ -224,14 +341,15 @@ def create_marika_audio_handler(
             "audioUrl": final_audio_uri,
             "voiceoverUrl": voiceover_uri,
             "timestampsUrl": timestamps_uri,
-            "voiceId": tts_res.voice_id,
-            "providerName": tts_res.provider_name,
+            "voiceId": resolved_voice_id,
+            "providerName": resolved_provider_name,
             "voiceProfile": voice_identity.to_dict(),
             "durationSec": final_meta.duration_sec,
             "voiceoverDurationSec": vo_meta.duration_sec,
-            "wordCount": len(tts_res.timestamps),
+            "wordCount": len(final_words),
             "hasSfx": sfx_path is not None,
             "audioMetadata": final_meta.to_dict(),
+            **extra_result_fields,
         }
 
     return handle_audio_job

@@ -54,6 +54,23 @@ def _parse_float(
     return value
 
 
+def _parse_bool(
+    env: Mapping[str, str],
+    key: str,
+    default: bool,
+) -> bool:
+    raw = env.get(key, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(
+        f"Environment variable {key} must be a boolean ('true' or 'false')."
+    )
+
+
 def _generate_worker_id() -> str:
     host = socket.gethostname().strip().lower() or "local"
     safe_host = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in host)[:32]
@@ -82,6 +99,7 @@ class WorkerConfig:
     assets_dir: Path = Path("../assets")
     render_concurrency: int = 1
     render_timeout_sec: int = 300
+    voice_direction_enabled: bool = False
 
     @classmethod
     def from_env(
@@ -183,6 +201,9 @@ class WorkerConfig:
         render_timeout_sec = _parse_int(
             source, "WORKER_RENDER_TIMEOUT_SEC", 300, 10, 7200
         )
+        voice_direction_enabled = _parse_bool(
+            source, "WORKER_VOICE_DIRECTION_ENABLED", False
+        )
 
         return cls(
             supabase_url=supabase_url,
@@ -204,4 +225,5 @@ class WorkerConfig:
             assets_dir=assets_path,
             render_concurrency=render_concurrency,
             render_timeout_sec=render_timeout_sec,
+            voice_direction_enabled=voice_direction_enabled,
         )
