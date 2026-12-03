@@ -18,8 +18,11 @@ Komponen utama:
 
 from __future__ import annotations
 
+import array
 import math
+import struct
 import subprocess
+import sys
 import threading
 import time
 import wave
@@ -106,6 +109,361 @@ def pause_ms_to_pcm_frames(
     if pause_ms <= 0:
         return 0
     return (int(pause_ms) * int(sample_rate) + 500) // 1000
+
+
+def ticks_to_pcm_frames_ceil(
+    ticks: int,
+    sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
+) -> int:
+    """Konversi integer 100-ns ticks -> integer PCM frames dengan pembulatan CEILING.
+
+    Digunakan untuk batas aman bawah (safety floor) WordBoundary saat trimming agar
+    tidak pernah membulatkan ke bawah dan memotong akhir kata.
+    """
+    if ticks < 0:
+        raise PermanentJobError("Ticks cannot be negative.")
+    if sample_rate <= 0:
+        raise PermanentJobError("PCM sample rate must be positive.")
+    if ticks == 0:
+        return 0
+    return (int(ticks) * int(sample_rate) + TICKS_PER_SECOND - 1) // TICKS_PER_SECOND
+
+
+# =============================================================================
+# Hybrid Trailing-Silence Trimming Policy & Analysis (Phase 3.10 Step 2E.1)
+# =============================================================================
+
+DEFAULT_TRIM_WINDOW_MS = 10
+DEFAULT_MIN_EFFECTIVE_TRIM_MS = 40
+DEFAULT_MICRO_FADE_OUT_MS = 6
+
+
+@dataclass(frozen=True)
+class TrailingSilenceTrimPolicy:
+    """Kebijakan deterministik pemangkasan trailing silence per channel & `delivery_style`."""
+
+    policy_id: str
+    silence_rms_threshold: float
+    tail_keep_ms: int
+    word_guard_ms: int
+    max_trim_ms: int
+    max_scan_ms: int
+    window_ms: int = DEFAULT_TRIM_WINDOW_MS
+    min_effective_trim_ms: int = DEFAULT_MIN_EFFECTIVE_TRIM_MS
+    fade_out_ms: int = DEFAULT_MICRO_FADE_OUT_MS
+    skip_trim: bool = False
+
+
+_DISTRIKLOL_TAIL_KEEP_MS: Mapping[str, int] = {
+    "casual_setup": 60,
+    "playful_escalation": 50,
+    "sarcastic_deadpan": 90,
+    "punchline_beat": 90,
+}
+
+_LUNAVAULT_TAIL_KEEP_MS: Mapping[str, int] = {
+    "calm_investigative": 110,
+    "deliberate_emphasis": 130,
+    "suspense_reveal": 160,
+    "closing_question": 150,
+}
+
+
+def resolve_trailing_silence_policy(
+    channel_slug: str,
+    delivery_style: str,
+    *,
+    is_last_segment: bool = False,
+) -> TrailingSilenceTrimPolicy:
+    """Menentukan policy trailing-silence berdasarkan channel, gaya, dan posisi segmen akhir."""
+    clean_channel = (channel_slug or "").strip().lower()
+    clean_style = (delivery_style or "").strip().lower()
+
+    if is_last_segment:
+        # Segmen terakhir mempertahankan ekor natural penuh (skip trimming)
+        return TrailingSilenceTrimPolicy(
+            policy_id=f"{clean_channel or 'default'}:last_segment_preserve",
+            silence_rms_threshold=140.0,
+            tail_keep_ms=250,
+            word_guard_ms=160,
+            max_trim_ms=0,
+            max_scan_ms=0,
+            window_ms=DEFAULT_TRIM_WINDOW_MS,
+            min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
+            fade_out_ms=0,
+            skip_trim=True,
+        )
+
+    if clean_channel == "distriklol":
+        tail_keep = _DISTRIKLOL_TAIL_KEEP_MS.get(clean_style, 60)
+        style_tag = clean_style if clean_style in _DISTRIKLOL_TAIL_KEEP_MS else "default"
+        return TrailingSilenceTrimPolicy(
+            policy_id=f"distriklol:{style_tag}",
+            silence_rms_threshold=180.0,
+            tail_keep_ms=tail_keep,
+            word_guard_ms=120,
+            max_trim_ms=950,
+            max_scan_ms=1250,
+            window_ms=DEFAULT_TRIM_WINDOW_MS,
+            min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
+            fade_out_ms=DEFAULT_MICRO_FADE_OUT_MS,
+            skip_trim=False,
+        )
+
+    if clean_channel == "lunavault":
+        tail_keep = _LUNAVAULT_TAIL_KEEP_MS.get(clean_style, 110)
+        style_tag = clean_style if clean_style in _LUNAVAULT_TAIL_KEEP_MS else "default"
+        return TrailingSilenceTrimPolicy(
+            policy_id=f"lunavault:{style_tag}",
+            silence_rms_threshold=140.0,
+            tail_keep_ms=tail_keep,
+            word_guard_ms=160,
+            max_trim_ms=850,
+            max_scan_ms=1150,
+            window_ms=DEFAULT_TRIM_WINDOW_MS,
+            min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
+            fade_out_ms=DEFAULT_MICRO_FADE_OUT_MS,
+            skip_trim=False,
+        )
+
+    return TrailingSilenceTrimPolicy(
+        policy_id="default:conservative",
+        silence_rms_threshold=140.0,
+        tail_keep_ms=150,
+        word_guard_ms=160,
+        max_trim_ms=600,
+        max_scan_ms=900,
+        window_ms=DEFAULT_TRIM_WINDOW_MS,
+        min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
+        fade_out_ms=DEFAULT_MICRO_FADE_OUT_MS,
+        skip_trim=False,
+    )
+
+
+@dataclass(frozen=True)
+class TrailingSilenceAnalysis:
+    """Hasil analisis pemangkasan trailing silence yang deterministik & fail-safe."""
+
+    original_pcm_frames: int
+    trimmed_pcm_frames: int
+    trimmed_ms: float
+    trim_applied: bool
+    policy_id: str
+    reason: str
+
+
+def _validate_local_timestamps_for_trim(
+    local_timestamps: Sequence[WordTimestamp],
+    original_pcm_frames: int,
+    sample_rate: int,
+) -> int | None:
+    """Mengembalikan `max_word_end_ticks` bila seluruh timestamp lokal valid & terpercaya; else None."""
+    if not local_timestamps:
+        return None
+
+    max_allowed_ticks = pcm_frames_to_ticks(original_pcm_frames, sample_rate) + int(
+        round(TIMESTAMP_AUDIO_DURATION_TOLERANCE_SEC * TICKS_PER_SECOND)
+    )
+    prev_offset = -1
+    max_end_ticks = 0
+
+    for wt in local_timestamps:
+        if not isinstance(wt, WordTimestamp):
+            return None
+        if (
+            isinstance(wt.offset_ticks, bool)
+            or not isinstance(wt.offset_ticks, int)
+            or isinstance(wt.duration_ticks, bool)
+            or not isinstance(wt.duration_ticks, int)
+        ):
+            return None
+        if wt.offset_ticks < 0 or wt.duration_ticks <= 0:
+            return None
+        if prev_offset >= 0 and wt.offset_ticks < prev_offset:
+            return None
+        end_ticks = wt.offset_ticks + wt.duration_ticks
+        if end_ticks > max_allowed_ticks:
+            return None
+        if end_ticks > max_end_ticks:
+            max_end_ticks = end_ticks
+        prev_offset = wt.offset_ticks
+
+    return max_end_ticks if max_end_ticks > 0 else None
+
+
+def analyze_trailing_silence_trim(
+    wav_path: Path,
+    *,
+    original_pcm_frames: int,
+    local_timestamps: Sequence[WordTimestamp],
+    policy: TrailingSilenceTrimPolicy,
+    sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
+    channels: int = CANONICAL_PCM_CHANNELS,
+) -> TrailingSilenceAnalysis:
+    """Menganalisis ekor WAV (terbatas `max_scan_ms`) untuk menentukan `trimmed_pcm_frames`.
+
+    Fail-safe: jika `skip_trim=True`, timestamp lokal kosong/tidak valid, sinyal aktif
+    hingga akhir, atau pemangkasan < `min_effective_trim_ms`, seluruh audio dipertahankan.
+    """
+    if policy.skip_trim or policy.max_trim_ms <= 0 or policy.max_scan_ms <= 0:
+        return TrailingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            trimmed_pcm_frames=original_pcm_frames,
+            trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="skip_policy",
+        )
+
+    # Fail-safe: jangan memangkas bila timestamp lokal kosong atau tidak dapat dipercaya
+    max_word_end_ticks = _validate_local_timestamps_for_trim(
+        local_timestamps, original_pcm_frames, sample_rate
+    )
+    if max_word_end_ticks is None:
+        return TrailingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            trimmed_pcm_frames=original_pcm_frames,
+            trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="untrusted_or_empty_timestamps",
+        )
+
+    window_frames = max(1, pause_ms_to_pcm_frames(policy.window_ms, sample_rate))
+    max_scan_frames = pause_ms_to_pcm_frames(policy.max_scan_ms, sample_rate)
+    scan_start_frame = max(0, original_pcm_frames - max_scan_frames)
+    frames_to_read = original_pcm_frames - scan_start_frame
+
+    if frames_to_read < window_frames:
+        return TrailingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            trimmed_pcm_frames=original_pcm_frames,
+            trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="segment_too_short",
+        )
+
+    # Baca hanya bagian tail sesuai `max_scan_ms` tanpa memuat seluruh WAV ke RAM
+    with wave.open(str(wav_path), "rb") as wf:
+        wf.setpos(scan_start_frame)
+        raw = wf.readframes(frames_to_read)
+
+    frame_bytes = channels * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
+    actual_read_frames = len(raw) // frame_bytes
+    if actual_read_frames < window_frames:
+        return TrailingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            trimmed_pcm_frames=original_pcm_frames,
+            trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="short_tail_read",
+        )
+
+    # Scan mundur per jendela `window_ms` (default 10 ms), TERMASUK partial window terakhir.
+    # Energi stereo dihitung per kanal terpisah `(L^2 + R^2) / 2` agar kanal berlawanan fase
+    # tidak saling membatalkan (phase cancellation).
+    samples = array.array("h")
+    samples.frombytes(raw[: actual_read_frames * frame_bytes])
+    if sys.byteorder != "little":
+        samples.byteswap()
+
+    last_active_frame: int | None = None
+    threshold_sq = float(policy.silence_rms_threshold) ** 2
+    num_windows = (actual_read_frames + window_frames - 1) // window_frames
+
+    for w_idx in range(num_windows - 1, -1, -1):
+        w_start = w_idx * window_frames
+        w_end = min(actual_read_frames, w_start + window_frames)
+        win_len = w_end - w_start
+        if win_len <= 0:
+            continue
+
+        sample_start = w_start * channels
+        sample_end = w_end * channels
+        sq_sum = 0.0
+        for s in samples[sample_start:sample_end]:
+            sq_sum += s * s
+        mean_energy = sq_sum / float(win_len * channels)
+        if mean_energy >= threshold_sq:
+            last_active_frame = scan_start_frame + w_end
+            break
+
+    # Jika sinyal aktif masih terdeteksi sampai jendela terakhir -> silence tidak meyakinkan
+    if last_active_frame is not None and last_active_frame >= original_pcm_frames - window_frames:
+        return TrailingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            trimmed_pcm_frames=original_pcm_frames,
+            trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="active_signal_at_end",
+        )
+
+    tail_keep_frames = pause_ms_to_pcm_frames(policy.tail_keep_ms, sample_rate)
+    word_guard_frames = pause_ms_to_pcm_frames(policy.word_guard_ms, sample_rate)
+    max_trim_frames = pause_ms_to_pcm_frames(policy.max_trim_ms, sample_rate)
+    min_effective_frames = pause_ms_to_pcm_frames(policy.min_effective_trim_ms, sample_rate)
+
+    if last_active_frame is None:
+        rms_floor_frame = scan_start_frame + tail_keep_frames
+    else:
+        rms_floor_frame = last_active_frame + tail_keep_frames
+
+    # Pembulatan CEILING untuk batas bawah WordBoundary agar kata terakhir tidak pernah terpotong
+    word_end_frames_ceil = ticks_to_pcm_frames_ceil(max_word_end_ticks, sample_rate)
+    word_floor_frame = word_end_frames_ceil + word_guard_frames
+
+    candidate_frame = max(rms_floor_frame, word_floor_frame)
+    min_allowed_frame = max(1, original_pcm_frames - max_trim_frames)
+    trimmed_pcm_frames = min(original_pcm_frames, max(candidate_frame, min_allowed_frame))
+
+    removed_frames = original_pcm_frames - trimmed_pcm_frames
+    if removed_frames < min_effective_frames:
+        return TrailingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            trimmed_pcm_frames=original_pcm_frames,
+            trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="below_min_effective_trim",
+        )
+
+    trimmed_ms = round((removed_frames / float(sample_rate)) * 1000.0, 2)
+    return TrailingSilenceAnalysis(
+        original_pcm_frames=original_pcm_frames,
+        trimmed_pcm_frames=trimmed_pcm_frames,
+        trimmed_ms=trimmed_ms,
+        trim_applied=True,
+        policy_id=policy.policy_id,
+        reason="trimmed",
+    )
+
+
+def apply_linear_fade_out_pcm_s16le(
+    pcm_bytes: bytes,
+    *,
+    channels: int = CANONICAL_PCM_CHANNELS,
+) -> bytes:
+    """Menerapkan micro fade-out linear pada buffer PCM 16-bit LE tanpa clipping."""
+    frame_bytes = channels * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
+    num_frames = len(pcm_bytes) // frame_bytes
+    if num_frames <= 1:
+        return pcm_bytes
+
+    out = bytearray(pcm_bytes)
+    denom = float(num_frames)
+    for k in range(num_frames):
+        gain = (num_frames - 1 - k) / denom
+        off = k * frame_bytes
+        for ch in range(channels):
+            sample_off = off + ch * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
+            val = struct.unpack_from("<h", out, sample_off)[0]
+            faded = int(round(val * gain))
+            faded = max(-32768, min(32767, faded))
+            struct.pack_into("<h", out, sample_off, faded)
+    return bytes(out)
 
 
 def read_canonical_wav_frame_count(
@@ -330,6 +688,13 @@ class AssembledSegmentTiming:
     pause_after_ms: int
     wav_duration_sec: float
     local_timestamps: tuple[WordTimestamp, ...]
+    original_pcm_frames: int = 0
+    trimmed_pcm_frames: int = 0
+    trimmed_ms: float = 0.0
+    trim_applied: bool = False
+    trim_policy_id: str = "none"
+    fade_applied: bool = False
+    trim_analysis_sec: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -368,6 +733,7 @@ class AudioAssembler:
         sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
         channels: int = CANONICAL_PCM_CHANNELS,
         cleanup_raw_after_decode: bool = True,
+        enable_trailing_silence_trim: bool = True,
     ) -> None:
         self._ffmpeg_bin = ffmpeg_bin
         self._ffprobe_bin = ffprobe_bin
@@ -375,6 +741,7 @@ class AudioAssembler:
         self._sample_rate = int(sample_rate)
         self._channels = int(channels)
         self._cleanup_raw_after_decode = bool(cleanup_raw_after_decode)
+        self._enable_trailing_silence_trim = bool(enable_trailing_silence_trim)
 
     def assemble(
         self,
@@ -399,9 +766,10 @@ class AudioAssembler:
 
         # 1. Decode setiap segmen ke PCM WAV kanonik & ukur integer frames eksak
         t_decode_start = time.perf_counter()
-        decoded_items: list[tuple[Path, AssembledSegmentTiming]] = []
+        decoded_items: list[tuple[Path, AssembledSegmentTiming, int]] = []
         last_pos = len(synthesized_segments) - 1
         per_seg_timeout = min(60.0, max(10.0, float(timeout_sec) * 0.35))
+        total_trim_analysis_sec = 0.0
 
         for pos, item in enumerate(synthesized_segments):
             _check_abort_signals(check_lease=check_lease, cancel_event=cancel_event)
@@ -428,20 +796,72 @@ class AudioAssembler:
                     f"({wav_probe.sample_rate}Hz/{wav_probe.channels}ch)."
                 )
 
-            pcm_frames = read_canonical_wav_frame_count(
+            original_pcm_frames = read_canonical_wav_frame_count(
                 seg_wav_path,
                 expected_sample_rate=self._sample_rate,
                 expected_channels=self._channels,
                 expected_sample_width=CANONICAL_PCM_SAMPLE_WIDTH_BYTES,
             )
-            exact_wav_dur = pcm_frames / float(self._sample_rate)
+            original_wav_dur = original_pcm_frames / float(self._sample_rate)
 
-            # Validasi timestamp lokal segmen terhadap durasi WAV aktual
+            # Validasi timestamp lokal segmen terhadap durasi WAV asli
             validate_synthesis_result(
                 item.synthesis,
                 require_word_timestamps=require_word_timestamps,
-                max_audio_duration_sec=exact_wav_dur,
+                max_audio_duration_sec=original_wav_dur,
             )
+
+            # Analisis trailing silence hybrid (hanya ekor; tidak pernah mengubah WordBoundary lokal)
+            t_trim0 = time.perf_counter()
+            if self._enable_trailing_silence_trim:
+                trim_policy = resolve_trailing_silence_policy(
+                    item.segment.voice_identity.channel_slug,
+                    item.segment.delivery_style,
+                    is_last_segment=(pos == last_pos),
+                )
+                trim_analysis = analyze_trailing_silence_trim(
+                    seg_wav_path,
+                    original_pcm_frames=original_pcm_frames,
+                    local_timestamps=item.synthesis.timestamps,
+                    policy=trim_policy,
+                    sample_rate=self._sample_rate,
+                    channels=self._channels,
+                )
+                effective_pcm_frames = trim_analysis.trimmed_pcm_frames
+                trimmed_ms = trim_analysis.trimmed_ms
+                trim_applied = trim_analysis.trim_applied
+                trim_policy_id = trim_analysis.policy_id
+                fade_frames_candidate = (
+                    pause_ms_to_pcm_frames(trim_policy.fade_out_ms, self._sample_rate)
+                    if trim_applied and trim_policy.fade_out_ms > 0
+                    else 0
+                )
+                effective_fade_frames = (
+                    fade_frames_candidate
+                    if (
+                        fade_frames_candidate > 1
+                        and effective_pcm_frames > fade_frames_candidate * 2
+                    )
+                    else 0
+                )
+            else:
+                effective_pcm_frames = original_pcm_frames
+                trimmed_ms = 0.0
+                trim_applied = False
+                trim_policy_id = "disabled"
+                effective_fade_frames = 0
+
+            seg_trim_sec = time.perf_counter() - t_trim0
+            total_trim_analysis_sec += seg_trim_sec
+            effective_wav_dur = effective_pcm_frames / float(self._sample_rate)
+
+            # Validasi ulang WordBoundary lokal terhadap durasi PCM setelah trimming
+            if trim_applied:
+                validate_synthesis_result(
+                    item.synthesis,
+                    require_word_timestamps=require_word_timestamps,
+                    max_audio_duration_sec=effective_wav_dur,
+                )
 
             pause_ms = 0 if pos == last_pos else max(0, int(item.segment.pause_after_ms))
             silence_frames = pause_ms_to_pcm_frames(pause_ms, self._sample_rate)
@@ -452,12 +872,20 @@ class AudioAssembler:
                     AssembledSegmentTiming(
                         segment_index=item.segment.index,
                         delivery_style=item.segment.delivery_style,
-                        pcm_frames=pcm_frames,
+                        pcm_frames=effective_pcm_frames,
                         silence_frames=silence_frames,
                         pause_after_ms=pause_ms,
-                        wav_duration_sec=round(exact_wav_dur, 6),
+                        wav_duration_sec=round(effective_wav_dur, 6),
                         local_timestamps=item.synthesis.timestamps,
+                        original_pcm_frames=original_pcm_frames,
+                        trimmed_pcm_frames=effective_pcm_frames,
+                        trimmed_ms=trimmed_ms,
+                        trim_applied=trim_applied,
+                        trim_policy_id=trim_policy_id,
+                        fade_applied=effective_fade_frames > 0,
+                        trim_analysis_sec=round(seg_trim_sec, 6),
                     ),
+                    effective_fade_frames,
                 )
             )
 
@@ -469,8 +897,9 @@ class AudioAssembler:
                     pass
 
         stage_timings["decode_segments_sec"] = round(time.perf_counter() - t_decode_start, 4)
+        stage_timings["trim_analysis_total_sec"] = round(total_trim_analysis_sec, 5)
 
-        # 2. Concat streaming PCM WAV + silence eksak (chunk 64 KB)
+        # 2. Concat streaming PCM WAV (hanya `trimmed_pcm_frames`) + micro fade-out + silence eksak
         _check_abort_signals(check_lease=check_lease, cancel_event=cancel_event)
         t_concat_start = time.perf_counter()
         frame_bytes = self._channels * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
@@ -482,18 +911,31 @@ class AudioAssembler:
             out_wf.setsampwidth(CANONICAL_PCM_SAMPLE_WIDTH_BYTES)
             out_wf.setframerate(self._sample_rate)
 
-            for seg_wav_path, timing in decoded_items:
+            for seg_wav_path, timing, fade_frames in decoded_items:
                 with wave.open(str(seg_wav_path), "rb") as in_wf:
-                    remaining_seg_frames = timing.pcm_frames
-                    while remaining_seg_frames > 0:
-                        to_read = min(WAV_STREAM_CHUNK_FRAMES, remaining_seg_frames)
+                    body_frames = timing.pcm_frames - fade_frames
+                    remaining_body = body_frames
+                    while remaining_body > 0:
+                        to_read = min(WAV_STREAM_CHUNK_FRAMES, remaining_body)
                         data = in_wf.readframes(to_read)
                         if not data:
                             raise PermanentJobError(
                                 f"Unexpected EOF while streaming {seg_wav_path.name}."
                             )
                         out_wf.writeframesraw(data)
-                        remaining_seg_frames -= to_read
+                        remaining_body -= to_read
+
+                    if fade_frames > 0:
+                        tail_data = in_wf.readframes(fade_frames)
+                        if len(tail_data) != fade_frames * frame_bytes:
+                            raise PermanentJobError(
+                                f"Unexpected EOF while applying fade-out to {seg_wav_path.name}."
+                            )
+                        out_wf.writeframesraw(
+                            apply_linear_fade_out_pcm_s16le(
+                                tail_data, channels=self._channels
+                            )
+                        )
                 total_pcm_frames += timing.pcm_frames
 
                 remaining_sil = timing.silence_frames
@@ -572,7 +1014,7 @@ class AudioAssembler:
             sample_rate=self._sample_rate,
             total_pcm_frames=total_pcm_frames,
             assembled_wav_duration_sec=assembled_wav_duration_sec,
-            segment_timings=tuple(t for _, t in decoded_items),
+            segment_timings=tuple(t for _, t, _ in decoded_items),
             stage_timings_sec=stage_timings,
         )
 
