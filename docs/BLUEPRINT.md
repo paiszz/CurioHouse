@@ -78,10 +78,13 @@ Semua panggilan AI di `web/src/lib/ai/router.ts` dibungkus dalam satu fungsi ter
 2. **`ideas_ledger`**: Memori anti-duplikat (`id`, `channel_id`, `title`, `summary`, `source_url`, `status`, `created_at`).
 3. **`episodes`**: Data utama setiap episode (`id`, `channel_id`, `episode_number`, `status`: `draft | researching | scripting | storyboarding | waiting_script_approval | script_approved | producing_audio | rendering | waiting_final_approval | revision_requested | approved | published | error`, `hooks_json`, `selected_script`, `storyboard_json`, `captions_json`, `audio_url`, `video_url`, `hook_score`, `hype_score`, `error_count`, `revision_count`). Dilengkapi partial unique index agar satu channel maksimal memiliki 1 episode aktif.
 4. **`agent_states`**: Status *real-time* Bos + 6 karyawan untuk animasi kantor (`agent_id`, `name`, `state`: `idle | working | on_fire | waiting_approval | done | error`, `bubble_text`, `current_episode_id`, `updated_at`).
-5. **`worker_jobs`**: Antrean tugas untuk laptop worker (`id`, `episode_id`, `job_type`: `yt_dlp | audio | render`, `payload_json`, `status`, `logs`, `created_at`).
-6. **Transactional RPCs (`service_role` only, Migration 003)**: `studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, dan `studio_reset_agents_idle` untuk menjamin atomicity lintas tabel dan mencegah race condition.
+5. **`worker_jobs`**: Antrean tugas untuk laptop worker (`id`, `episode_id`, `job_type`: `yt_dlp | audio | render`, `payload_json`, `status`, `logs`, `created_at`; diperluas di Migration 004 dengan `locked_by`, `locked_at`, `heartbeat_at`, `attempts`, `max_attempts`, `last_error`, dan partial unique index `worker_jobs_active_episode_type_uniq`).
+6. **Transactional RPCs & Storage (`service_role` only, Migrations 003–005)**: Total **12 application RPCs** (plus 2 fungsi internal/trigger: `set_updated_at`, `studio_acquire_worker_reset_lock`):
+   * **Migration 003 (4 Studio RPCs):** `studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`.
+   * **Migration 004 (7 Worker Queue RPCs + Private Storage):** `worker_enqueue_job`, `worker_claim_next_job`, `worker_heartbeat_job`, `worker_complete_job`, `worker_fail_job`, `worker_cancel_job`, `worker_recover_stale_jobs`, serta private bucket `curiohouse-media` (`public = false`, batas `100 MB`, allowlist MIME ketat).
+   * **Migration 005 (1 Atomic Render RPC):** `worker_complete_render_job` untuk finalisasi atomik job `render` Ekko.
 
-*Skema SQL *version-controlled*, kebijakan RLS default-deny, seed fondasi, dan panduan eksekusi tersedia di `supabase/migrations/`, `supabase/seed.sql`, serta [docs/SUPABASE_SETUP.md](./SUPABASE_SETUP.md).*
+*Skema SQL *version-controlled* (5 file migrasi `001`–`005`), kebijakan RLS default-deny, seed fondasi, dan panduan eksekusi tersedia di `supabase/migrations/`, `supabase/seed.sql`, serta [docs/SUPABASE_SETUP.md](./SUPABASE_SETUP.md).*
 
 ---
 
@@ -250,9 +253,63 @@ Seluruh lapisan kamera Distriklol telah diverifikasi secara offline tanpa akses 
 
 ---
 
-## 11. Implementation Status & Revision History
+## 11. Phase 3.10 — Marika Voice Direction Engine (`IMPLEMENTED` — Feature-Flagged) & Checkpoint Step 2F.0
 
-* Ringkasan status fitur (`IMPLEMENTED FEATURES`, `VERIFIED CURRENT BEHAVIOR`, `PLANNED DESIGN`, `DEFERRED FEATURES`) mengikuti acuan tunggal pada [docs/PRD.md](./PRD.md) (Bagian 8.1) agar tidak terjadi duplikasi.
+> **Status:** `IMPLEMENTED` (Step 1 s.d. Step 2E.1 ter-commit pada `main` @ `1214683`, **feature-flagged off secara default**). Jalur single-shot produksi lama tetap menjadi jalur default (`WORKER_VOICE_DIRECTION_ENABLED=false`). Kode tersedia ≠ fitur produksi aktif.
+
+### 11.1 Cakupan Terimplementasi (`IMPLEMENTED`, Commit `bd22dc1` → `1214683`)
+* **Step 1 (`bd22dc1`):** Profil suara Edge-TTS per channel (`worker/src/marika/voice_profiles.py`: `Distriklol` `+8%` / `+2Hz`, `LunaVault` `-6%` / `-5Hz`, keduanya `id-ID-ArdiNeural`) dan offline A/B test harness (`ab_voice_test.py`).
+* **Step 2A (`fad2bcd`):** Abstraksi provider TTS (`worker/src/marika/providers/base.py`: `TtsProviderRegistry`, `ProviderCapabilities`, `ProviderVoiceIdentity`, `TtsSynthesisRequest`, `ProviderSynthesisResult`, `validate_synthesis_result()` dengan `math.isfinite()` & batas durasi aktual) serta `EdgeTtsAdapter` (`edge_tts_adapter.py`).
+* **Step 2B (`f949fb5`):** Voice Direction & Speech Segmentation (`worker/src/marika/voice_direction.py`: `ScriptAnalyzer`, `VoiceDirectionProfile`, `SpeechSegmenter` dengan cap 12 segmen & merge prioritas 4-tier yang melindungi `punchline_beat` / `suspense_reveal`, serta `ProsodyController` berbasis `ProviderCapabilities`).
+* **Step 2C (`306764d`):** Audio Assembly & Integer-Tick Timestamp Reconstruction (`worker/src/marika/audio_assembly.py`: `SegmentSynthesisOrchestrator`, `AudioAssembler` via PCM WAV `44.1 kHz` 16-bit stereo, `TimestampReconstructor` berbasis integer PCM frames & integer 100-ns ticks, `AudioValidator` pre-upload gate, dan integrasi feature-flagged di `handler.py` & `config.py`).
+* **Step 2D.1 (`de7e175`):** Suite integrasi, regresi `WorkerPoller`, pengukuran transien sintetis 12 segmen, dan pengukuran resource offline (`worker/tests/test_step2d_integration.py`).
+* **Step 2E.1 (`1214683`):** Hybrid Trailing-Silence Trimming & Micro Fade-Out (`TrailingSilenceTrimPolicy`, `resolve_trailing_silence_policy()`, `ticks_to_pcm_frames_ceil()`, `analyze_trailing_silence_trim()` dengan partial window & stereo RMS anti-phase-cancellation, `apply_linear_fade_out_pcm_s16le()`, perlindungan segmen terakhir, serta metadata observabilitas per segmen).
+
+### 11.2 Kontrak Produksi & Feature Flag (`VERIFIED`)
+* **Feature Flag Default `false`:** `WorkerConfig.voice_direction_enabled` (`WORKER_VOICE_DIRECTION_ENABLED`) bernilai default `false` ([worker/src/config.py](../worker/src/config.py)). Jalur single-shot produksi lama di [worker/src/marika/handler.py](../worker/src/marika/handler.py) tetap berjalan secara default tanpa perubahan perilaku.
+* **Kompatibilitas Ekko `timestamps.json` v1:** Output `timestamps.json` mempertahankan skema v1 (`version: 1`, `words[]` non-empty, `offsetTicks`, `durationTicks`, `startSec`, `endSec`, `durationSec`) dan lolos `validate_timestamps_document()` di [worker/src/ekko/contracts.py](../worker/src/ekko/contracts.py). `AudioValidator` bersifat **fail-closed** jika provider tidak menghasilkan word timestamps.
+* **Verifikasi Offline (`VERIFIED` @ `1214683`):** Seluruh suite Worker lulus **132 PASS / 0 FAIL / 4 SKIPPED** (4 skipped adalah tes opt-in live Remotion Chromium).
+
+### 11.3 Checkpoint Step 2F.0 — Audit Keterbatasan Prosody (`VERIFIED`)
+Berdasarkan audit read-only Step 2F.0 terhadap kode aktual (`1214683`) dan evaluasi uji live lokal terkontrol Step 2D.2 & 2E.2:
+* **Perilaku Kode Terverifikasi (`VERIFIED`):**
+  * `EdgeTtsAdapter` hanya mendukung `rate` dan `pitch` statis per segmen (`supports_emotion=False`, `supports_emphasis=False`, `supports_explicit_pause=False`).
+  * `ProsodyController` mendegradasi `emotion_hint` dan `emphasis_level` menjadi `None` pada jalur Edge-TTS (`degraded_controls`).
+  * Kontrol prosody lanjutan (*pitch contour*, *word emphasis*, *sentence-ending style*) belum tersedia pada adapter Edge-TTS.
+  * Segmentasi memanggil `adapter.synthesize()` secara terpisah untuk tiap segmen (5–12 panggilan), berpotensi memutus kesinambungan intonasi antarkalimat.
+* **Evaluasi Subjektif Pendengaran (Terpisah dari Uji Teknis):** Uji teknis Step 2D.2 & 2E.2 lulus validasi audio, Ekko v1, dan bebas drift; namun evaluasi pendengaran CEO menyatakan karakter suara Edge-TTS masih terlalu datar/template — khususnya belum memenuhi target ekspresi komedi `Distriklol`.
+
+### 11.4 Rencana Step 2F.1 — Blind A/B Evaluation (`PLANNED — NOT IMPLEMENTED`)
+* **Status:** `PLANNED — NOT IMPLEMENTED` (belum ada kode, skrip, maupun keputusan provider final).
+* **Kandidat Perbandingan:** Edge-TTS (baseline) vs **ElevenLabs** vs **Gemini TTS** untuk konteks channel `Distriklol` dan `LunaVault`.
+* **Keputusan Provider:** Pemilihan provider TTS final untuk masing-masing channel **belum ditentukan** dan wajib menunggu hasil evaluasi Step 2F.1 (validitas akses ElevenLabs & kuota Gemini TTS saat ini masih `UNVERIFIED`).
+
+---
+
+## 12. Google Antigravity Integration (`PLANNED DESIGN — NOT IMPLEMENTED`)
+
+> **Status:** `PLANNED DESIGN — NOT IMPLEMENTED` (`NOT STARTED`). Belum ada tabel baru, migrasi SQL, RPC baru, SDK terpasang, UI konfigurasi, maupun Local Agent Bridge di repository. Seluruh poin di bawah adalah arah arsitektur target, bukan implementasi berjalan.
+
+### 12.1 Arah Arsitektur yang Direncanakan (`PLANNED DESIGN`)
+* **Dual-Provider Model:** Menjadikan **Google Antigravity** sebagai intended primary AI provider untuk karyawan teks CurioHouse, sementara **API Provider** 3-Tier eksisting (`Gemini → Groq → OpenRouter` di `web/src/lib/ai/router.ts`) tetap dipertahankan sebagai alternatif.
+* **Konfigurasi Per Karyawan:** Pemilihan provider dan model secara manual per karyawan virtual (`Nolan`, `Tifa`, `Rohan`, `Evelyn`), tanpa merusak fallback default env saat ini.
+* **Pull-Based Local Agent Bridge (Usulan Desain):** Memanfaatkan pola antrean pull-based Supabase (`public.worker_jobs`) yang sudah terbukti di Local Worker — **tanpa** membuka port publik laptop maupun inbound tunnel ke `localhost`.
+* **Startup Manual & Isolasi Keamanan:** Local Agent Bridge dijalankan secara manual saat dibutuhkan (mirip `python -m worker.main`), membatasi agen teks pada kapabilitas **read-only secara default**, dan tetap memvalidasi seluruh output terstruktur melalui validator skema eksisting (`web/src/lib/ai/contracts/validators.ts`) sebelum disimpan ke database.
+
+### 12.2 Pertanyaan Kelayakan yang Belum Terselesaikan (`UNVERIFIED`)
+Sebelum implementasi atau migrasi apa pun, poin berikut wajib diverifikasi melalui spike terisolasi:
+1. Mekanisme autentikasi **headless** Antigravity di Windows tanpa membuka IDE Antigravity.
+2. Ketersediaan, kompatibilitas wheel Windows, dan stabilitas paket `google-antigravity` Python SDK pada `worker/.venv`.
+3. Dukungan parameter pemilihan model individual per agent pada `LocalAgentConfig`.
+4. Batas kuota dan rate limit eksekusi programatik.
+5. Footprint RAM dan storage pada laptop host (Lenovo LOQ ~11.71 GB RAM) agar tidak berbenturan dengan FFmpeg/Remotion.
+6. Interaksi alur job teks asinkron dengan antrean `worker_jobs`, timeout, retry, fallback saat Bridge offline, dan stream SSE `/api/studio/stream`.
+
+---
+
+## 13. Implementation Status & Revision History
+
+* Ringkasan status fitur (`IMPLEMENTED`, `VERIFIED`, `PLANNED`, `PLANNED DESIGN — NOT IMPLEMENTED`, `DEFERRED`) mengikuti acuan tunggal pada [docs/PRD.md](./PRD.md) (Bagian 8.1) agar tidak terjadi duplikasi.
 
 ### Revision History
 | Versi | Tanggal | Ringkasan Perubahan |
@@ -260,3 +317,4 @@ Seluruh lapisan kamera Distriklol telah diverifikasi secara offline tanpa akses 
 | `v1.0` | Phase 1A–1D | Blueprint awal arsitektur monorepo, 3-Tier AI Router, skema DB, keamanan, dan desain kanvas HiDPI. |
 | `v1.1` | 2026-12-01 (Phase 3.8) | Penambahan Bagian 10 (Distriklol Cinematic 3D Comedy Camera System `PLANNED DESIGN`, kontrak opsional `cameraPlan`, batas arsitektur LunaVault `DEFERRED FEATURES`, strategi pengujian offline) dan Bagian 11 (Revision History). |
 | `v1.2` | 2026-12-01 (Phase 3.9 Step 4D) | Sinkronisasi Bagian 10 ke status `IMPLEMENTED` / `VERIFIED` sesuai Phase 3.9 Step 1–4C (alur end-to-end Rohan → Worker → Video, aturan sanitasi & batas 2 `subBeats`, layout Option C+, pembagian tanggung jawab lapisan, dan isolasi LunaVault `DEFERRED FEATURES`). |
+| `v1.3` | 2026-12-03 (Phase 3.10 Doc Sync) | Pembaruan Bagian 5 (5 migrasi, 12 application RPCs + 2 fungsi internal/trigger, bucket `curiohouse-media`), penambahan Bagian 11 (Phase 3.10 Marika Voice Direction Engine `IMPLEMENTED` feature-flagged off, Checkpoint Step 2F.0, rencana Step 2F.1 `PLANNED — NOT IMPLEMENTED`), dan Bagian 12 (Google Antigravity Integration `PLANNED DESIGN — NOT IMPLEMENTED`). |

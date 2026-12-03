@@ -1,6 +1,6 @@
-# CurioHouse — Panduan Setup Supabase (Phase 1D.1)
+# CurioHouse — Panduan Setup Supabase (Migrations 001–005)
 
-Dokumen ini menjelaskan konfigurasi database Supabase, eksekusi migrasi SQL, dan arsitektur keamanan **CEO PIN Gate + Row Level Security (RLS)** untuk **CurioHouse**.
+Dokumen ini menjelaskan konfigurasi database Supabase, eksekusi 5 file migrasi SQL, private Storage `curiohouse-media`, serta arsitektur keamanan **CEO PIN Gate + Row Level Security (RLS)** untuk **CurioHouse**.
 
 ---
 
@@ -32,9 +32,20 @@ Seluruh skema dikelola secara *version-controlled* di folder `supabase/`:
 2. **`supabase/migrations/20261127000200_enable_rls_policies.sql`**
    Mengaktifkan **Row Level Security (RLS)** pada seluruh 5 tabel dengan kebijakan ketat *default-deny* untuk `anon` dan akses penuh khusus `service_role`.
 3. **`supabase/migrations/20261128000100_studio_transactional_actions.sql`** *(Phase 1D.2.4.1)*
-   Menambahkan kolom `revision_count`, memperluas CHECK constraint `episodes.status` (termasuk `script_approved` & `revision_requested`), menambahkan partial unique index `episodes_one_active_per_channel_uniq`, serta 4 fungsi RPC transaksional (`studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`) yang hanya dapat dieksekusi oleh `service_role`.
-4. **`supabase/seed.sql`**
+   Menambahkan kolom `revision_count`, memperluas CHECK constraint `episodes.status` (termasuk `script_approved` & `revision_requested`), menambahkan partial unique index `episodes_one_active_per_channel_uniq`, 1 fungsi helper lock internal (`public.studio_acquire_worker_reset_lock`), serta 4 fungsi RPC transaksional (`studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`) yang hanya dapat dieksekusi oleh `service_role`.
+4. **`supabase/migrations/20261128000200_worker_queue_and_storage.sql`** *(Phase 2.1 — Migration 004)*
+   Memperluas `public.worker_jobs` dengan kolom lease/heartbeat/retry (`locked_by`, `locked_at`, `heartbeat_at`, `attempts`, `max_attempts`, `last_error`), constraint `attempts >= 0` & `max_attempts between 1 and 10`, partial unique index `worker_jobs_active_episode_type_uniq`, dan index `worker_jobs_running_heartbeat_idx`. Menambahkan 7 fungsi RPC antrean worker (`SECURITY INVOKER`, fixed `search_path`, khusus `service_role`): `worker_enqueue_job`, `worker_claim_next_job`, `worker_heartbeat_job`, `worker_complete_job`, `worker_fail_job`, `worker_cancel_job`, dan `worker_recover_stale_jobs`. Juga membuat private Storage bucket **`curiohouse-media`** (`public = false`, batas ukuran file `100 MB` / `104857600` byte, allowlist MIME `audio/mpeg`, `audio/mp3`, `audio/wav`, `application/json`, `video/mp4`, serta policy `service_role_full_access_curiohouse_media`).
+5. **`supabase/migrations/20261129000100_ekko_atomic_render_finalization.sql`** *(Milestone 2.3.6 — Migration 005)*
+   Menambahkan 1 fungsi RPC atomik `public.worker_complete_render_job` (`SECURITY INVOKER`, fixed `search_path`, khusus `service_role`) untuk menyelesaikan job `render` Ekko secara atomik dalam satu transaksi (validasi URI Storage, verifikasi lease & status `rendering`, pembaruan `episodes.video_url` → `waiting_final_approval`, penyelesaian `worker_jobs`, dan pembaruan `agent_states` Ekko → `done`).
+6. **`supabase/seed.sql`**
    Seed idempoten **hanya** untuk data fondasi: 2 channel resmi (`distriklol`, `lunavault`) dan 7 aktor studio (`boss` + 6 karyawan) dalam status bersih `idle` (tanpa episode/progres palsu).
+
+### Ringkasan Objek Database Terverifikasi (`VERIFIED`)
+- **5 Tabel Inti (RLS Enabled, default-deny `anon`/`authenticated`, akses penuh khusus `service_role`):** `channels`, `ideas_ledger`, `episodes`, `agent_states`, `worker_jobs`.
+- **14 Fungsi SQL Total:**
+  - **12 Application RPCs** (`service_role` only): 4 Studio RPCs (`studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`), 7 Worker Queue RPCs (`worker_enqueue_job`, `worker_claim_next_job`, `worker_heartbeat_job`, `worker_complete_job`, `worker_fail_job`, `worker_cancel_job`, `worker_recover_stale_jobs`), dan 1 Atomic Render RPC (`worker_complete_render_job`).
+  - **2 Fungsi Internal / Trigger** (tidak dipanggil langsung sebagai RPC aplikasi): `public.set_updated_at()` (trigger timestamp, Migration 001) dan `public.studio_acquire_worker_reset_lock()` (helper advisory lock internal yang dipanggil oleh `studio_reset_agents_idle` & `worker_enqueue_job`, Migration 003).
+- **1 Private Storage Bucket:** `curiohouse-media` (`public = false`, limit `100 MB`, MIME allowlist ketat, policy `service_role` only).
 
 ---
 
@@ -46,8 +57,10 @@ Seluruh skema dikelola secara *version-controlled* di folder `supabase/`:
    - Langkah 1: `supabase/migrations/20261127000100_init_core_schema.sql`
    - Langkah 2: `supabase/migrations/20261127000200_enable_rls_policies.sql`
    - Langkah 3: `supabase/migrations/20261128000100_studio_transactional_actions.sql`
-   - Langkah 4: `supabase/seed.sql`
-3. Verifikasi di menu **Table Editor** bahwa ke-5 tabel aktif, ikon **RLS Enabled** menyala di semua tabel, `channels` berisi 2 baris (`Distriklol`, `LunaVault`), dan `agent_states` berisi 7 baris (`idle`).
+   - Langkah 4: `supabase/migrations/20261128000200_worker_queue_and_storage.sql`
+   - Langkah 5: `supabase/migrations/20261129000100_ekko_atomic_render_finalization.sql`
+   - Langkah 6: `supabase/seed.sql`
+3. Verifikasi di menu **Table Editor** & **Storage** bahwa ke-5 tabel aktif dengan **RLS Enabled**, bucket private `curiohouse-media` terbuat, `channels` berisi 2 baris (`Distriklol`, `LunaVault`), dan `agent_states` berisi 7 baris (`idle`).
 
 ### Opsi B — Supabase CLI (Opsional)
 ```powershell
@@ -69,14 +82,12 @@ Implikasi keamanannya (Defense-in-Depth — Privilege + RLS):
 - Migrasi 002 secara eksplisit memberikan `GRANT SELECT, INSERT, UPDATE, DELETE` hanya kepada `service_role` (plus policy `to service_role`).
 - Seluruh operasi baca/tulis database dari aplikasi web wajib melewati **Next.js Route Handlers / Server Actions** yang sudah terlindungi CEO PIN Gate (`web/src/proxy.ts` + validasi sesi server), lalu mengakses database melalui `createSupabaseAdminClient()` (`web/src/lib/supabase/server.ts`) menggunakan `SUPABASE_SECRET_KEY` (atau fallback `SUPABASE_SERVICE_ROLE_KEY`).
 
-### Keputusan Arsitektur untuk Phase 1D.2 (Live Realtime)
-Karena `anon` diblokir oleh RLS (demi keamanan), browser client tidak akan menerima event `postgres_changes` dari Supabase Realtime secara langsung sebelum kita memilih salah satu dari dua opsi aman berikut di **Phase 1D.2**:
-1. **Opsi A (Direkomendasikan — Tanpa Melemahkan RLS):** Server Next.js mengalirkan update live ke browser melalui **CEO-authenticated Server-Sent Events (SSE) / API polling** dengan `createSupabaseAdminClient()`, atau menerbitkan JWT Supabase berdurasi pendek (`role: "authenticated"`) khusus sesi CEO yang valid lalu membuka policy `SELECT` hanya untuk `authenticated`.
-2. **Opsi B:** Memigrasikan login CEO ke **Supabase Auth** agar `auth.uid()` bekerja langsung dengan Supabase Realtime & RLS native.
+### Arsitektur Live Updates Terimplementasi (`IMPLEMENTED`)
+CurioHouse mempertahankan kebijakan RLS default-deny untuk `anon` dan mengalirkan pembaruan status studio ke browser melalui endpoint **CEO-authenticated Server-Sent Events (SSE)** di `GET /api/studio/stream` (`web/src/app/api/studio/stream/route.ts` + `createStudioSseStream()`), yang membaca snapshot secara aman di server menggunakan `createSupabaseAdminClient()`. Browser tidak pernah mengakses tabel PostgreSQL langsung memakai `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
 
 ---
 
-## 5. Langkah Manual yang Masih Perlu Dilakukan CEO
-1. Ambil **`service_role` key** dari Supabase Dashboard → **Project Settings → API** dan tambahkan sebagai `SUPABASE_SERVICE_ROLE_KEY=...` di `web/.env.local` (jangan di-commit!).
-2. Jalankan 2 file migrasi SQL + `supabase/seed.sql` di Supabase Dashboard SQL Editor (lihat Bagian 3).
-3. Putuskan pilihan Realtime untuk Phase 1D.2 (**Opsi A** atau **Opsi B** di Bagian 4).
+## 5. Checklist Setup Awal Environment Baru
+1. Ambil **`SUPABASE_SECRET_KEY`** (`sb_secret_...`, atau fallback `SUPABASE_SERVICE_ROLE_KEY`) dari Supabase Dashboard → **Project Settings → API** dan simpan secara terpisah di `web/.env.local` (serta `worker/.env` untuk Local Worker; jangan pernah di-commit).
+2. Jalankan seluruh 5 file migrasi SQL secara berurutan (`001` → `005`) diikuti `supabase/seed.sql` (lihat Bagian 3).
+3. Verifikasi bahwa RLS aktif pada 5 tabel inti, 12 application RPC terdaftar dengan hak eksekusi khusus `service_role`, dan bucket private `curiohouse-media` tidak bersifat publik.
