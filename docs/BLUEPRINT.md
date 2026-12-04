@@ -321,16 +321,44 @@ Setiap pemanggilan `agy` v1.5.14 dari Local Worker wajib menerapkan seluruh konf
 > [!WARNING]
 > **Peringatan Keamanan Eksplisit:** Audit empiris (Tahap 2B.4) membuktikan bahwa **`search_web` tetap berhasil berjalan (`state: "DONE"`)** meskipun `permission_mode: "strict"` dan 6 wildcard `permissions.deny` telah diterapkan. Sejumlah tool bawaan lain (`invoke_subagent`, `run_workflow`, `schedule`, `delete_knowledge`, `generate_image`, `notebook_execution`) berstatus `UNVERIFIED`, dan `--sandbox` belum terbukti aktif secara runtime (`UNVERIFIED`). Audit `stream-json` di Worker merupakan **deteksi pasca-kejadian**, bukan pencegahan mutlak sebelum tool dieksekusi. Oleh karena itu, konfigurasi ini **bukan sandbox atau isolasi keamanan sempurna**.
 
-### 12.3 Desain Dual-Provider & Konfigurasi Model per Karyawan
+### 12.3 Desain Dual-Provider & Konfigurasi Model per Karyawan (`PLANNED DESIGN — NOT IMPLEMENTED`, Milestone 3.2 Spec)
 | Provider | Mekanisme Eksekusi | Autentikasi | Peran |
 | :--- | :--- | :--- | :--- |
 | **`antigravity`** | `agy` CLI `v1.5.14` dieksekusi oleh **Local Worker** *(tidak dipanggil langsung dari browser atau API Route Web Studio)* | Sesi Google AI Pro OAuth lokal | Provider utama (opsional per karyawan) |
 | **`api_3tier`** | Router server-side eksisting (`web/src/lib/ai/router.ts`: `generateStructuredJson`, urutan `Gemini → Groq → OpenRouter`) | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Jalur API eksisting yang tetap dipertahankan penuh |
 
-* **Konfigurasi Per Karyawan (`Nolan`, `Tifa`, `Rohan`, `Evelyn`) — Keputusan Final: *Default yang dapat diubah manual*:**
-  * Setiap karyawan teks memiliki **provider default** dan **model default** yang tersimpan di konfigurasi aplikasi (`PLANNED DESIGN` — detail penyimpanan ditetapkan pada Milestone `3.2`), serta dapat diubah secara manual oleh pemilik melalui Web Studio.
-  * **Penetapan Model (`NEEDS CONFIRMATION`):** Model default aktual untuk masing-masing karyawan belum dikunci pada Milestone `3.1` dan wajib ditetapkan berdasarkan daftar live `agy models` serta konfigurasi model API aktual di `web/src/lib/ai/env.ts` pada Milestone `3.2`.
-  * **Configuration Snapshot per Job:** Setiap job teks yang masuk antrean wajib menyimpan *snapshot* provider dan model yang dipilih saat job dibuat, sehingga perubahan pengaturan di Web Studio tidak mengubah job yang sudah mengantre atau sedang diproses.
+#### 12.3.1 Kondisi Aktual Terverifikasi (`VERIFIED`) vs Penyimpanan Konfigurasi (`PLANNED DESIGN`)
+* **Kondisi Aktual (`VERIFIED`):** Saat ini belum ada tabel atau mekanisme penyimpanan preferensi provider/model per karyawan di Supabase maupun UI. Model API 3-Tier didefinisikan secara global di [web/src/lib/ai/env.ts](../web/src/lib/ai/env.ts) (`gemini`: `gemini-2.5-flash` / `GEMINI_MODEL`, `groq`: `llama-3.3-70b-versatile` / `GROQ_MODEL`, `openrouter`: `openrouter/free` / `OPENROUTER_MODEL`), kesiapan env diperiksa lewat `GET /api/ai/readiness`, dan `GenerateStructuredJsonOptions<T>` di [web/src/lib/ai/types.ts](../web/src/lib/ai/types.ts) belum mendukung override model per pemanggilan.
+* **Penyimpanan yang Direkomendasikan (`PLANNED DESIGN`):** Tabel baru di Supabase (mis. `public.agent_ai_configs`, RLS `service_role` only, diakses via CEO-authenticated Route Handler) — **bukan** file lokal (karena Vercel serverless bersifat *ephemeral*) dan **bukan** `localStorage` browser (karena harus sinkron antar HP PWA, Desktop, server Next.js, dan Local Worker).
+* **Struktur Konfigurasi Per Karyawan (`Nolan`, `Tifa`, `Rohan`, `Evelyn`) — Keputusan Final: *Default yang dapat diubah manual*:**
+  * `agent_id`: `'nolan' | 'tifa' | 'rohan' | 'evelyn'` *(eksklusif 4 karyawan teks; `boss`, `marika`, dan `ekko` tidak masuk konfigurasi LLM ini)*.
+  * `provider`: `'antigravity' | 'api_3tier'` *(provider default/aktif karyawan; tiap karyawan boleh memakai provider berbeda)*.
+  * `model`: slug model spesifik untuk `antigravity` (dari katalog `agy models`), atau `"auto"` / model tier yang didukung untuk `api_3tier`.
+  * `updated_at`: timestamp pembaruan terakhir untuk sinkronisasi snapshot & UI.
+  * **Validasi Kombinasi:** Server menolak kombinasi provider/model yang tidak valid (model Antigravity wajib cocok dengan katalog `agy models` tersinkronisasi; model API 3-Tier wajib cocok dengan tier/model yang didukung adapter `gemini`/`groq`/`openrouter`).
+  * **Fallback Default Jika Belum Terkonfigurasi (`NEEDS CONFIRMATION`):** Jika baris karyawan belum ada di DB, sistem memakai baseline default server (rekomendasi: `api_3tier` + `"auto"` agar langsung bekerja tanpa bergantung pada Worker, atau `antigravity` bila dikonfirmasi pemilik). Model default spesifik per karyawan juga berstatus `NEEDS CONFIRMATION` sebelum implementasi.
+
+#### 12.3.2 Pengelolaan Daftar Model (Model Catalog — `PLANNED DESIGN`)
+* **Antigravity (`agy models` → Sinkronisasi Lokal ke Supabase):** Karena `agy` hanya dapat berjalan di laptop lokal dan browser/Vercel dilarang memanggil CLI langsung, **Local Worker** menjalankan `agy models` saat startup (serta pembaruan berkala/manual) lalu menyinkronkan daftar `{ slug, label, synced_at }` ke metadata katalog di Supabase (`PLANNED DESIGN`). Web Studio membaca daftar tersebut lewat Route Handler CEO-authenticated. Jika belum pernah disinkronkan, UI menampilkan status belum tersinkronisasi tanpa mengarang daftar model.
+* **API 3-Tier (Dari Backend Server):** Diambil langsung dari konfigurasi server aktual (`getAiEnvStatus()` di `web/src/lib/ai/env.ts` via `GET /api/ai/readiness`), menampilkan model aktif tiap tier (`gemini-2.5-flash`, `llama-3.3-70b-versatile`, `openrouter/free`, atau override env) beserta status `configured: true/false`.
+
+#### 12.3.3 Antarmuka Web Studio & Snapshot Konfigurasi Job (`PLANNED DESIGN`)
+* **Lokasi UI (`InspectionPanel.tsx`):** Menambahkan seksi **"Konfigurasi Otak AI"** di dalam [InspectionPanel.tsx](../web/src/components/InspectionPanel.tsx) yang muncul otomatis saat karyawan terpilih (`selectedAgentId`) adalah `nolan`, `tifa`, `rohan`, atau `evelyn` (berfungsi seragam di panel kanan Desktop Command Center dan bottom sheet Mobile PWA). Menampilkan provider & model aktif, dropdown ubah manual, indikator ketersediaan (status Local Worker `Online/Offline` + waktu sinkronisasi `agy models`; status kesiapan 3 tier API), pemberitahuan bahwa Antigravity memerlukan Local Worker aktif, serta catatan eksplisit bahwa fallback ke API 3-Tier bersifat manual.
+* **Snapshot Konfigurasi per Job (`config_snapshot`):** Saat job teks dibuat untuk `worker_jobs` (Milestone `3.3`), server membekukan konfigurasi aktif karyawan menjadi objek *immutable*:
+  `{ schemaVersion: 1, agentId, provider, model, apiTierOrder, capturedAt, sourceConfigUpdatedAt }`.
+  * Job yang sudah `queued` atau `running` **wajib** memakai `config_snapshot` aslinya dan tidak terpengaruh perubahan konfigurasi karyawan berikutnya.
+  * Job baru selalu mengambil konfigurasi terbaru dari database.
+  * Jika fallback manual disetujui untuk 1 job gagal (Milestone `3.8`), perpindahan ke `api_3tier` hanya berlaku untuk job tersebut (terhubung via `fallback_parent_job_id`) tanpa mengubah konfigurasi default karyawan.
+* **Penanganan Kondisi Khusus (`PLANNED DESIGN`):**
+  1. *Konfigurasi belum ada:* gunakan baseline default server dengan indikator di UI.
+  2. *Model tersimpan tidak lagi tersedia di katalog `agy models`:* tandai peringatan di UI dan blokir enqueue job baru sampai pemilik memilih model valid (tanpa penggantian model diam-diam).
+  3. *Antigravity dipilih saat Local Worker offline:* job tetap masuk antrean (`WAIT`), Web Studio tidak mengambil alih otomatis ke API 3-Tier.
+  4. *Gangguan API 3-Tier:* fallback internal `Gemini → Groq → OpenRouter` pada `router.ts` tetap berjalan utuh tanpa perombakan.
+  5. *Ganti provider saat job `queued` / ganti model saat job `running`:* job aktif/antre tetap memakai `config_snapshot` awalnya; konfigurasi baru hanya berlaku untuk job berikutnya.
+* **Batasan yang Belum Terverifikasi (`UNVERIFIED` / `NEEDS CONFIRMATION`):**
+  * Pemilihan model default final untuk masing-masing dari 4 karyawan (`NEEDS CONFIRMATION`).
+  * Apakah `api_3tier` cukup menggunakan mode `"auto"` (mengikuti model env per tier) atau perlu override model spesifik per karyawan di `router.ts` (`NEEDS CONFIRMATION`).
+  * Format tabel/storage katalog sinkronisasi `agy models` & heartbeat status Worker akan dikunci bersama kontrak `worker_jobs` pada Milestone `3.3` (`UNVERIFIED`).
 
 ### 12.4 Desain Antrean Job Teks (`public.worker_jobs` — Eksisting vs Rancangan)
 Integrasi memanfaatkan pola pull-based queue `public.worker_jobs` yang sudah berjalan di Supabase & Local Worker (Migrations `001` & `004`), tanpa mengubah skema database pada Milestone `3.1`:
@@ -405,3 +433,4 @@ Seluruh milestone di bawah berstatus rencana (`PLANNED`) kecuali `3.1` (spesifik
 | `v1.2` | 2026-12-01 (Phase 3.9 Step 4D) | Sinkronisasi Bagian 10 ke status `IMPLEMENTED` / `VERIFIED` sesuai Phase 3.9 Step 1–4C (alur end-to-end Rohan → Worker → Video, aturan sanitasi & batas 2 `subBeats`, layout Option C+, pembagian tanggung jawab lapisan, dan isolasi LunaVault `DEFERRED FEATURES`). |
 | `v1.3` | 2026-12-03 (Phase 3.10 Doc Sync) | Pembaruan Bagian 5 (5 migrasi, 12 application RPCs + 2 fungsi internal/trigger, bucket `curiohouse-media`), penambahan Bagian 11 (Phase 3.10 Marika Voice Direction Engine `IMPLEMENTED` feature-flagged off, Checkpoint Step 2F.0, rencana Step 2F.1 `PLANNED — NOT IMPLEMENTED`), dan Bagian 12 (Google Antigravity Integration `PLANNED DESIGN — NOT IMPLEMENTED`). |
 | `v1.4` | 2026-12-04 (Milestone 3.1) | Pembaruan Bagian 12 dari asumsi Python SDK menjadi spesifikasi **Antigravity CLI Bridge (`agy` v1.5.14)** (`PLANNED DESIGN — NOT IMPLEMENTED`): konteks host & risk acceptance isolasi, guardrail CLI & Worker + peringatan keamanan `search_web`, desain dual-provider & snapshot konfigurasi per karyawan (`Nolan`/`Tifa`/`Rohan`/`Evelyn`), rancangan kontrak antrean teks `worker_jobs`, timeout/retry/cleanup & catatan helper daemon, keputusan fallback `MANUAL` & Worker offline `WAIT`, validasi ulang via `validators.ts`, serta roadmap Milestone `3.1`–`3.9`. |
+| `v1.5` | 2026-12-04 (Milestone 3.2) | Perluasan Subbagian 12.3 (`PLANNED DESIGN — NOT IMPLEMENTED`): struktur penyimpanan konfigurasi provider/model per karyawan (`public.agent_ai_configs`), katalog model (`agy models` tersinkronisasi via Local Worker vs `web/src/lib/ai/env.ts` untuk API 3-Tier), rancangan UI di `InspectionPanel.tsx`, skema immutable `config_snapshot` per job, penanganan 7 kondisi khusus, serta daftar keputusan `NEEDS CONFIRMATION` / `UNVERIFIED`. |
