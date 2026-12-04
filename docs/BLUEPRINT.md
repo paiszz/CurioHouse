@@ -286,24 +286,110 @@ Berdasarkan audit read-only Step 2F.0 terhadap kode aktual (`1214683`) dan evalu
 
 ---
 
-## 12. Google Antigravity Integration (`PLANNED DESIGN — NOT IMPLEMENTED`)
+## 12. Antigravity CLI Bridge Integration (`PLANNED DESIGN — NOT IMPLEMENTED`, Milestone 3.1 Spec)
 
-> **Status:** `PLANNED DESIGN — NOT IMPLEMENTED` (`NOT STARTED`). Belum ada tabel baru, migrasi SQL, RPC baru, SDK terpasang, UI konfigurasi, maupun Local Agent Bridge di repository. Seluruh poin di bawah adalah arah arsitektur target, bukan implementasi berjalan.
+> **Status:** `PLANNED DESIGN — NOT IMPLEMENTED` (Tahap 3 — Design & Spec, Milestone `3.1`). Belum ada migrasi SQL baru, RPC baru, handler CLI di `worker/`, maupun UI konfigurasi provider di `web/`. Seluruh rancangan di bawah mengacu pada hasil feasibility study empiris Tahap 2A–2D *(tercatat pada riwayat audit sesi, belum berupa file laporan di repository)* dan keputusan arsitektur pemilik sistem.
 
-### 12.1 Arah Arsitektur yang Direncanakan (`PLANNED DESIGN`)
-* **Dual-Provider Model:** Menjadikan **Google Antigravity** sebagai intended primary AI provider untuk karyawan teks CurioHouse, sementara **API Provider** 3-Tier eksisting (`Gemini → Groq → OpenRouter` di `web/src/lib/ai/router.ts`) tetap dipertahankan sebagai alternatif.
-* **Konfigurasi Per Karyawan:** Pemilihan provider dan model secara manual per karyawan virtual (`Nolan`, `Tifa`, `Rohan`, `Evelyn`), tanpa merusak fallback default env saat ini.
-* **Pull-Based Local Agent Bridge (Usulan Desain):** Memanfaatkan pola antrean pull-based Supabase (`public.worker_jobs`) yang sudah terbukti di Local Worker — **tanpa** membuka port publik laptop maupun inbound tunnel ke `localhost`.
-* **Startup Manual & Isolasi Keamanan:** Local Agent Bridge dijalankan secara manual saat dibutuhkan (mirip `python -m worker.main`), membatasi agen teks pada kapabilitas **read-only secara default**, dan tetap memvalidasi seluruh output terstruktur melalui validator skema eksisting (`web/src/lib/ai/contracts/validators.ts`) sebelum disimpan ke database.
+### 12.1 Keputusan Arsitektur & Konteks Penggunaan
+Berdasarkan feasibility audit Tahap 1–2D, jalur **Google Antigravity Python SDK (`google-antigravity`)** **tidak dipilih** karena autentikasi resminya bergantung pada `GEMINI_API_KEY` atau Vertex AI ADC, bukan sesi akun Google AI Pro. Jalur yang ditetapkan adalah **Antigravity CLI Bridge** menggunakan **`agy` CLI `v1.5.14`** melalui `subprocess` pada Local Worker.
 
-### 12.2 Pertanyaan Kelayakan yang Belum Terselesaikan (`UNVERIFIED`)
-Sebelum implementasi atau migrasi apa pun, poin berikut wajib diverifikasi melalui spike terisolasi:
-1. Mekanisme autentikasi **headless** Antigravity di Windows tanpa membuka IDE Antigravity.
-2. Ketersediaan, kompatibilitas wheel Windows, dan stabilitas paket `google-antigravity` Python SDK pada `worker/.venv`.
-3. Dukungan parameter pemilihan model individual per agent pada `LocalAgentConfig`.
-4. Batas kuota dan rate limit eksekusi programatik.
-5. Footprint RAM dan storage pada laptop host (Lenovo LOQ ~11.71 GB RAM) agar tidak berbenturan dengan FFmpeg/Remotion.
-6. Interaksi alur job teks asinkron dengan antrean `worker_jobs`, timeout, retry, fallback saat Bridge offline, dan stream SSE `/api/studio/stream`.
+* **Konteks Penggunaan Host:**
+  * Single-user pada laptop pribadi **Windows 11 Home Single Language** (`Build 26300.10075`), RAM total `11.71 GB` (free RAM teramati ~`1.55 GB`), free disk `C:` ~`16.17 GB`.
+  * **Satu akun Google AI Pro** digunakan bersama oleh 4 karyawan teks: **`Nolan`**, **`Tifa`**, **`Rohan`**, dan **`Evelyn`** *(Marika tetap memakai TTS Engine/FFmpeg; Ekko tetap memakai Remotion/Three.js/FFmpeg tanpa LLM)*.
+  * Eksekusi bersifat **serial** (berurutan, tidak paralel), **Local Worker** dijalankan manual saat pemilik ingin memproduksi episode, dan seluruh output karyawan teks tetap melewati **approval pemilik di Web Studio**.
+* **Keputusan Isolasi (Risk Acceptance Pemilik):**
+  * Untuk tahap ini, **tidak menggunakan Docker/VM** dan **tidak membuat akun Windows terpisah** demi menjaga konsumsi RAM/disk dan kesederhanaan operasional.
+  * Pemilik menerima risiko sisa dari hasil audit keamanan Tahap 2B–2D dengan syarat seluruh guardrail CLI & Worker di Bagian 12.2 diterapkan secara wajib.
+  * Isolasi akun Windows standar terpisah (+ NTFS ACL & Windows Job Object) dicatat sebagai **opsi hardening opsional masa depan**, bukan *blocker* implementasi saat ini.
+
+### 12.2 Guardrail Wajib CLI & Local Worker
+Setiap pemanggilan `agy` v1.5.14 dari Local Worker wajib menerapkan seluruh konfigurasi berikut tanpa pengecualian:
+1. **Session `--settings` per job** (file JSON sementara khusus sesi, tidak mengubah `~/.gemini/antigravity-cli/settings.json` global):
+   * `"agentMode": ""` *(mematikan default `auto` mode)*
+   * `"toolPermission": "strict"`
+   * `"allowNonWorkspaceAccess": false`
+   * `"disableSlashCommands": true`
+   * `"useG1Credits": false` *(mencegah pemakaian AI Credits tambahan otomatis)*
+   * `"permissions": { "allow": [], "ask": [], "deny": ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] }`
+2. **Isolasi `cwd` & Argumen Aman:** Dijalankan via array argumen (`subprocess.Popen`, tanpa shell interpolation, tanpa `--dangerously-skip-permissions`, tanpa `--mode plan`) dengan `cwd` pada direktori temporary kosong khusus job di luar repository CurioHouse.
+3. **Output & Schema Terstruktur:** Wajib menyertakan `--output-format stream-json`, `--json-schema <schema_file>`, dan `--disable-slash-commands`.
+4. **Fail-Closed Stream Audit di Worker:** Worker memindai seluruh event `step_update` pada output `stream-json`. Jika ditemukan event `step_type == "tool"` dengan `state == "DONE"`, Worker **wajib menolak hasil** dan menandai job sebagai pelanggaran guardrail.
+5. **Batas Waktu & Pembersihan:** Wajib memasang `--print-timeout` eksplisit + outer timeout Python + penghentian process tree Windows via `taskkill /PID <pid> /T /F`.
+6. **Eksekusi Serial:** Maksimal 1 proses `agy` aktif pada satu waktu dan **dilarang berjalan bersamaan dengan rendering berat Ekko** (`Remotion` / `FFmpeg`).
+7. **Validasi Ulang Output:** Payload terstruktur (`structured_output`) wajib divalidasi kembali melalui validator kontrak CurioHouse (`web/src/lib/ai/contracts/validators.ts`).
+
+> [!WARNING]
+> **Peringatan Keamanan Eksplisit:** Audit empiris (Tahap 2B.4) membuktikan bahwa **`search_web` tetap berhasil berjalan (`state: "DONE"`)** meskipun `permission_mode: "strict"` dan 6 wildcard `permissions.deny` telah diterapkan. Sejumlah tool bawaan lain (`invoke_subagent`, `run_workflow`, `schedule`, `delete_knowledge`, `generate_image`, `notebook_execution`) berstatus `UNVERIFIED`, dan `--sandbox` belum terbukti aktif secara runtime (`UNVERIFIED`). Audit `stream-json` di Worker merupakan **deteksi pasca-kejadian**, bukan pencegahan mutlak sebelum tool dieksekusi. Oleh karena itu, konfigurasi ini **bukan sandbox atau isolasi keamanan sempurna**.
+
+### 12.3 Desain Dual-Provider & Konfigurasi Model per Karyawan
+| Provider | Mekanisme Eksekusi | Autentikasi | Peran |
+| :--- | :--- | :--- | :--- |
+| **`antigravity`** | `agy` CLI `v1.5.14` dieksekusi oleh **Local Worker** *(tidak dipanggil langsung dari browser atau API Route Web Studio)* | Sesi Google AI Pro OAuth lokal | Provider utama (opsional per karyawan) |
+| **`api_3tier`** | Router server-side eksisting (`web/src/lib/ai/router.ts`: `generateStructuredJson`, urutan `Gemini → Groq → OpenRouter`) | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Jalur API eksisting yang tetap dipertahankan penuh |
+
+* **Konfigurasi Per Karyawan (`Nolan`, `Tifa`, `Rohan`, `Evelyn`) — Keputusan Final: *Default yang dapat diubah manual*:**
+  * Setiap karyawan teks memiliki **provider default** dan **model default** yang tersimpan di konfigurasi aplikasi (`PLANNED DESIGN` — detail penyimpanan ditetapkan pada Milestone `3.2`), serta dapat diubah secara manual oleh pemilik melalui Web Studio.
+  * **Penetapan Model (`NEEDS CONFIRMATION`):** Model default aktual untuk masing-masing karyawan belum dikunci pada Milestone `3.1` dan wajib ditetapkan berdasarkan daftar live `agy models` serta konfigurasi model API aktual di `web/src/lib/ai/env.ts` pada Milestone `3.2`.
+  * **Configuration Snapshot per Job:** Setiap job teks yang masuk antrean wajib menyimpan *snapshot* provider dan model yang dipilih saat job dibuat, sehingga perubahan pengaturan di Web Studio tidak mengubah job yang sudah mengantre atau sedang diproses.
+
+### 12.4 Desain Antrean Job Teks (`public.worker_jobs` — Eksisting vs Rancangan)
+Integrasi memanfaatkan pola pull-based queue `public.worker_jobs` yang sudah berjalan di Supabase & Local Worker (Migrations `001` & `004`), tanpa mengubah skema database pada Milestone `3.1`:
+
+* **Field & Kontrak yang Sudah Ada (`VERIFIED` — Migrations 001 & 004):**
+  * Kolom `public.worker_jobs`: `id`, `episode_id`, `job_type`, `payload_json`, `status` (`queued | running | completed | failed | cancelled`), `logs`, `locked_by`, `locked_at`, `heartbeat_at`, `attempts`, `max_attempts` (`1..10`, default `3`), `last_error`, `created_at`, `updated_at`.
+  * Index & proteksi eksisting: partial unique index `worker_jobs_active_episode_type_uniq` pada `(episode_id, job_type) where status in ('queued', 'running')` dan `worker_jobs_running_heartbeat_idx`.
+  * Catatan batas eksisting: CHECK constraint `worker_jobs.job_type`, RPC `worker_enqueue_job`, dan `worker/src/config.py` (`ALLOWED_JOB_TYPES`) saat ini **hanya mengizinkan** `('yt_dlp', 'audio', 'render')`.
+* **Perluasan yang Direncanakan (`PLANNED DESIGN` — Milestone `3.3` & `3.8`, belum diimplementasikan):**
+  * **Jenis job teks:** Penambahan `job_type` untuk agen teks (mis. `ai_text` atau tipe per agen; penamaan final & penyesuaian unique index ditetapkan pada Milestone `3.3`).
+  * **Payload & Snapshot Konfigurasi (dalam `payload_json` atau kolom khusus):** `agent_id` (`nolan | tifa | rohan | evelyn`), `provider` (`antigravity | api_3tier`), `model`, `config_snapshot` (provider/model/parameter saat enqueue), konteks episode/channel/input validator, serta `timeout_sec`.
+  * **Result, Klasifikasi Error, & Status Fallback:** Penyimpanan hasil terstruktur tervalidasi (`result_json` / tabel terkait), klasifikasi error (`auth_required`, `quota_exceeded`, `timeout`, `guardrail_violation`, `validation_failed`, `cli_error`), status menunggu persetujuan fallback manual, dan tautan ke job asal (`fallback_parent_job_id`, `fallback_approved_at`, `fallback_decision`).
+  * **Status Worker untuk Web Studio (`NEEDS CONFIRMATION`):** Mekanisme penanda status *online/offline* Local Worker (mis. heartbeat/last-seen worker) agar Web Studio dapat menampilkan status Worker secara akurat.
+* **Lifecycle Job Teks (Rancangan):**
+  1. `queued` — Web Studio membuat job dengan *snapshot* provider/model + konteks input.
+  2. `running` — Local Worker mengklaim job secara atomik (`FOR UPDATE SKIP LOCKED`), menyalakan heartbeat lease, dan menjalankan `agy` CLI pada direktori temp kosong.
+  3. **Audit & Validasi** — Worker memeriksa `stream-json` (fail-closed terhadap `tool` `DONE`) lalu hasil JSON divalidasi dengan kontrak `validators.ts`.
+  4. **Finalisasi / Approval** — Output valid disimpan ke tabel `episodes` / `ideas_ledger` dan masuk alur approval Web Studio; output tidak valid ditolak dan tidak boleh dipakai sebagai hasil siap pakai.
+  5. **Kegagalan / Fallback Manual** — Jika gagal atau melampaui batas retry, job ditandai gagal dengan klasifikasi error jelas untuk keputusan pemilik di Web Studio.
+
+### 12.5 Timeout, Retry, Lease, & Cleanup
+* **Timeout Berlapis:** `--print-timeout` pada CLI (catatan benchmark Tahap 2C: timer dimulai setelah cold-start CLI ~`4.3s`, menghasilkan exit code `3` / `DEADLINE_EXCEEDED`), dibungkus **outer timeout Python** di Local Worker dan penghentian pohon proses via `taskkill /PID <pid> /T /F`.
+* **Helper Process (`VERIFIED` dari Benchmark Tahap 2C):** Pengujian menunjukkan cold-start `agy` memunculkan 1 child helper daemon sementara (`agy.exe`, ~`119.45 MB` RSS) yang bertahan >`3` detik setelah proses utama selesai sebelum keluar otomatis saat idle. Oleh karena itu, **cleanup instan 100% terhadap helper process tidak diklaim terjamin**; Worker harus memperhitungkan overhead memori sementara ini dan **melarang** eksekusi paralel bersama render berat Ekko.
+* **Lease & Retry Terbatas:** Lease timeout + heartbeat (`worker_heartbeat_job` & `worker_recover_stale_jobs`) mencegah job terkunci permanen bila laptop mati mendadak. Retry hanya diterapkan secara **terbatas** (`attempts < max_attempts`, tanpa retry tak terbatas) untuk kegagalan sementara (mis. network/transient timeout), dan **tidak** me-retry otomatis untuk `auth_required`, `guardrail_violation`, atau error permanen.
+
+### 12.6 Keputusan Fallback Final (`MANUAL` & `WAIT`)
+Keputusan pemilik berikut bersifat final dan **tidak boleh diubah menjadi fallback otomatis**:
+1. **Fallback Provider: `MANUAL`:**
+   * Saat Antigravity gagal, kuota habis, atau mengalami gangguan: sistem mengklasifikasikan penyebab error dan menampilkannya kepada pemilik di Web Studio.
+   * Pemilik harus memberikan **persetujuan eksplisit** sebelum job dialihkan ke `api_3tier` (`Gemini → Groq → OpenRouter`). Jika ditolak, tidak ada perpindahan provider.
+   * Keputusan persetujuan fallback wajib dicatat dan terhubung dengan ID job awal.
+   * **Batasan Guardrail:** Pelanggaran guardrail (seperti deteksi event `step_type: "tool"` berstatus `state: "DONE"`) **tidak boleh** menawarkan perpindahan provider otomatis; kasus tersebut wajib ditinjau pemilik terlebih dahulu.
+2. **Local Worker Offline: `WAIT`:**
+   * Jika Local Worker tidak aktif, job Antigravity **tetap menunggu (`queued`)**. Web Studio **tidak** mengambil alih job tersebut secara otomatis ke API 3-Tier.
+   * Saat Local Worker kembali aktif, job yang masih valid akan diklaim dan diproses. Web Studio menampilkan status aktif/tidaknya Local Worker.
+3. **Pencegahan Duplikasi Eksekusi:**
+   * Ketika pemilik menyetujui fallback manual ke API 3-Tier, sistem wajib menggunakan **atomic transition / claim guard** di database (mis. membatalkan/mengunci baris job Worker secara atomik sebelum menjalankan jalur API 3-Tier) agar satu job tidak pernah diproses bersamaan oleh Local Worker dan Web Studio.
+
+### 12.7 Validasi Output & Alur Approval (`web/src/lib/ai/contracts/validators.ts`)
+Seluruh output dari Antigravity CLI **wajib** tunduk pada kontrak validator aktual CurioHouse tanpa membuat skema output tandingan:
+1. Output `stream-json` CLI diterima dan diperiksa integritas JSON serta audit zero-tool (`step_type: "tool"` `DONE` = tolak).
+2. Payload `structured_output` (atau ekstraksi JSON sesuai aturan `parseJsonFromModelText()`) divalidasi ulang melalui fungsi validator resmi di [validators.ts](../web/src/lib/ai/contracts/validators.ts):
+   * **Nolan:** `validateNolanOutput()` (3–5 ide, cek duplikat terhadap `ideas_ledger`, aturan `hasProvidedSource`).
+   * **Tifa:** `validateTifaOutput()` (3 hook `A`/`B`/`C`, skor `0–100`, 1 pemenang cocok dengan `selectedHookLabel`, durasi target, `fullScript`).
+   * **Rohan:** `validateRohanOutput()` (3–60 scene, `timeRange` `MM:SS-MM:SS`, `durationSec` 1–3s, `allowedCharacters`, sanitasi opsional `cameraPlan` khusus Distriklol via `sanitizeRohanCameraPlan()`).
+   * **Evelyn:** `validateEvelynOutput()` (4 platform: `youtubeShorts` + `seoTitle`, `tiktok`, `instagramReels`, `facebookReels`) + serialisasi `toSerializedPlatformCaptions()`.
+3. Hanya output yang lolos validasi yang boleh disimpan dan diteruskan ke alur approval pemilik di Web Studio; output tidak valid **wajib ditolak** dan tidak pernah dianggap siap pakai.
+
+### 12.8 Rencana Milestone Integrasi Antigravity CLI Bridge (`PLANNED`)
+Seluruh milestone di bawah berstatus rencana (`PLANNED`) kecuali `3.1` (spesifikasi Blueprint ini):
+* **Milestone `3.1`** — Pembaruan Blueprint dan spesifikasi teknis Antigravity CLI Bridge *(dokumen ini)*.
+* **Milestone `3.2`** — Provider configuration per karyawan (`Nolan`, `Tifa`, `Rohan`, `Evelyn`: default + override manual).
+* **Milestone `3.3`** — Kontrak job teks Web ↔ Local Worker (`worker_jobs`, snapshot konfigurasi, status Worker).
+* **Milestone `3.4`** — Prototype Antigravity CLI Bridge (`agy` v1.5.14 runner + session `--settings` + `stream-json`).
+* **Milestone `3.5`** — Integrasi CLI Bridge dengan Local Worker (`WorkerPoller` & `JobDispatcher`).
+* **Milestone `3.6`** — Timeout berlapis, retry terbatas, fail-closed audit stream, dan process-tree cleanup.
+* **Milestone `3.7`** — Validasi output via `validators.ts` dan alur approval Web Studio.
+* **Milestone `3.8`** — Fallback manual ke API 3-Tier dengan atomic guard anti-duplikasi.
+* **Milestone `3.9`** — Pengujian end-to-end terverifikasi.
 
 ---
 
@@ -318,3 +404,4 @@ Sebelum implementasi atau migrasi apa pun, poin berikut wajib diverifikasi melal
 | `v1.1` | 2026-12-01 (Phase 3.8) | Penambahan Bagian 10 (Distriklol Cinematic 3D Comedy Camera System `PLANNED DESIGN`, kontrak opsional `cameraPlan`, batas arsitektur LunaVault `DEFERRED FEATURES`, strategi pengujian offline) dan Bagian 11 (Revision History). |
 | `v1.2` | 2026-12-01 (Phase 3.9 Step 4D) | Sinkronisasi Bagian 10 ke status `IMPLEMENTED` / `VERIFIED` sesuai Phase 3.9 Step 1–4C (alur end-to-end Rohan → Worker → Video, aturan sanitasi & batas 2 `subBeats`, layout Option C+, pembagian tanggung jawab lapisan, dan isolasi LunaVault `DEFERRED FEATURES`). |
 | `v1.3` | 2026-12-03 (Phase 3.10 Doc Sync) | Pembaruan Bagian 5 (5 migrasi, 12 application RPCs + 2 fungsi internal/trigger, bucket `curiohouse-media`), penambahan Bagian 11 (Phase 3.10 Marika Voice Direction Engine `IMPLEMENTED` feature-flagged off, Checkpoint Step 2F.0, rencana Step 2F.1 `PLANNED — NOT IMPLEMENTED`), dan Bagian 12 (Google Antigravity Integration `PLANNED DESIGN — NOT IMPLEMENTED`). |
+| `v1.4` | 2026-12-04 (Milestone 3.1) | Pembaruan Bagian 12 dari asumsi Python SDK menjadi spesifikasi **Antigravity CLI Bridge (`agy` v1.5.14)** (`PLANNED DESIGN — NOT IMPLEMENTED`): konteks host & risk acceptance isolasi, guardrail CLI & Worker + peringatan keamanan `search_web`, desain dual-provider & snapshot konfigurasi per karyawan (`Nolan`/`Tifa`/`Rohan`/`Evelyn`), rancangan kontrak antrean teks `worker_jobs`, timeout/retry/cleanup & catatan helper daemon, keputusan fallback `MANUAL` & Worker offline `WAIT`, validasi ulang via `validators.ts`, serta roadmap Milestone `3.1`–`3.9`. |
