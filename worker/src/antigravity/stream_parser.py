@@ -30,8 +30,9 @@ from worker.src.antigravity.types import (
 )
 
 VERIFIED_EVENT_TYPES: frozenset[str] = frozenset({"init", "step_update", "result"})
-VERIFIED_STEP_TYPES: frozenset[str] = frozenset({"user_input", "agent_response", "tool"})
+VERIFIED_STEP_TYPES: frozenset[str] = frozenset({"user_input", "agent_response", "tool", "finish"})
 VERIFIED_STEP_STATES: frozenset[str] = frozenset({"ACTIVE", "DONE", "ERROR"})
+_VERIFIED_FINISH_STEP_STATES: frozenset[str] = frozenset({"ERROR", "DONE"})
 
 SUPPORTED_JSON_SCHEMA_TYPES: frozenset[str] = frozenset(
     {"null", "boolean", "integer", "number", "string", "object", "array"}
@@ -493,6 +494,11 @@ class AntigravityStreamParser:
         self._tool_done_total = 0
         self._agent_response_error = False
 
+        # Finish step tracking (bounded O(1) counters)
+        self._finish_events_count = 0
+        self._finish_state_counts: dict[str, int] = {}
+        self._last_finish_state: str | None = None
+
         # Protocol anomaly flags
         self._output_too_large_reason: str | None = None
         self._malformed_reason: str | None = None
@@ -764,6 +770,33 @@ class AntigravityStreamParser:
 
         if step_type == "tool":
             self._handle_tool_step(step_index, state, su)
+        elif step_type == "finish":
+            self._handle_finish_step(step_index, state, su)
+
+    def _handle_finish_step(self, step_index: int, state: str, su: dict[str, Any]) -> None:
+        if state not in _VERIFIED_FINISH_STEP_STATES:
+            self._record_unknown_event(f"step_update.finish.state:{state}")
+            return
+
+        if "conversation_id" in su:
+            conv_id = su["conversation_id"]
+            if not isinstance(conv_id, str) or not conv_id.strip():
+                self._record_malformed(
+                    "'step_update.conversation_id' on 'finish' must be a non-empty string when present."
+                )
+                return
+
+        if "duration_seconds" in su:
+            dur = su["duration_seconds"]
+            if not _is_finite_number(dur) or float(dur) < 0.0:
+                self._record_malformed(
+                    "'step_update.duration_seconds' on 'finish' must be a non-negative finite number when present."
+                )
+                return
+
+        self._finish_events_count += 1
+        self._finish_state_counts[state] = self._finish_state_counts.get(state, 0) + 1
+        self._last_finish_state = state
 
     def _handle_tool_step(self, step_index: int, state: str, su: dict[str, Any]) -> None:
         raw_tool_name = su.get("tool_name")
@@ -974,6 +1007,9 @@ class AntigravityStreamParser:
             "tool_active_unclosed": list(summary.tool_active_unclosed),
             "tool_errors_total": self._tool_errors_total,
             "tool_done_total": self._tool_done_total,
+            "finish_events_count": self._finish_events_count,
+            "finish_state_counts": dict(self._finish_state_counts),
+            "last_finish_state": self._last_finish_state,
             "unknown_events": list(summary.unknown_events),
             "stream_truncated": summary.stream_truncated,
         }
@@ -1056,6 +1092,11 @@ class AntigravityStreamParser:
                 BridgeErrorCode.INVALID_RESULT_STATUS,
                 self._cli_result_error
                 or f"CLI result status was '{summary.cli_result_status}' (expected 'SUCCESS').",
+            )
+        if self._last_finish_state == "ERROR":
+            return _fail(
+                BridgeErrorCode.INVALID_RESULT_STATUS,
+                "Final 'finish' step reported state 'ERROR' without a subsequent 'DONE' before 'result'.",
             )
         if isinstance(exit_code, bool) or exit_code != 0:
             return _fail(

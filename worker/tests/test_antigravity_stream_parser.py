@@ -896,5 +896,378 @@ class StreamParserBoundsAndStreamingTests(unittest.TestCase):
                 StreamParserLimits(max_line_bytes=bad)  # type: ignore[arg-type]
 
 
+class StreamParserFinishEventTests(unittest.TestCase):
+    """Test matrix for Step 2D Revision A (`step_update.step_type == 'finish'`)."""
+
+    def _simple_schema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "required": ["status", "message"],
+            "additionalProperties": False,
+            "properties": {
+                "status": {"type": "string", "const": "ok"},
+                "message": {"type": "string", "minLength": 1},
+            },
+        }
+
+    def _ev_finish(
+        self,
+        *,
+        step_index: Any = 4,
+        state: Any = "DONE",
+        duration_seconds: Any = 0.85,
+        conversation_id: Any = CONV_ID,
+        include_duration: bool = True,
+        include_conversation_id: bool = True,
+    ) -> str:
+        payload: dict[str, Any] = {
+            "step_index": step_index,
+            "step_type": "finish",
+            "state": state,
+        }
+        if include_conversation_id:
+            payload["conversation_id"] = conversation_id
+        if include_duration:
+            payload["duration_seconds"] = duration_seconds
+        return json.dumps({"event": "step_update", "step_update": payload})
+
+    # FIN-01 & SO-01: ERROR -> DONE -> result SUCCESS + valid structured_output
+    def test_fin01_so01_finish_error_then_done_then_result_success(self) -> None:
+        stream = _ndjson(
+            _ev_init(),
+            _ev_step_update(step_index=0, step_type="user_input", state="DONE"),
+            self._ev_finish(step_index=4, state="ERROR", duration_seconds=1.2),
+            self._ev_finish(step_index=6, state="DONE", duration_seconds=0.8),
+            _ev_result(
+                status="SUCCESS",
+                structured_output={"status": "ok", "message": "Halo dunia"},
+            ),
+        )
+        res = parse_stream_output(
+            stream,
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=2500,
+            json_schema=self._simple_schema(),
+        )
+        self.assertTrue(res.success)
+        self.assertEqual(res.content, {"status": "ok", "message": "Halo dunia"})
+        self.assertEqual(res.trace_metadata["finish_events_count"], 2)
+        self.assertEqual(res.trace_metadata["finish_state_counts"], {"ERROR": 1, "DONE": 1})
+        self.assertEqual(res.trace_metadata["last_finish_state"], "DONE")
+
+    # FIN-02 & RES-01: single finish DONE (including without optional fields) -> result SUCCESS
+    def test_fin02_res01_single_finish_done_then_result_success(self) -> None:
+        stream = _ndjson(
+            _ev_init(),
+            self._ev_finish(
+                step_index=4,
+                state="DONE",
+                include_duration=False,
+                include_conversation_id=False,
+            ),
+            _ev_result(
+                status="SUCCESS",
+                structured_output={"status": "ok", "message": "Selesai"},
+            ),
+        )
+        res = parse_stream_output(
+            stream,
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=1000,
+            json_schema=self._simple_schema(),
+        )
+        self.assertTrue(res.success)
+        self.assertEqual(res.trace_metadata["finish_events_count"], 1)
+        self.assertEqual(res.trace_metadata["finish_state_counts"], {"DONE": 1})
+        self.assertEqual(res.trace_metadata["last_finish_state"], "DONE")
+
+    # FIN-03 & RES-04: finish ERROR or DONE without result -> MISSING_RESULT_EVENT
+    def test_fin03_res04_finish_without_result_fails(self) -> None:
+        for st in ("ERROR", "DONE"):
+            with self.subTest(state=st):
+                res = parse_stream_output(
+                    _ndjson(_ev_init(), self._ev_finish(step_index=4, state=st)),
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.MISSING_RESULT_EVENT)
+
+    # FIN-04: unknown finish state (including unverified ACTIVE) -> UNKNOWN_STREAM_EVENT
+    def test_fin04_unknown_finish_state_rejected(self) -> None:
+        for bad_state in ("ACTIVE", "PENDING", "CANCELLED"):
+            with self.subTest(state=bad_state):
+                res = parse_stream_output(
+                    _ndjson(
+                        _ev_init(),
+                        self._ev_finish(step_index=4, state=bad_state),
+                        _ev_result(status="SUCCESS", response="OK"),
+                    ),
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.UNKNOWN_STREAM_EVENT)
+
+    # FIN-05: finish with missing required fields (step_index or state) -> MALFORMED_STREAM_JSON
+    def test_fin05_finish_missing_required_fields_rejected(self) -> None:
+        missing_idx = json.dumps(
+            {"event": "step_update", "step_update": {"step_type": "finish", "state": "DONE"}}
+        )
+        missing_state = json.dumps(
+            {"event": "step_update", "step_update": {"step_index": 4, "step_type": "finish"}}
+        )
+        for bad_line in (missing_idx, missing_state):
+            with self.subTest(line=bad_line):
+                res = parse_stream_output(
+                    _ndjson(_ev_init(), bad_line, _ev_result(status="SUCCESS", response="OK")),
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.MALFORMED_STREAM_JSON)
+
+    # FIN-06: finish with invalid optional field types (duration_seconds, conversation_id)
+    def test_fin06_finish_invalid_optional_field_types_rejected(self) -> None:
+        for bad_dur in ("1.2", -0.5, True, False, None):
+            with self.subTest(duration_seconds=bad_dur):
+                res = parse_stream_output(
+                    _ndjson(
+                        _ev_init(),
+                        self._ev_finish(step_index=4, state="DONE", duration_seconds=bad_dur),
+                        _ev_result(status="SUCCESS", response="OK"),
+                    ),
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.MALFORMED_STREAM_JSON)
+
+        for bad_conv in (123, "", "   ", None):
+            with self.subTest(conversation_id=bad_conv):
+                res = parse_stream_output(
+                    _ndjson(
+                        _ev_init(),
+                        self._ev_finish(step_index=4, state="DONE", conversation_id=bad_conv),
+                        _ev_result(status="SUCCESS", response="OK"),
+                    ),
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.MALFORMED_STREAM_JSON)
+
+    # FIN-07: repeated finish with invalid step_index -> MALFORMED_STREAM_JSON
+    def test_fin07_repeated_finish_with_invalid_step_index_rejected(self) -> None:
+        for bad_idx in (-1, True, False, "6"):
+            with self.subTest(step_index=bad_idx):
+                res = parse_stream_output(
+                    _ndjson(
+                        _ev_init(),
+                        self._ev_finish(step_index=4, state="ERROR"),
+                        self._ev_finish(step_index=bad_idx, state="DONE"),
+                        _ev_result(status="SUCCESS", response="OK"),
+                    ),
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.MALFORMED_STREAM_JSON)
+
+    # FIN-08 & RES-05: finish out of event order -> INVALID_EVENT_ORDER
+    def test_fin08_res05_finish_and_result_invalid_order_rejected(self) -> None:
+        # finish before init
+        r1 = parse_stream_output(
+            _ndjson(
+                self._ev_finish(step_index=4, state="DONE"),
+                _ev_init(),
+                _ev_result(status="SUCCESS", response="OK"),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+        )
+        self.assertFalse(r1.success)
+        self.assertEqual(r1.error_code, BridgeErrorCode.INVALID_EVENT_ORDER)
+
+        # finish after result
+        r2 = parse_stream_output(
+            _ndjson(
+                _ev_init(),
+                _ev_result(status="SUCCESS", response="OK"),
+                self._ev_finish(step_index=6, state="DONE"),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+        )
+        self.assertFalse(r2.success)
+        self.assertEqual(r2.error_code, BridgeErrorCode.INVALID_EVENT_ORDER)
+
+    # FIN-09: finish ERROR without subsequent DONE followed by result SUCCESS -> INVALID_RESULT_STATUS
+    def test_fin09_finish_error_without_done_rejected_fail_closed(self) -> None:
+        stream = _ndjson(
+            _ev_init(),
+            self._ev_finish(step_index=4, state="ERROR", duration_seconds=1.1),
+            _ev_result(
+                status="SUCCESS",
+                structured_output={"status": "ok", "message": "Halo"},
+            ),
+        )
+        res = parse_stream_output(
+            stream,
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+            json_schema=self._simple_schema(),
+        )
+        self.assertFalse(res.success)
+        self.assertEqual(res.error_code, BridgeErrorCode.INVALID_RESULT_STATUS)
+        self.assertEqual(res.trace_metadata["last_finish_state"], "ERROR")
+
+    # RES-02, RES-03, RES-06: result ERROR, duplicate result, and guardrail priority over finish+SUCCESS
+    def test_res02_res03_res06_result_error_duplicate_and_guardrail_priority(self) -> None:
+        # RES-02: result ERROR
+        r_err = parse_stream_output(
+            _ndjson(
+                _ev_init(),
+                self._ev_finish(step_index=4, state="ERROR"),
+                _ev_result(status="ERROR", error="schema failed"),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+        )
+        self.assertFalse(r_err.success)
+        self.assertEqual(r_err.error_code, BridgeErrorCode.INVALID_RESULT_STATUS)
+
+        # RES-03: duplicate result
+        r_dup = parse_stream_output(
+            _ndjson(
+                _ev_init(),
+                self._ev_finish(step_index=4, state="DONE"),
+                _ev_result(status="SUCCESS", response="A"),
+                _ev_result(status="SUCCESS", response="B"),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+        )
+        self.assertFalse(r_dup.success)
+        self.assertEqual(r_dup.error_code, BridgeErrorCode.DUPLICATE_RESULT_EVENT)
+
+        # RES-06: tool DONE + finish DONE + result SUCCESS -> GUARDRAIL_VIOLATION
+        r_guard_done = parse_stream_output(
+            _ndjson(
+                _ev_init(),
+                _ev_step_update(
+                    step_index=2,
+                    step_type="tool",
+                    state="DONE",
+                    extra={"tool_name": "search_web"},
+                ),
+                self._ev_finish(step_index=4, state="DONE"),
+                _ev_result(
+                    status="SUCCESS",
+                    structured_output={"status": "ok", "message": "Halo"},
+                ),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+            json_schema=self._simple_schema(),
+        )
+        self.assertFalse(r_guard_done.success)
+        self.assertEqual(r_guard_done.error_code, BridgeErrorCode.GUARDRAIL_VIOLATION)
+        self.assertEqual(r_guard_done.tool_executed_done, ("search_web",))
+
+        # RES-06b: tool ERROR + finish DONE + result SUCCESS -> GUARDRAIL_VIOLATION
+        r_guard_err = parse_stream_output(
+            _ndjson(
+                _ev_init(),
+                _ev_step_update(
+                    step_index=2,
+                    step_type="tool",
+                    state="ERROR",
+                    extra={
+                        "tool_name": "write_file",
+                        "tool_info": {
+                            "name": "write_file",
+                            "error": {"type": "TOOL_ERROR", "message": "denied"},
+                        },
+                    },
+                ),
+                self._ev_finish(step_index=4, state="DONE"),
+                _ev_result(
+                    status="SUCCESS",
+                    structured_output={"status": "ok", "message": "Halo"},
+                ),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+            json_schema=self._simple_schema(),
+        )
+        self.assertFalse(r_guard_err.success)
+        self.assertEqual(r_guard_err.error_code, BridgeErrorCode.GUARDRAIL_VIOLATION)
+        self.assertEqual(len(r_guard_err.tool_errors), 1)
+
+    # SO-02..SO-06: structured_output schema validation after finish ERROR -> DONE
+    def test_so02_to_so06_structured_output_validation_after_finish(self) -> None:
+        schema = self._simple_schema()
+        bad_payloads = [
+            {"status": "ok"},                                         # SO-02: missing required
+            {"status": 123, "message": "Halo"},                       # SO-03: wrong type
+            {"status": "ok", "message": "Halo", "extra": "nope"},     # SO-04: additionalProperties
+            {},                                                       # SO-05: empty dict
+            None,                                                     # SO-05: None
+            ["not", "dict"],                                          # SO-05: list
+        ]
+        for bad_out in bad_payloads:
+            with self.subTest(structured_output=bad_out):
+                stream = _ndjson(
+                    _ev_init(),
+                    self._ev_finish(step_index=4, state="ERROR"),
+                    self._ev_finish(step_index=6, state="DONE"),
+                    _ev_result(status="SUCCESS", structured_output=bad_out),
+                )
+                res = parse_stream_output(
+                    stream,
+                    exit_code=0,
+                    model_requested=MODEL_REQ,
+                    duration_ms=500,
+                    json_schema=schema,
+                )
+                self.assertFalse(res.success)
+                self.assertEqual(res.error_code, BridgeErrorCode.SCHEMA_MISMATCH)
+
+        # SO-06: unsupported schema keyword after finish -> SCHEMA_MISMATCH
+        bad_schema = {
+            "type": "object",
+            "properties": {"status": {"type": "string", "pattern": "^ok$"}},
+        }
+        res_kw = parse_stream_output(
+            _ndjson(
+                _ev_init(),
+                self._ev_finish(step_index=4, state="DONE"),
+                _ev_result(status="SUCCESS", structured_output={"status": "ok"}),
+            ),
+            exit_code=0,
+            model_requested=MODEL_REQ,
+            duration_ms=500,
+            json_schema=bad_schema,
+        )
+        self.assertFalse(res_kw.success)
+        self.assertEqual(res_kw.error_code, BridgeErrorCode.SCHEMA_MISMATCH)
+
+
 if __name__ == "__main__":
     unittest.main()
