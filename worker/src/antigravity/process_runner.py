@@ -66,6 +66,8 @@ DEFAULT_MAX_RAW_STDOUT_BYTES = 524_288
 DEFAULT_POLL_INTERVAL_SEC = 0.02
 DEFAULT_TERMINATE_WAIT_SEC = 3.0
 DEFAULT_THREAD_JOIN_TIMEOUT_SEC = 2.0
+DEFAULT_CLEANUP_MAX_ATTEMPTS = 3
+DEFAULT_CLEANUP_RETRY_DELAY_SEC = 0.05
 
 PopenFactory = Callable[..., Any]
 WhichFn = Callable[[str], str | None]
@@ -614,6 +616,8 @@ class AntigravityProcessRunner:
         clock: ClockFn = time.monotonic,
         sleep_fn: SleepFn = time.sleep,
         poll_interval_sec: float = DEFAULT_POLL_INTERVAL_SEC,
+        cleanup_max_attempts: int = DEFAULT_CLEANUP_MAX_ATTEMPTS,
+        cleanup_retry_delay_sec: float = DEFAULT_CLEANUP_RETRY_DELAY_SEC,
         max_stderr_bytes: int = DEFAULT_MAX_STDERR_BYTES,
         max_stderr_excerpt_chars: int = DEFAULT_MAX_STDERR_EXCERPT_CHARS,
         max_raw_stdout_bytes: int = DEFAULT_MAX_RAW_STDOUT_BYTES,
@@ -637,6 +641,8 @@ class AntigravityProcessRunner:
         self._clock = clock
         self._sleep_fn = sleep_fn
         self._poll_interval_sec = max(0.001, float(poll_interval_sec))
+        self._cleanup_max_attempts = max(1, int(cleanup_max_attempts))
+        self._cleanup_retry_delay_sec = max(0.0, float(cleanup_retry_delay_sec))
         self._max_stderr_bytes = max(1, int(max_stderr_bytes))
         self._max_stderr_excerpt_chars = max(1, int(max_stderr_excerpt_chars))
         self._max_raw_stdout_bytes = max(1, int(max_raw_stdout_bytes))
@@ -1049,15 +1055,23 @@ class AntigravityProcessRunner:
                 )
         else:
             active_in_job = containment.query_active_processes()
-            if active_in_job is not None and active_in_job > 0:
-                # Parent exited but descendant(s) remain inside the Job Object: terminate & confirm 0 active.
+            if active_in_job is None or active_in_job > 0:
+                # Parent exited but descendant(s) remain active OR ActiveProcesses could not be verified:
+                # fail-closed by terminating containment and confirming 0 active before allowing cleanup.
                 term_ok = self._terminate_tree_safe(proc, containment)
                 process_confirmed_stopped = term_ok
                 if not term_ok:
                     abort_code = BridgeErrorCode.TERMINATION_FAILED
-                    abort_reason = "descendant_termination_failed"
+                    abort_reason = (
+                        "active_processes_unverified"
+                        if active_in_job is None
+                        else "descendant_termination_failed"
+                    )
                     abort_message = (
-                        "Descendant process(es) remained active in Job Object after parent exit; "
+                        "Could not verify ActiveProcesses == 0 in Job Object after parent exit; "
+                        "run directory retained."
+                        if active_in_job is None
+                        else "Descendant process(es) remained active in Job Object after parent exit; "
                         "run directory retained."
                     )
             else:
@@ -1171,16 +1185,36 @@ class AntigravityProcessRunner:
         can_delete: bool,
         should_cleanup: bool,
     ) -> tuple[bool, bool, str | None]:
+        """Safely deletes `run_dir` with bounded retry strictly for transient `PermissionError`.
+
+        - Never deletes when `can_delete=False` (process or descendants not confirmed stopped).
+        - Retries ONLY `PermissionError` up to `self._cleanup_max_attempts` (default 3) with
+          `self._cleanup_retry_delay_sec` (default 0.05s) pause between attempts.
+        - Non-PermissionError exceptions fail immediately without retry.
+        """
         if not should_cleanup:
             return False, run_dir.exists(), None
         if not can_delete:
             return False, True, None
         if not run_dir.exists():
             return True, False, None
-        try:
-            self._cleanup_fn(run_dir)
-            return True, False, None
-        except Exception as exc:
-            return False, True, redact_bridge_text(
-                f"Failed to clean up run directory ({type(exc).__name__})."
-            )
+
+        last_exc: Exception | None = None
+        for attempt in range(1, self._cleanup_max_attempts + 1):
+            try:
+                self._cleanup_fn(run_dir)
+                return True, False, None
+            except PermissionError as exc:
+                last_exc = exc
+                if attempt < self._cleanup_max_attempts:
+                    self._sleep_fn(self._cleanup_retry_delay_sec)
+                    continue
+            except Exception as exc:
+                return False, True, redact_bridge_text(
+                    f"Failed to clean up run directory ({type(exc).__name__})."
+                )
+
+        return False, True, redact_bridge_text(
+            f"Failed to clean up run directory after {self._cleanup_max_attempts} attempts "
+            f"({type(last_exc).__name__ if last_exc is not None else 'PermissionError'})."
+        )

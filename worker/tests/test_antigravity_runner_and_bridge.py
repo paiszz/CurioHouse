@@ -1291,5 +1291,298 @@ class AntigravityRunnerAndBridgeTests(unittest.TestCase):
             self.assertFalse(run_dir.exists())
 
 
+class CleanupRetryAndActiveProcessesTests(unittest.TestCase):
+    """Dedicated offline tests for Step 2D Revision Perbaikan B (`_safe_cleanup` retry & ActiveProcesses)."""
+
+    def test_01_first_permission_error_retries_and_succeeds_on_second(self) -> None:
+        attempts = 0
+        sleeps: list[float] = []
+
+        def _flaky_cleanup(path: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise PermissionError("transient lock")
+            shutil.rmtree(path, ignore_errors=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_1"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(
+                popen_factory=lambda *a, **kw: _FakeProcess(
+                    stdout_chunks=[_valid_stream_bytes()], returncode=0
+                ),
+                containment_factory=lambda: _FakeContainment(active_processes=0),
+                cleanup_fn=_flaky_cleanup,
+                sleep_fn=sleeps.append,
+            )
+            outcome = runner.run(
+                ["agy", "models"],
+                cwd=run_dir,
+                env=_make_source_env(),
+                cleanup_run_dir=True,
+            )
+            self.assertTrue(outcome.cleanup_completed)
+            self.assertFalse(outcome.run_dir_retained)
+            self.assertIsNone(outcome.cleanup_error)
+            self.assertEqual(attempts, 2)
+            self.assertEqual(sleeps, [0.05])
+            self.assertFalse(run_dir.exists())
+
+    def test_02_two_permission_errors_succeed_on_third_attempt(self) -> None:
+        attempts = 0
+        sleeps: list[float] = []
+
+        def _flaky_cleanup(path: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise PermissionError("transient lock")
+            shutil.rmtree(path, ignore_errors=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_2"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(
+                popen_factory=lambda *a, **kw: _FakeProcess(
+                    stdout_chunks=[_valid_stream_bytes()], returncode=0
+                ),
+                containment_factory=lambda: _FakeContainment(active_processes=0),
+                cleanup_fn=_flaky_cleanup,
+                sleep_fn=sleeps.append,
+            )
+            outcome = runner.run(
+                ["agy", "models"],
+                cwd=run_dir,
+                env=_make_source_env(),
+                cleanup_run_dir=True,
+            )
+            self.assertTrue(outcome.cleanup_completed)
+            self.assertFalse(outcome.run_dir_retained)
+            self.assertEqual(attempts, 3)
+            self.assertEqual(sleeps, [0.05, 0.05])
+            self.assertFalse(run_dir.exists())
+
+    def test_03_all_three_permission_errors_fail_and_retain_directory(self) -> None:
+        attempts = 0
+        sleeps: list[float] = []
+
+        def _always_perm_err(_path: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise PermissionError("persistent lock")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_3"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(
+                popen_factory=lambda *a, **kw: _FakeProcess(
+                    stdout_chunks=[_valid_stream_bytes()], returncode=0
+                ),
+                containment_factory=lambda: _FakeContainment(active_processes=0),
+                cleanup_fn=_always_perm_err,
+                sleep_fn=sleeps.append,
+            )
+            outcome = runner.run(
+                ["agy", "models"],
+                cwd=run_dir,
+                env=_make_source_env(),
+                cleanup_run_dir=True,
+            )
+            self.assertFalse(outcome.cleanup_completed)
+            self.assertTrue(outcome.run_dir_retained)
+            self.assertIsNotNone(outcome.cleanup_error)
+            self.assertIn("PermissionError", outcome.cleanup_error or "")
+            self.assertEqual(attempts, 3)
+            self.assertEqual(sleeps, [0.05, 0.05])
+            self.assertTrue(run_dir.exists())
+
+    def test_04_non_permission_error_is_not_retried(self) -> None:
+        attempts = 0
+        sleeps: list[float] = []
+
+        def _io_error(_path: Path) -> None:
+            nonlocal attempts
+            attempts += 1
+            raise OSError("non-permission disk failure")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_4"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(
+                popen_factory=lambda *a, **kw: _FakeProcess(
+                    stdout_chunks=[_valid_stream_bytes()], returncode=0
+                ),
+                containment_factory=lambda: _FakeContainment(active_processes=0),
+                cleanup_fn=_io_error,
+                sleep_fn=sleeps.append,
+            )
+            outcome = runner.run(
+                ["agy", "models"],
+                cwd=run_dir,
+                env=_make_source_env(),
+                cleanup_run_dir=True,
+            )
+            self.assertFalse(outcome.cleanup_completed)
+            self.assertTrue(outcome.run_dir_retained)
+            self.assertEqual(attempts, 1)
+            self.assertEqual(sleeps, [])
+            self.assertTrue(run_dir.exists())
+
+    def test_05_can_delete_false_skips_deletion(self) -> None:
+        called = False
+
+        def _should_not_run(_path: Path) -> None:
+            nonlocal called
+            called = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_5"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(cleanup_fn=_should_not_run)
+            done, retained, err = runner._safe_cleanup(
+                run_dir, can_delete=False, should_cleanup=True
+            )
+            self.assertFalse(called)
+            self.assertFalse(done)
+            self.assertTrue(retained)
+            self.assertIsNone(err)
+            self.assertTrue(run_dir.exists())
+
+    def test_06_process_still_alive_skips_cleanup(self) -> None:
+        cleanup_calls = 0
+        started = threading.Event()
+        cancel_evt = threading.Event()
+
+        def _track(_path: Path) -> None:
+            nonlocal cleanup_calls
+            cleanup_calls += 1
+
+        def _trigger() -> None:
+            started.wait(timeout=2.0)
+            cancel_evt.set()
+
+        t = threading.Thread(target=_trigger, daemon=True)
+        t.start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_6"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(
+                popen_factory=lambda *a, **kw: _FakeProcess(
+                    block_exit=True, refuse_kill=True, on_start=started
+                ),
+                containment_factory=lambda: _FakeContainment(terminate_kills_proc=False),
+                process_tree_killer=lambda _p: (_ for _ in ()).throw(
+                    ProcessTerminationError("still alive")
+                ),
+                cleanup_fn=_track,
+            )
+            outcome = runner.run(
+                ["agy", "models"],
+                cwd=run_dir,
+                env=_make_source_env(),
+                cancel_event=cancel_evt,
+                cleanup_run_dir=True,
+            )
+            t.join(timeout=1.0)
+            self.assertEqual(outcome.abort_code, BridgeErrorCode.TERMINATION_FAILED)
+            self.assertEqual(cleanup_calls, 0)
+            self.assertFalse(outcome.cleanup_completed)
+            self.assertTrue(outcome.run_dir_retained)
+            self.assertTrue(run_dir.exists())
+
+    def test_07_active_or_unverified_descendants_skip_cleanup(self) -> None:
+        for active_val in (1, None):
+            with self.subTest(active_processes=active_val):
+                cleanup_calls = 0
+
+                def _track(_path: Path) -> None:
+                    nonlocal cleanup_calls
+                    cleanup_calls += 1
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    run_dir = Path(tmp) / f"run_7_{active_val}"
+                    run_dir.mkdir()
+                    runner = AntigravityProcessRunner(
+                        popen_factory=lambda *a, **kw: _FakeProcess(
+                            stdout_chunks=[_valid_stream_bytes()], returncode=0
+                        ),
+                        containment_factory=lambda _a=active_val: _FakeContainment(
+                            active_processes=_a, terminate_kills_proc=False
+                        ),
+                        process_tree_killer=lambda _p: (_ for _ in ()).throw(
+                            ProcessTerminationError("descendant unverified")
+                        ),
+                        cleanup_fn=_track,
+                    )
+                    outcome = runner.run(
+                        ["agy", "models"],
+                        cwd=run_dir,
+                        env=_make_source_env(),
+                        cleanup_run_dir=True,
+                    )
+                    self.assertEqual(outcome.abort_code, BridgeErrorCode.TERMINATION_FAILED)
+                    self.assertEqual(cleanup_calls, 0)
+                    self.assertFalse(outcome.cleanup_completed)
+                    self.assertTrue(outcome.run_dir_retained)
+                    self.assertTrue(run_dir.exists())
+
+    def test_08_cleanup_runs_strictly_after_process_and_descendant_verified_stopped(self) -> None:
+        timeline: list[str] = []
+        started = threading.Event()
+        proc_holder: list[_FakeProcess] = []
+
+        class _OrderedContainment(_FakeContainment):
+            def query_active_processes(self) -> int | None:
+                timeline.append("descendants_verified_zero")
+                return 0
+
+        def _fake_popen(*a: Any, **kw: Any) -> _FakeProcess:
+            p = _FakeProcess(
+                stdout_chunks=[_valid_stream_bytes()],
+                block_exit=True,
+                on_start=started,
+            )
+            proc_holder.append(p)
+            return p
+
+        def _ordered_cleanup(path: Path) -> None:
+            self.assertIsNotNone(proc_holder[0].poll())
+            timeline.append("cleanup_called")
+            shutil.rmtree(path, ignore_errors=False)
+
+        def _finish_soon() -> None:
+            started.wait(timeout=2.0)
+            time.sleep(0.01)
+            timeline.append("process_exited")
+            proc_holder[0].finish(0)
+
+        t = threading.Thread(target=_finish_soon, daemon=True)
+        t.start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_8"
+            run_dir.mkdir()
+            runner = AntigravityProcessRunner(
+                popen_factory=_fake_popen,
+                containment_factory=lambda: _OrderedContainment(),
+                cleanup_fn=_ordered_cleanup,
+            )
+            outcome = runner.run(
+                ["agy", "models"],
+                cwd=run_dir,
+                env=_make_source_env(),
+                cleanup_run_dir=True,
+            )
+            t.join(timeout=1.0)
+            self.assertIsNone(outcome.abort_code)
+            self.assertTrue(outcome.cleanup_completed)
+            self.assertEqual(
+                timeline,
+                ["process_exited", "descendants_verified_zero", "cleanup_called"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
