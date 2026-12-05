@@ -1,5 +1,13 @@
-"""Antigravity CLI Bridge modules (Milestone 3.4 Step 2A & 2B)."""
+"""Antigravity CLI Bridge modules (Milestone 3.4 Step 2A, 2B, & 2C)."""
 
+from worker.src.antigravity.bridge import (
+    DEFAULT_SCHEMA_FILENAME,
+    AntigravityCliBridge,
+    AntigravityModelInfo,
+    AntigravityModelListResult,
+    build_generate_cli_args,
+    build_stdin_prompt_payload,
+)
 from worker.src.antigravity.env_builder import (
     COPYABLE_ENV_ALLOWLIST,
     REQUIRED_ENV_KEYS,
@@ -7,6 +15,17 @@ from worker.src.antigravity.env_builder import (
     WINDOWS_PROFILE_ALLOWLIST,
     WINDOWS_SYSTEM_ALLOWLIST,
     build_isolated_cli_env,
+)
+from worker.src.antigravity.process_runner import (
+    AgyExecutableNotFoundError,
+    AntigravityProcessRunner,
+    ProcessContainment,
+    ProcessRunOutcome,
+    WindowsJobObjectContainment,
+    create_isolated_run_dir,
+    get_repository_root,
+    redact_bridge_text,
+    resolve_agy_executable,
 )
 from worker.src.antigravity.settings_builder import (
     DEFAULT_SESSION_SETTINGS_FILENAME,
@@ -38,14 +57,22 @@ from worker.src.antigravity.types import (
 
 __all__ = [
     "ALLOWED_EFFORT_LEVELS",
+    "AgyExecutableNotFoundError",
+    "AntigravityCliBridge",
     "AntigravityGenerateRequest",
     "AntigravityGenerateResult",
+    "AntigravityModelInfo",
+    "AntigravityModelListResult",
+    "AntigravityProcessRunner",
     "AntigravityStreamParser",
     "BridgeErrorCode",
     "COPYABLE_ENV_ALLOWLIST",
+    "DEFAULT_SCHEMA_FILENAME",
     "DEFAULT_SESSION_SETTINGS_FILENAME",
     "DENIED_PERMISSION_RULES",
     "ParsedStreamSummary",
+    "ProcessContainment",
+    "ProcessRunOutcome",
     "REQUIRED_ENV_KEYS",
     "SUPPORTED_JSON_SCHEMA_ANNOTATION_KEYWORDS",
     "SUPPORTED_JSON_SCHEMA_KEYWORDS",
@@ -58,9 +85,16 @@ __all__ = [
     "VERIFIED_STEP_TYPES",
     "WINDOWS_PROFILE_ALLOWLIST",
     "WINDOWS_SYSTEM_ALLOWLIST",
+    "WindowsJobObjectContainment",
+    "build_generate_cli_args",
     "build_isolated_cli_env",
     "build_session_settings",
+    "build_stdin_prompt_payload",
+    "create_isolated_run_dir",
+    "get_repository_root",
     "parse_stream_output",
+    "redact_bridge_text",
+    "resolve_agy_executable",
     "serialize_session_settings",
     "validate_json_schema_subset",
     "write_session_settings",
