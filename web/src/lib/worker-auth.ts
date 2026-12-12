@@ -54,6 +54,19 @@ export type WorkerApiErrorCode =
   | "CONFLICT_USE_HEAVY_HEARTBEAT_RPC"
   | "CONFLICT_USE_HEAVY_COMPLETE_RPC"
   | "CONFLICT_USE_HEAVY_FAIL_RPC"
+  | "AI_TEXT_AGENT_STATE_MISMATCH"
+  | "CONFLICT_ACTIVE_WORKER_JOB_EXISTS"
+  | "CONFLICT_AGENT_BUSY"
+  | "CONFLICT_CEO_APPROVAL_REQUIRED"
+  | "CONFLICT_FALLBACK_DRAINING"
+  | "CONFLICT_FALLBACK_IN_GRACE_PERIOD"
+  | "CONFLICT_FALLBACK_IN_PROGRESS"
+  | "CONFLICT_FALLBACK_LIMIT_REACHED"
+  | "CONFLICT_FALLBACK_STATE_INCONSISTENT"
+  | "CONFLICT_IDEMPOTENCY_KEY_EXHAUSTED"
+  | "CONFLICT_JOB_NOT_ELIGIBLE_FOR_FALLBACK"
+  | "CONFLICT_MISSING_CONFIG_SNAPSHOT"
+  | "CONFLICT_STALE_FALLBACK_ATTEMPT"
   | "VALIDATION_FAILED"
   | "PAYLOAD_TOO_LARGE"
   | "UNSUPPORTED_MEDIA_TYPE"
@@ -95,6 +108,22 @@ function readConfiguredWorkerApiToken(): string | null {
 
 function sha256Buffer(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
+}
+
+/**
+ * Derives a non-reversible audit reference (`ceo:<24-hex>`) from a verified
+ * CEO session cookie token using SHA-256.
+ * Raw cookie / session token material is NEVER stored in database or logs.
+ */
+export function deriveCeoAuditSessionRef(sessionToken: string): string {
+  assertServerOnly("deriveCeoAuditSessionRef");
+  if (typeof sessionToken !== "string" || sessionToken.length === 0) {
+    throw new Error("CEO session token is required to derive audit reference.");
+  }
+  const digest = createHash("sha256")
+    .update(sessionToken, "utf8")
+    .digest("hex");
+  return `ceo:${digest.slice(0, 24)}`;
 }
 
 /**
@@ -391,7 +420,52 @@ const KNOWN_P0409_CONFLICT_CODES = new Set<WorkerApiErrorCode>([
   "CONFLICT_USE_HEAVY_HEARTBEAT_RPC",
   "CONFLICT_USE_HEAVY_COMPLETE_RPC",
   "CONFLICT_USE_HEAVY_FAIL_RPC",
+  // Migration 008 manual fallback governance conflicts
+  "AI_TEXT_AGENT_STATE_MISMATCH",
+  "CONFLICT_ACTIVE_WORKER_JOB_EXISTS",
+  "CONFLICT_AGENT_BUSY",
+  "CONFLICT_CEO_APPROVAL_REQUIRED",
+  "CONFLICT_FALLBACK_DRAINING",
+  "CONFLICT_FALLBACK_IN_GRACE_PERIOD",
+  "CONFLICT_FALLBACK_IN_PROGRESS",
+  "CONFLICT_FALLBACK_LIMIT_REACHED",
+  "CONFLICT_FALLBACK_STATE_INCONSISTENT",
+  "CONFLICT_IDEMPOTENCY_KEY_EXHAUSTED",
+  "CONFLICT_JOB_NOT_ELIGIBLE_FOR_FALLBACK",
+  "CONFLICT_MISSING_CONFIG_SNAPSHOT",
+  "CONFLICT_STALE_FALLBACK_ATTEMPT",
 ]);
+
+const MIGRATION_008_CONFLICT_MESSAGES: Readonly<
+  Partial<Record<WorkerApiErrorCode, string>>
+> = Object.freeze({
+  AI_TEXT_AGENT_STATE_MISMATCH:
+    "Status karyawan AI berubah dan tidak lagi cocok dengan pekerjaan ini. Muat ulang status studio.",
+  CONFLICT_ACTIVE_WORKER_JOB_EXISTS:
+    "Masih ada pekerjaan AI Text lain yang sedang antre atau berjalan untuk episode ini.",
+  CONFLICT_AGENT_BUSY:
+    "Karyawan AI sedang mengerjakan tugas lain. Tunggu hingga selesai sebelum menjalankan fallback.",
+  CONFLICT_CEO_APPROVAL_REQUIRED:
+    "Persetujuan eksplisit CEO diperlukan sebelum menjalankan manual fallback.",
+  CONFLICT_FALLBACK_DRAINING:
+    "Percobaan fallback sebelumnya masih dalam masa pendinginan (draining). Tunggu hingga selesai.",
+  CONFLICT_FALLBACK_IN_GRACE_PERIOD:
+    "Percobaan fallback sebelumnya masih dalam masa tunggu pemulihan (grace period).",
+  CONFLICT_FALLBACK_IN_PROGRESS:
+    "Percobaan manual fallback untuk pekerjaan ini masih sedang berjalan.",
+  CONFLICT_FALLBACK_LIMIT_REACHED:
+    "Batas maksimal 2 percobaan manual fallback untuk pekerjaan ini telah tercapai.",
+  CONFLICT_FALLBACK_STATE_INCONSISTENT:
+    "Status riwayat fallback tidak konsisten. Muat ulang data studio dan periksa status pekerjaan.",
+  CONFLICT_IDEMPOTENCY_KEY_EXHAUSTED:
+    "Kunci idempotency percobaan fallback ini sudah pernah digunakan. Buat permintaan baru jika masih diizinkan.",
+  CONFLICT_JOB_NOT_ELIGIBLE_FOR_FALLBACK:
+    "Pekerjaan ini tidak memenuhi syarat manual fallback (hanya berlaku untuk job ai_text berstatus gagal dan tidak terkunci).",
+  CONFLICT_MISSING_CONFIG_SNAPSHOT:
+    "Snapshot konfigurasi pekerjaan hilang atau tidak valid sehingga manual fallback tidak dapat dijalankan.",
+  CONFLICT_STALE_FALLBACK_ATTEMPT:
+    "Percobaan manual fallback sudah kedaluwarsa atau digantikan oleh status pekerjaan terbaru.",
+});
 
 /**
  * Safely parses a JSON request body with mandatory `Content-Type: application/json`
@@ -553,11 +627,10 @@ export function mapWorkerGovernanceRpcError(
     )
       ? (reason as WorkerApiErrorCode)
       : "CONFLICT";
-    return workerJsonErrorResponse(
-      409,
-      matchedCode,
-      "Konflik status lease, fencing token, atau resource worker."
-    );
+    const safeMessage =
+      MIGRATION_008_CONFLICT_MESSAGES[matchedCode] ??
+      "Konflik status lease, fencing token, atau resource worker.";
+    return workerJsonErrorResponse(409, matchedCode, safeMessage);
   }
 
   return workerJsonErrorResponse(

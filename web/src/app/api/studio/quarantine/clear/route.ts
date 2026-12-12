@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { consumeAiRateLimit, deriveAiRateLimitKey } from "@/lib/ai/rate-limit";
@@ -7,6 +6,7 @@ import {
   getSupabaseEnvStatus,
 } from "@/lib/supabase/server";
 import {
+  deriveCeoAuditSessionRef,
   isPlainObject,
   isUuidString,
   mapWorkerGovernanceRpcError,
@@ -27,17 +27,6 @@ const FORBIDDEN_CLIENT_SESSION_FIELDS = [
   "ceo_session_ref",
   "p_ceo_session_ref",
 ] as const;
-
-/**
- * Derives a non-reversible audit reference from the verified CEO session cookie.
- * Raw cookie / session token material is NEVER stored in database or logs.
- */
-function deriveCeoAuditSessionRef(sessionToken: string): string {
-  const digest = createHash("sha256")
-    .update(sessionToken, "utf8")
-    .digest("hex");
-  return `ceo:${digest.slice(0, 24)}`;
-}
 
 /**
  * POST /api/studio/quarantine/clear
