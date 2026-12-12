@@ -60,6 +60,19 @@ export type WorkerQuarantineAuditAction =
   | "cleared";
 export type WorkerQuarantineAuditActor = "ceo" | "worker" | "sweeper";
 export type WorkerPresenceStatus = "online" | "offline" | "busy";
+export type WorkerFallbackPolicyKey = "manual_3tier";
+export type WorkerFallbackAttemptStatus =
+  | "claimed"
+  | "running"
+  | "draining"
+  | "completed"
+  | "failed";
+export type WorkerFallbackTerminationState =
+  | "not_started"
+  | "in_flight"
+  | "confirmed_stopped"
+  | "unconfirmed";
+export type WorkerFallbackProvider = "gemini" | "groq" | "openrouter";
 
 export interface Database {
   public: {
@@ -463,6 +476,142 @@ export interface Database {
         };
         Relationships: [];
       };
+      worker_fallback_policy: {
+        Row: {
+          policy_key: WorkerFallbackPolicyKey;
+          per_provider_timeout_seconds: number;
+          provider_count: number;
+          nominal_http_budget_seconds: number;
+          default_lease_ttl_seconds: number;
+          grace_period_seconds: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          policy_key?: WorkerFallbackPolicyKey;
+          per_provider_timeout_seconds?: number;
+          provider_count?: number;
+          default_lease_ttl_seconds?: number;
+          grace_period_seconds?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          policy_key?: WorkerFallbackPolicyKey;
+          per_provider_timeout_seconds?: number;
+          provider_count?: number;
+          default_lease_ttl_seconds?: number;
+          grace_period_seconds?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      worker_fallback_attempts: {
+        Row: {
+          attempt_id: string;
+          job_id: string;
+          episode_id: string;
+          agent_id: "nolan" | "tifa" | "rohan" | "evelyn";
+          attempt_number: number;
+          fencing_token: number;
+          idempotency_key: string;
+          status: WorkerFallbackAttemptStatus;
+          provider_termination_state: WorkerFallbackTerminationState;
+          ceo_session_ref: string;
+          ceo_approval_reason: string;
+          provider_used: WorkerFallbackProvider | null;
+          per_provider_timeout_seconds: number;
+          provider_count: number;
+          nominal_http_budget_seconds: number;
+          grace_period_seconds: number;
+          lease_expires_at: string;
+          drain_until: string | null;
+          heartbeat_at: string;
+          result_json: Json | null;
+          error_code: string | null;
+          error_message: string | null;
+          claimed_at: string;
+          started_at: string | null;
+          finished_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          attempt_id?: string;
+          job_id: string;
+          episode_id: string;
+          agent_id: "nolan" | "tifa" | "rohan" | "evelyn";
+          attempt_number: number;
+          fencing_token: number;
+          idempotency_key: string;
+          status: WorkerFallbackAttemptStatus;
+          provider_termination_state?: WorkerFallbackTerminationState;
+          ceo_session_ref: string;
+          ceo_approval_reason: string;
+          provider_used?: WorkerFallbackProvider | null;
+          per_provider_timeout_seconds: number;
+          provider_count: number;
+          nominal_http_budget_seconds: number;
+          grace_period_seconds: number;
+          lease_expires_at: string;
+          drain_until?: string | null;
+          heartbeat_at?: string;
+          result_json?: Json | null;
+          error_code?: string | null;
+          error_message?: string | null;
+          claimed_at?: string;
+          started_at?: string | null;
+          finished_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          attempt_id?: string;
+          job_id?: string;
+          episode_id?: string;
+          agent_id?: "nolan" | "tifa" | "rohan" | "evelyn";
+          attempt_number?: number;
+          fencing_token?: number;
+          idempotency_key?: string;
+          status?: WorkerFallbackAttemptStatus;
+          provider_termination_state?: WorkerFallbackTerminationState;
+          ceo_session_ref?: string;
+          ceo_approval_reason?: string;
+          provider_used?: WorkerFallbackProvider | null;
+          per_provider_timeout_seconds?: number;
+          provider_count?: number;
+          nominal_http_budget_seconds?: number;
+          grace_period_seconds?: number;
+          lease_expires_at?: string;
+          drain_until?: string | null;
+          heartbeat_at?: string;
+          result_json?: Json | null;
+          error_code?: string | null;
+          error_message?: string | null;
+          claimed_at?: string;
+          started_at?: string | null;
+          finished_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "worker_fallback_attempts_job_id_fkey";
+            columns: ["job_id"];
+            isOneToOne: false;
+            referencedRelation: "worker_jobs";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "worker_fallback_attempts_episode_id_fkey";
+            columns: ["episode_id"];
+            isOneToOne: false;
+            referencedRelation: "episodes";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -654,6 +803,63 @@ export interface Database {
           p_worker_id?: string | null;
           p_offline_threshold_seconds?: number;
         };
+        Returns: Json;
+      };
+      studio_claim_manual_fallback: {
+        Args: {
+          p_job_id: string;
+          p_idempotency_key: string;
+          p_ceo_fallback_approved: boolean;
+          p_ceo_session_ref: string;
+          p_reason: string;
+          p_lease_ttl_seconds?: number | null;
+        };
+        Returns: Json;
+      };
+      studio_mark_manual_fallback_running: {
+        Args: {
+          p_attempt_id: string;
+          p_job_id: string;
+          p_fencing_token: number;
+          p_idempotency_key: string;
+        };
+        Returns: Json;
+      };
+      studio_renew_manual_fallback_lease: {
+        Args: {
+          p_attempt_id: string;
+          p_job_id: string;
+          p_fencing_token: number;
+          p_lease_ttl_seconds?: number | null;
+        };
+        Returns: Json;
+      };
+      studio_complete_manual_fallback_atomic: {
+        Args: {
+          p_attempt_id: string;
+          p_job_id: string;
+          p_fencing_token: number;
+          p_idempotency_key: string;
+          p_provider_used: WorkerFallbackProvider;
+          p_result_json: Json;
+          p_domain_payload_json: Json;
+        };
+        Returns: Json;
+      };
+      studio_fail_manual_fallback_attempt: {
+        Args: {
+          p_attempt_id: string;
+          p_job_id: string;
+          p_fencing_token: number;
+          p_idempotency_key: string;
+          p_error_code: string;
+          p_error_message: string;
+          p_provider_termination_confirmed?: boolean;
+        };
+        Returns: Json;
+      };
+      studio_recover_stale_manual_fallbacks: {
+        Args: Record<string, never>;
         Returns: Json;
       };
     };
