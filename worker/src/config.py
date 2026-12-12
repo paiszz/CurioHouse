@@ -132,6 +132,8 @@ class WorkerConfig:
     render_concurrency: int = 1
     render_timeout_sec: int = 300
     voice_direction_enabled: bool = False
+    web_studio_url: str | None = None
+    worker_api_token: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(
@@ -260,6 +262,18 @@ class WorkerConfig:
             source, "WORKER_VOICE_DIRECTION_ENABLED", False
         )
 
+        raw_web_studio_url = source.get("WEB_STUDIO_URL", "").strip()
+        web_studio_url: str | None = None
+        if raw_web_studio_url:
+            if not raw_web_studio_url.startswith(("https://", "http://")):
+                raise ValueError(
+                    "WEB_STUDIO_URL must start with http:// or https://."
+                )
+            web_studio_url = raw_web_studio_url.rstrip("/")
+
+        raw_worker_api_token = source.get("WORKER_API_TOKEN", "").strip()
+        worker_api_token: str | None = raw_worker_api_token or None
+
         return cls(
             supabase_url=supabase_url,
             supabase_secret_key=secret_key,
@@ -282,4 +296,6 @@ class WorkerConfig:
             render_concurrency=render_concurrency,
             render_timeout_sec=render_timeout_sec,
             voice_direction_enabled=voice_direction_enabled,
+            web_studio_url=web_studio_url,
+            worker_api_token=worker_api_token,
         )
