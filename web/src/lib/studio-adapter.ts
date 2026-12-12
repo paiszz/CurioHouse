@@ -8,8 +8,13 @@ import type {
   StoryboardScene,
 } from "@/lib/studio-mock";
 import type {
+  StudioAiTextJobDto,
   StudioChannelDto,
+  StudioFallbackAttemptDto,
+  StudioFallbackPolicyDto,
+  StudioHeavyComputeLeaseDto,
   StudioSnapshotDto,
+  StudioWorkerPresenceDto,
 } from "@/lib/supabase/studio-repository";
 import type { EpisodeStatus, Json } from "@/lib/supabase/types";
 
@@ -298,6 +303,135 @@ function buildEmployeeMap(
     };
   }
   return map;
+}
+
+export interface StudioAiTextJobView extends StudioAiTextJobDto {
+  latestFallbackAttempt: StudioFallbackAttemptDto | null;
+  fallbackAttempts: StudioFallbackAttemptDto[];
+  remainingFallbackAttempts: number;
+  canTriggerManualFallback: boolean;
+  fallbackIneligibleReason: string | null;
+}
+
+export interface StudioGovernanceView {
+  workerPresence: StudioWorkerPresenceDto & {
+    hasOnlineWorker: boolean;
+    onlineCount: number;
+  };
+  heavyComputeLease: StudioHeavyComputeLeaseDto & {
+    isQuarantined: boolean;
+    isLeased: boolean;
+  };
+  fallbackPolicy: StudioFallbackPolicyDto;
+  aiTextJobs: StudioAiTextJobView[];
+  aiTextJobsByEpisode: Record<string, StudioAiTextJobView[]>;
+  fallbackAttempts: StudioFallbackAttemptDto[];
+}
+
+/**
+ * Pure read-only adapter mapping `StudioSnapshotDto.governance` into UI-ready
+ * governance view models, computing server-grounded manual fallback eligibility
+ * strictly from snapshot truth (never from client-side assumptions).
+ */
+export function mapSnapshotToGovernanceView(
+  snapshot: StudioSnapshotDto
+): StudioGovernanceView {
+  const { governance } = snapshot;
+  const maxAttemptsPerJob = governance.fallbackPolicy.maxAttemptsPerJob;
+
+  const onlineCount = governance.workerPresence.workers.filter(
+    (w) => w.isOnline
+  ).length;
+
+  const activeEpisodeJobCounts = new Map<string, number>();
+  for (const job of governance.aiTextJobs) {
+    if (job.status === "queued" || job.status === "running") {
+      activeEpisodeJobCounts.set(
+        job.episodeId,
+        (activeEpisodeJobCounts.get(job.episodeId) ?? 0) + 1
+      );
+    }
+  }
+
+  const attemptsByJob = new Map<string, StudioFallbackAttemptDto[]>();
+  for (const attempt of governance.fallbackAttempts) {
+    const list = attemptsByJob.get(attempt.jobId) ?? [];
+    list.push(attempt);
+    attemptsByJob.set(attempt.jobId, list);
+  }
+  for (const list of attemptsByJob.values()) {
+    list.sort((a, b) => b.attemptNumber - a.attemptNumber);
+  }
+
+  const aiTextJobs: StudioAiTextJobView[] = governance.aiTextJobs.map((job) => {
+    const jobAttempts = attemptsByJob.get(job.id) ?? [];
+    const latestFallbackAttempt = jobAttempts[0] ?? null;
+    const remainingFallbackAttempts = Math.max(
+      0,
+      maxAttemptsPerJob - job.fallbackCount
+    );
+    const hasActiveOrDrainingAttempt = jobAttempts.some(
+      (a) =>
+        a.status === "claimed" ||
+        a.status === "running" ||
+        a.status === "draining"
+    );
+    const hasActiveSiblingJob =
+      (activeEpisodeJobCounts.get(job.episodeId) ?? 0) > 0;
+
+    let fallbackIneligibleReason: string | null = null;
+    if (job.status !== "failed") {
+      fallbackIneligibleReason =
+        "Manual fallback hanya tersedia untuk pekerjaan AI Text berstatus gagal.";
+    } else if (job.isLocked) {
+      fallbackIneligibleReason =
+        "Pekerjaan masih terkunci oleh worker dan belum dapat dialihkan.";
+    } else if (job.fallbackCount >= maxAttemptsPerJob) {
+      fallbackIneligibleReason =
+        "Batas maksimal 2 percobaan manual fallback telah tercapai.";
+    } else if (hasActiveSiblingJob) {
+      fallbackIneligibleReason =
+        "Masih ada pekerjaan AI Text lain yang sedang antre atau berjalan untuk episode ini.";
+    } else if (hasActiveOrDrainingAttempt) {
+      fallbackIneligibleReason =
+        latestFallbackAttempt?.status === "draining"
+          ? "Percobaan fallback sebelumnya masih dalam masa pendinginan (draining)."
+          : "Percobaan manual fallback untuk pekerjaan ini masih berlangsung.";
+    }
+
+    return {
+      ...job,
+      latestFallbackAttempt,
+      fallbackAttempts: jobAttempts,
+      remainingFallbackAttempts,
+      canTriggerManualFallback: fallbackIneligibleReason === null,
+      fallbackIneligibleReason,
+    };
+  });
+
+  const aiTextJobsByEpisode: Record<string, StudioAiTextJobView[]> = {};
+  for (const jobView of aiTextJobs) {
+    const bucket = aiTextJobsByEpisode[jobView.episodeId] ?? [];
+    bucket.push(jobView);
+    aiTextJobsByEpisode[jobView.episodeId] = bucket;
+  }
+
+  return {
+    workerPresence: {
+      ...governance.workerPresence,
+      hasOnlineWorker: onlineCount > 0,
+      onlineCount,
+    },
+    heavyComputeLease: {
+      ...governance.heavyComputeLease,
+      isQuarantined: governance.heavyComputeLease.status === "quarantined",
+      isLeased: governance.heavyComputeLease.status === "leased",
+    },
+    fallbackPolicy: governance.fallbackPolicy,
+    aiTextJobs,
+    aiTextJobsByEpisode,
+    fallbackAttempts: governance.fallbackAttempts,
+  };
 }
 
 /**

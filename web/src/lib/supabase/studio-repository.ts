@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import type {
   Database,
@@ -6,6 +7,12 @@ import type {
   DbAgentState,
   EpisodeStatus,
   Json,
+  WorkerFallbackAttemptStatus,
+  WorkerFallbackProvider,
+  WorkerFallbackTerminationState,
+  WorkerJobStatus,
+  WorkerPresenceStatus,
+  WorkerResourceLeaseStatus,
 } from "@/lib/supabase/types";
 
 type ChannelRow = Database["public"]["Tables"]["channels"]["Row"];
@@ -79,6 +86,88 @@ export interface StudioChannelDto {
   recentIdeas: StudioIdeaDto[];
 }
 
+export interface StudioWorkerPresenceItemDto {
+  workerId: string;
+  reportedStatus: WorkerPresenceStatus;
+  effectiveStatus: WorkerPresenceStatus;
+  isOnline: boolean;
+  quarantined: boolean;
+  lastSeenAt: string;
+}
+
+export interface StudioWorkerPresenceDto {
+  offlineThresholdSeconds: number;
+  workers: StudioWorkerPresenceItemDto[];
+}
+
+export interface StudioHeavyComputeLeaseDto {
+  resourceKey: "heavy_compute";
+  status: WorkerResourceLeaseStatus;
+  fencingToken: number;
+  holderWorkerId: string | null;
+  holderJobId: string | null;
+  leaseExpiresAt: string | null;
+  quarantineId: string | null;
+  quarantineEpoch: number;
+  quarantineReason: string | null;
+  quarantinedAt: string | null;
+  updatedAt: string;
+}
+
+export type StudioAiTextAgentId = "nolan" | "tifa" | "rohan" | "evelyn";
+
+export interface StudioAiTextJobDto {
+  id: string;
+  episodeId: string;
+  agentId: StudioAiTextAgentId;
+  status: WorkerJobStatus;
+  attempts: number;
+  maxAttempts: number;
+  fallbackCount: number;
+  isLocked: boolean;
+  lastError: string | null;
+  providerUsed: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudioFallbackAttemptDto {
+  attemptId: string;
+  jobId: string;
+  episodeId: string;
+  agentId: StudioAiTextAgentId;
+  attemptNumber: number;
+  status: WorkerFallbackAttemptStatus;
+  providerTerminationState: WorkerFallbackTerminationState;
+  providerUsed: WorkerFallbackProvider | null;
+  leaseExpiresAt: string;
+  drainUntil: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  claimedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string;
+}
+
+export interface StudioFallbackPolicyDto {
+  perProviderTimeoutSeconds: number;
+  providerCount: number;
+  nominalHttpBudgetSeconds: number;
+  defaultLeaseTtlSeconds: number;
+  gracePeriodSeconds: number;
+  maxAttemptsPerJob: 2;
+  updatedAt: string;
+}
+
+export interface StudioGovernanceDto {
+  workerPresence: StudioWorkerPresenceDto;
+  heavyComputeLease: StudioHeavyComputeLeaseDto;
+  aiTextJobs: StudioAiTextJobDto[];
+  fallbackAttempts: StudioFallbackAttemptDto[];
+  fallbackPolicy: StudioFallbackPolicyDto;
+}
+
 export interface StudioSnapshotDto {
   ok: true;
   mode: "live";
@@ -86,6 +175,7 @@ export interface StudioSnapshotDto {
   fingerprint: string;
   channels: StudioChannelDto[];
   employees: Record<DbAgentId, StudioEmployeeDto>;
+  governance: StudioGovernanceDto;
 }
 
 const AGENT_METADATA: Record<
@@ -191,11 +281,324 @@ function countStoryboardScenes(storyboard: Json): number {
   return Array.isArray(storyboard) ? storyboard.length : 0;
 }
 
+const VALID_AI_TEXT_AGENT_IDS = new Set<StudioAiTextAgentId>([
+  "nolan",
+  "tifa",
+  "rohan",
+  "evelyn",
+]);
+
+const VALID_PRESENCE_STATUSES = new Set<WorkerPresenceStatus>([
+  "online",
+  "offline",
+  "busy",
+]);
+
+const WORKER_PRESENCE_OFFLINE_THRESHOLD_SECONDS = 90;
+const GOVERNANCE_LIST_LIMIT = 50;
+
+function sanitizeShortDiagnostic(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/\0/g, "").replace(/\r\n|\r|\n/g, " ").trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, 500);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseWorkerPresenceRpcPayload(
+  raw: unknown
+): StudioWorkerPresenceDto {
+  if (!isPlainRecord(raw)) {
+    throw new Error("worker_get_presence_status returned non-object payload");
+  }
+  const threshold = raw.offline_threshold_seconds;
+  if (
+    typeof threshold !== "number" ||
+    !Number.isInteger(threshold) ||
+    threshold < 30 ||
+    threshold > 3600
+  ) {
+    throw new Error("worker_get_presence_status returned invalid threshold");
+  }
+  if (!Array.isArray(raw.workers)) {
+    throw new Error("worker_get_presence_status returned non-array workers");
+  }
+
+  const workers: StudioWorkerPresenceItemDto[] = [];
+  for (const item of raw.workers) {
+    if (!isPlainRecord(item)) {
+      throw new Error("worker_get_presence_status returned malformed worker item");
+    }
+    const workerId = typeof item.worker_id === "string" ? item.worker_id.trim() : "";
+    const reportedStatus =
+      typeof item.reported_status === "string" ? item.reported_status.trim() : "";
+    const effectiveStatus =
+      typeof item.effective_status === "string" ? item.effective_status.trim() : "";
+    const isOnline = item.is_online;
+    const quarantined = item.quarantined;
+    const lastSeenAt = typeof item.last_seen_at === "string" ? item.last_seen_at : "";
+
+    if (
+      !workerId ||
+      !VALID_PRESENCE_STATUSES.has(reportedStatus as WorkerPresenceStatus) ||
+      !VALID_PRESENCE_STATUSES.has(effectiveStatus as WorkerPresenceStatus) ||
+      typeof isOnline !== "boolean" ||
+      typeof quarantined !== "boolean" ||
+      !lastSeenAt
+    ) {
+      throw new Error("worker_get_presence_status returned invalid worker entry");
+    }
+
+    workers.push({
+      workerId,
+      reportedStatus: reportedStatus as WorkerPresenceStatus,
+      effectiveStatus: effectiveStatus as WorkerPresenceStatus,
+      isOnline,
+      quarantined,
+      lastSeenAt,
+    });
+  }
+
+  return {
+    offlineThresholdSeconds: threshold,
+    workers,
+  };
+}
+
+export interface RawHeavyComputeLeaseRow {
+  resource_key: "heavy_compute";
+  status: WorkerResourceLeaseStatus;
+  fencing_token: number;
+  holder_worker_id: string | null;
+  holder_job_id: string | null;
+  lease_expires_at: string | null;
+  quarantine_id: string | null;
+  quarantine_epoch: number;
+  quarantine_reason: string | null;
+  quarantined_at: string | null;
+  updated_at: string;
+}
+
+export interface RawAiTextJobRow {
+  id: string;
+  episode_id: string;
+  job_type: string;
+  status: WorkerJobStatus;
+  attempts: number;
+  max_attempts: number;
+  fallback_count: number;
+  locked_by: string | null;
+  last_error: string | null;
+  provider_used: string | null;
+  payload_json: Json;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RawFallbackAttemptRow {
+  attempt_id: string;
+  job_id: string;
+  episode_id: string;
+  agent_id: StudioAiTextAgentId;
+  attempt_number: number;
+  status: WorkerFallbackAttemptStatus;
+  provider_termination_state: WorkerFallbackTerminationState;
+  provider_used: WorkerFallbackProvider | null;
+  lease_expires_at: string;
+  drain_until: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  claimed_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+}
+
+export interface RawFallbackPolicyRow {
+  policy_key: "manual_3tier";
+  per_provider_timeout_seconds: number;
+  provider_count: number;
+  nominal_http_budget_seconds: number;
+  default_lease_ttl_seconds: number;
+  grace_period_seconds: number;
+  updated_at: string;
+}
+
+export function mapRawGovernanceToDto(params: {
+  workerPresenceRaw: unknown;
+  heavyComputeLease: RawHeavyComputeLeaseRow | null;
+  aiTextJobs: RawAiTextJobRow[];
+  fallbackAttempts: RawFallbackAttemptRow[];
+  fallbackPolicy: RawFallbackPolicyRow | null;
+}): StudioGovernanceDto {
+  const workerPresence = parseWorkerPresenceRpcPayload(params.workerPresenceRaw);
+
+  if (!params.heavyComputeLease || params.heavyComputeLease.resource_key !== "heavy_compute") {
+    throw new Error("heavy_compute lease row missing");
+  }
+  const lease = params.heavyComputeLease;
+  const heavyComputeLease: StudioHeavyComputeLeaseDto = {
+    resourceKey: "heavy_compute",
+    status: lease.status,
+    fencingToken: lease.fencing_token,
+    holderWorkerId: lease.holder_worker_id,
+    holderJobId: lease.holder_job_id,
+    leaseExpiresAt: lease.lease_expires_at,
+    quarantineId: lease.quarantine_id,
+    quarantineEpoch: lease.quarantine_epoch,
+    quarantineReason: sanitizeShortDiagnostic(lease.quarantine_reason),
+    quarantinedAt: lease.quarantined_at,
+    updatedAt: lease.updated_at,
+  };
+
+  if (!params.fallbackPolicy || params.fallbackPolicy.policy_key !== "manual_3tier") {
+    throw new Error("manual_3tier fallback policy row missing");
+  }
+  const pol = params.fallbackPolicy;
+  const fallbackPolicy: StudioFallbackPolicyDto = {
+    perProviderTimeoutSeconds: pol.per_provider_timeout_seconds,
+    providerCount: pol.provider_count,
+    nominalHttpBudgetSeconds: pol.nominal_http_budget_seconds,
+    defaultLeaseTtlSeconds: pol.default_lease_ttl_seconds,
+    gracePeriodSeconds: pol.grace_period_seconds,
+    maxAttemptsPerJob: 2,
+    updatedAt: pol.updated_at,
+  };
+
+  // Validate job_type === 'ai_text' and strictly validate payload_json.agent_id
+  const aiTextJobs: StudioAiTextJobDto[] = [];
+  for (const row of params.aiTextJobs) {
+    if (row.job_type !== "ai_text") continue;
+    const rawAgentId =
+      isPlainRecord(row.payload_json) && typeof row.payload_json.agent_id === "string"
+        ? row.payload_json.agent_id.trim().toLowerCase()
+        : "";
+    if (!VALID_AI_TEXT_AGENT_IDS.has(rawAgentId as StudioAiTextAgentId)) {
+      continue;
+    }
+
+    aiTextJobs.push({
+      id: row.id,
+      episodeId: row.episode_id,
+      agentId: rawAgentId as StudioAiTextAgentId,
+      status: row.status,
+      attempts: row.attempts,
+      maxAttempts: row.max_attempts,
+      fallbackCount: row.fallback_count,
+      isLocked: typeof row.locked_by === "string" && row.locked_by.trim().length > 0,
+      lastError: sanitizeShortDiagnostic(row.last_error),
+      providerUsed:
+        typeof row.provider_used === "string" && row.provider_used.trim().length > 0
+          ? row.provider_used.trim().toLowerCase()
+          : null,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    });
+  }
+
+  const fallbackAttempts: StudioFallbackAttemptDto[] = [];
+  for (const row of params.fallbackAttempts) {
+    if (!VALID_AI_TEXT_AGENT_IDS.has(row.agent_id)) continue;
+    fallbackAttempts.push({
+      attemptId: row.attempt_id,
+      jobId: row.job_id,
+      episodeId: row.episode_id,
+      agentId: row.agent_id,
+      attemptNumber: row.attempt_number,
+      status: row.status,
+      providerTerminationState: row.provider_termination_state,
+      providerUsed: row.provider_used,
+      leaseExpiresAt: row.lease_expires_at,
+      drainUntil: row.drain_until,
+      errorCode: sanitizeShortDiagnostic(row.error_code),
+      errorMessage: sanitizeShortDiagnostic(row.error_message),
+      claimedAt: row.claimed_at,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      updatedAt: row.updated_at,
+    });
+  }
+
+  return {
+    workerPresence,
+    heavyComputeLease,
+    aiTextJobs,
+    fallbackAttempts,
+    fallbackPolicy,
+  };
+}
+
+export function computeGovernanceFingerprintDigest(
+  governance: StudioGovernanceDto
+): string {
+  const workersCanonical = [...governance.workerPresence.workers]
+    .sort((a, b) => a.workerId.localeCompare(b.workerId))
+    .map(
+      (w) =>
+        `${w.workerId}|${w.reportedStatus}|${w.effectiveStatus}|${w.isOnline ? 1 : 0}|${w.quarantined ? 1 : 0}|${w.lastSeenAt}`
+    )
+    .join(";");
+
+  const l = governance.heavyComputeLease;
+  const leaseCanonical = [
+    l.status,
+    l.fencingToken,
+    l.holderWorkerId ?? "",
+    l.holderJobId ?? "",
+    l.leaseExpiresAt ?? "",
+    l.quarantineId ?? "",
+    l.quarantineEpoch,
+    l.quarantinedAt ?? "",
+    l.updatedAt,
+  ].join("|");
+
+  const jobsCanonical = [...governance.aiTextJobs]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(
+      (j) =>
+        `${j.id}|${j.episodeId}|${j.agentId}|${j.status}|${j.attempts}|${j.maxAttempts}|${j.fallbackCount}|${j.isLocked ? 1 : 0}|${j.providerUsed ?? ""}|${j.updatedAt}`
+    )
+    .join(";");
+
+  const attemptsCanonical = [...governance.fallbackAttempts]
+    .sort((a, b) => a.attemptId.localeCompare(b.attemptId))
+    .map(
+      (a) =>
+        `${a.attemptId}|${a.jobId}|${a.attemptNumber}|${a.status}|${a.providerTerminationState}|${a.providerUsed ?? ""}|${a.leaseExpiresAt}|${a.drainUntil ?? ""}|${a.errorCode ?? ""}|${a.updatedAt}`
+    )
+    .join(";");
+
+  const p = governance.fallbackPolicy;
+  const policyCanonical = [
+    p.perProviderTimeoutSeconds,
+    p.providerCount,
+    p.nominalHttpBudgetSeconds,
+    p.defaultLeaseTtlSeconds,
+    p.gracePeriodSeconds,
+    p.maxAttemptsPerJob,
+    p.updatedAt,
+  ].join("|");
+
+  const payload = [
+    `wp:${governance.workerPresence.offlineThresholdSeconds}:${workersCanonical}`,
+    `hl:${leaseCanonical}`,
+    `aj:${jobsCanonical}`,
+    `fa:${attemptsCanonical}`,
+    `fp:${policyCanonical}`,
+  ].join("\n");
+
+  return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
+}
+
 export function mapDbToStudioChannels(params: {
   channels: ChannelRow[];
   agentStates: AgentStateRow[];
   episodes: EpisodeRow[];
   ideas: IdeaRow[];
+  governance?: StudioGovernanceDto;
 }): {
   channels: StudioChannelDto[];
   employees: Record<DbAgentId, StudioEmployeeDto>;
@@ -356,7 +759,7 @@ export function mapDbToStudioChannels(params: {
     };
   });
 
-  // Compute deterministic lightweight fingerprint for future SSE change detection
+  // Compute deterministic lightweight fingerprint for SSE change detection
   const timestamps = [
     ...channels.map((c) => c.updated_at),
     ...agentStates.map((a) => a.updated_at),
@@ -365,7 +768,10 @@ export function mapDbToStudioChannels(params: {
   ].sort();
 
   const latestTs = timestamps[timestamps.length - 1] ?? nowIso;
-  const fingerprint = `${latestTs}|c:${channels.length}|a:${agentStates.length}|e:${episodes.length}|i:${ideas.length}`;
+  const baseFingerprint = `${latestTs}|c:${channels.length}|a:${agentStates.length}|e:${episodes.length}|i:${ideas.length}`;
+  const fingerprint = params.governance
+    ? `${baseFingerprint}|g:${computeGovernanceFingerprintDigest(params.governance)}`
+    : baseFingerprint;
 
   return {
     channels: mappedChannels,
@@ -376,13 +782,26 @@ export function mapDbToStudioChannels(params: {
 }
 
 /**
- * Read-only server-side query fetching live studio state from Supabase.
+ * Read-only server-side query fetching live studio state + governance projection
+ * from Supabase. Fail-closed: if ANY core or governance source fails, throws an
+ * error so callers/SSE never emit a misleading partial snapshot.
+ *
  * Caller MUST verify CEO PIN session before invoking this function.
  */
 export async function fetchStudioSnapshot(): Promise<StudioSnapshotDto> {
   const supabase = createSupabaseAdminClient();
 
-  const [channelsRes, agentsRes, episodesRes, ideasRes] = await Promise.all([
+  const [
+    channelsRes,
+    agentsRes,
+    episodesRes,
+    ideasRes,
+    presenceRes,
+    leaseRes,
+    aiTextJobsRes,
+    fallbackAttemptsRes,
+    fallbackPolicyRes,
+  ] = await Promise.all([
     supabase
       .from("channels")
       .select("*")
@@ -401,6 +820,39 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshotDto> {
       .select("*")
       .order("created_at", { ascending: false })
       .limit(50),
+    supabase.rpc("worker_get_presence_status", {
+      p_worker_id: null,
+      p_offline_threshold_seconds: WORKER_PRESENCE_OFFLINE_THRESHOLD_SECONDS,
+    }),
+    supabase
+      .from("worker_resource_leases")
+      .select(
+        "resource_key, status, fencing_token, holder_worker_id, holder_job_id, lease_expires_at, quarantine_id, quarantine_epoch, quarantine_reason, quarantined_at, updated_at"
+      )
+      .eq("resource_key", "heavy_compute")
+      .maybeSingle(),
+    supabase
+      .from("worker_jobs")
+      .select(
+        "id, episode_id, job_type, status, attempts, max_attempts, fallback_count, locked_by, last_error, provider_used, payload_json, created_at, updated_at"
+      )
+      .eq("job_type", "ai_text")
+      .order("created_at", { ascending: false })
+      .limit(GOVERNANCE_LIST_LIMIT),
+    supabase
+      .from("worker_fallback_attempts")
+      .select(
+        "attempt_id, job_id, episode_id, agent_id, attempt_number, status, provider_termination_state, provider_used, lease_expires_at, drain_until, error_code, error_message, claimed_at, started_at, finished_at, updated_at"
+      )
+      .order("created_at", { ascending: false })
+      .limit(GOVERNANCE_LIST_LIMIT),
+    supabase
+      .from("worker_fallback_policy")
+      .select(
+        "policy_key, per_provider_timeout_seconds, provider_count, nominal_http_budget_seconds, default_lease_ttl_seconds, grace_period_seconds, updated_at"
+      )
+      .eq("policy_key", "manual_3tier")
+      .maybeSingle(),
   ]);
 
   if (channelsRes.error) {
@@ -415,12 +867,46 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshotDto> {
   if (ideasRes.error) {
     throw new Error(`ideas_ledger query failed: ${ideasRes.error.code ?? "DB_ERR"}`);
   }
+  if (presenceRes.error) {
+    throw new Error(
+      `worker_get_presence_status RPC failed: ${presenceRes.error.code ?? "DB_ERR"}`
+    );
+  }
+  if (leaseRes.error) {
+    throw new Error(
+      `worker_resource_leases query failed: ${leaseRes.error.code ?? "DB_ERR"}`
+    );
+  }
+  if (aiTextJobsRes.error) {
+    throw new Error(
+      `worker_jobs ai_text query failed: ${aiTextJobsRes.error.code ?? "DB_ERR"}`
+    );
+  }
+  if (fallbackAttemptsRes.error) {
+    throw new Error(
+      `worker_fallback_attempts query failed: ${fallbackAttemptsRes.error.code ?? "DB_ERR"}`
+    );
+  }
+  if (fallbackPolicyRes.error) {
+    throw new Error(
+      `worker_fallback_policy query failed: ${fallbackPolicyRes.error.code ?? "DB_ERR"}`
+    );
+  }
+
+  const governance = mapRawGovernanceToDto({
+    workerPresenceRaw: presenceRes.data,
+    heavyComputeLease: (leaseRes.data ?? null) as RawHeavyComputeLeaseRow | null,
+    aiTextJobs: (aiTextJobsRes.data ?? []) as RawAiTextJobRow[],
+    fallbackAttempts: (fallbackAttemptsRes.data ?? []) as RawFallbackAttemptRow[],
+    fallbackPolicy: (fallbackPolicyRes.data ?? null) as RawFallbackPolicyRow | null,
+  });
 
   const mapped = mapDbToStudioChannels({
     channels: channelsRes.data ?? [],
     agentStates: agentsRes.data ?? [],
     episodes: episodesRes.data ?? [],
     ideas: ideasRes.data ?? [],
+    governance,
   });
 
   return {
@@ -430,5 +916,6 @@ export async function fetchStudioSnapshot(): Promise<StudioSnapshotDto> {
     fingerprint: mapped.fingerprint,
     channels: mapped.channels,
     employees: mapped.employees,
+    governance,
   };
 }
