@@ -59,6 +59,7 @@ export type WorkerQuarantineAuditAction =
   | "attached_report"
   | "cleared";
 export type WorkerQuarantineAuditActor = "ceo" | "worker" | "sweeper";
+export type WorkerPresenceStatus = "online" | "offline" | "busy";
 
 export interface Database {
   public: {
@@ -435,6 +436,33 @@ export interface Database {
           },
         ];
       };
+      worker_presence: {
+        Row: {
+          worker_id: string;
+          reported_status: WorkerPresenceStatus;
+          quarantined: boolean;
+          last_seen_at: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          worker_id: string;
+          reported_status?: WorkerPresenceStatus;
+          quarantined?: boolean;
+          last_seen_at?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          worker_id?: string;
+          reported_status?: WorkerPresenceStatus;
+          quarantined?: boolean;
+          last_seen_at?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -537,6 +565,19 @@ export interface Database {
         };
         Returns: Json;
       };
+      worker_complete_ai_text_job_atomic: {
+        Args: {
+          p_job_id: string;
+          p_worker_id: string;
+          p_fencing_token: number;
+          p_result_json: Json;
+          p_domain_payload_json: Json;
+          p_process_confirmed_stopped: boolean;
+          p_provider_used?: string;
+          p_log_line?: string | null;
+        };
+        Returns: Json;
+      };
       worker_fail_job: {
         Args: {
           p_job_id: string;
@@ -597,6 +638,21 @@ export interface Database {
           p_job_id: string;
           p_worker_id: string;
           p_fencing_token: number;
+        };
+        Returns: Json;
+      };
+      worker_report_presence: {
+        Args: {
+          p_worker_id: string;
+          p_status?: WorkerPresenceStatus;
+          p_quarantined?: boolean;
+        };
+        Returns: Json;
+      };
+      worker_get_presence_status: {
+        Args: {
+          p_worker_id?: string | null;
+          p_offline_threshold_seconds?: number;
         };
         Returns: Json;
       };
