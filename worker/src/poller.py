@@ -66,6 +66,10 @@ from worker.src.worker_api_client import (
 )
 
 
+DEFAULT_PRESENCE_INTERVAL_SEC: float = 30.0
+DEFAULT_PRESENCE_SHUTDOWN_TIMEOUT_SEC: float = 3.0
+
+
 class HeavyMutexProtocol(Protocol):
     """Structural protocol for `WindowsNamedMutex` (enables deterministic offline tests)."""
 
@@ -94,6 +98,8 @@ class WorkerPoller:
         quarantine_store: PersistentQuarantineStore | None = None,
         ai_text_api_client: WorkerApiClient | None = None,
         heavy_lease_ttl_sec: int = DEFAULT_HEAVY_LEASE_TTL_SEC,
+        presence_interval_sec: float = DEFAULT_PRESENCE_INTERVAL_SEC,
+        presence_shutdown_timeout_sec: float = DEFAULT_PRESENCE_SHUTDOWN_TIMEOUT_SEC,
     ) -> None:
         self._config = config
         self._queue = queue
@@ -118,6 +124,14 @@ class WorkerPoller:
         self._heavy_quarantined: bool = False
         self._quarantine_info: dict[str, Any] | None = None
         self._last_stale_recovery_ts: float = 0.0
+        self._presence_interval_sec: float = max(0.05, float(presence_interval_sec))
+        self._presence_shutdown_timeout_sec: float = max(
+            0.05, float(presence_shutdown_timeout_sec)
+        )
+        self._last_presence_ts: float | None = None
+        self._presence_lock = threading.Lock()
+        self._presence_in_flight: bool = False
+        self._active_job_count: int = 0
 
     @property
     def shutdown_requested(self) -> bool:
@@ -297,11 +311,100 @@ class WorkerPoller:
             return True
         return False
 
+    def maybe_report_presence(
+        self,
+        *,
+        status: str | None = None,
+        force: bool = False,
+    ) -> bool:
+        """Best-effort periodic telemetry to `POST /api/worker/presence`.
+
+        Invariants (Milestone 3.5D Stage 2C Step 2):
+        - Inactive when `_ai_text_api_client` is None.
+        - Runs at most once per `presence_interval_sec` (default 30s) unless `force=True`.
+        - Never overlaps concurrent presence requests (`_presence_in_flight` guard).
+        - Never sends `offline` while an active job is running (`_active_job_count > 0`).
+        - Failures are logged and swallowed; NEVER stops Poller or mutates job/lease/quarantine.
+        """
+        if self._ai_text_api_client is None:
+            return False
+
+        if status == "offline" and self._active_job_count > 0:
+            return False
+
+        reported_status = (
+            status
+            if status in ("online", "busy", "offline")
+            else ("busy" if self._active_job_count > 0 else "online")
+        )
+
+        with self._presence_lock:
+            if self._presence_in_flight:
+                return False
+            now = time.monotonic()
+            if (
+                not force
+                and self._last_presence_ts is not None
+                and (now - self._last_presence_ts) < self._presence_interval_sec
+            ):
+                return False
+            self._presence_in_flight = True
+            self._last_presence_ts = now
+
+        try:
+            self._ai_text_api_client.report_presence(
+                worker_id=self._config.worker_id,
+                status=reported_status,
+                quarantined=self.is_heavy_quarantined,
+            )
+            return True
+        except Exception as exc:
+            self._logger.warning(
+                "Presence report failed (status=%s, error=%s); continuing worker loop.",
+                reported_status,
+                type(exc).__name__,
+            )
+            return False
+        finally:
+            with self._presence_lock:
+                self._presence_in_flight = False
+
+    def _report_offline_on_shutdown(self) -> bool:
+        """Single bounded best-effort `offline` presence report on clean shutdown.
+
+        Skips if `_ai_text_api_client` is None or an active job is still running.
+        Bounded by `_presence_shutdown_timeout_sec` so shutdown never blocks indefinitely.
+        """
+        if self._ai_text_api_client is None or self._active_job_count > 0:
+            return False
+
+        outcome: list[bool] = [False]
+
+        def _send_offline() -> None:
+            outcome[0] = self.maybe_report_presence(status="offline", force=True)
+
+        thread = threading.Thread(
+            target=_send_offline,
+            name="presence-shutdown",
+            daemon=True,
+        )
+        thread.start()
+        thread.join(timeout=self._presence_shutdown_timeout_sec)
+        if thread.is_alive():
+            self._logger.warning(
+                "Shutdown offline presence report exceeded %.2fs timeout; exiting cleanly "
+                "(server 90s threshold will mark worker offline).",
+                self._presence_shutdown_timeout_sec,
+            )
+            return False
+        return outcome[0]
+
     def poll_once(self) -> bool:
         """Claims and processes at most one job (heavy gated by mutex+quarantine; light independent)."""
         if self._shutdown_event.is_set():
             return False
 
+        self.maybe_report_presence()
         self.maybe_recover_stale_jobs()
 
         heavy_types = tuple(t for t in self._config.job_types if t in HEAVY_JOB_TYPES)
@@ -326,7 +429,12 @@ class WorkerPoller:
                 return False
 
             if light_job is not None:
-                self._execute_light_job(light_job)
+                self._active_job_count += 1
+                try:
+                    self.maybe_report_presence(status="busy")
+                    self._execute_light_job(light_job)
+                finally:
+                    self._active_job_count = max(0, self._active_job_count - 1)
                 return True
 
         return False
@@ -435,7 +543,12 @@ class WorkerPoller:
                 release_mutex_allowed = True  # No job claimed, no OS process started
                 return False
 
-            process_confirmed_stopped, safe_to_release = self._execute_heavy_job(job)
+            self._active_job_count += 1
+            try:
+                self.maybe_report_presence(status="busy")
+                process_confirmed_stopped, safe_to_release = self._execute_heavy_job(job)
+            finally:
+                self._active_job_count = max(0, self._active_job_count - 1)
             if process_confirmed_stopped is True and safe_to_release is True:
                 release_mutex_allowed = True
             return True
@@ -1138,4 +1251,5 @@ class WorkerPoller:
             if not processed:
                 self._shutdown_event.wait(self._config.poll_interval_sec)
 
+        self._report_offline_on_shutdown()
         self._logger.info("Worker %s stopped cleanly.", self._config.worker_id)
