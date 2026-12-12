@@ -39,7 +39,7 @@ class JobDispatcher:
     def __init__(self, register_default_stubs: bool = True) -> None:
         self._handlers: dict[str, JobHandler] = {}
         if register_default_stubs:
-            for jt in ("audio", "render", "yt_dlp"):
+            for jt in ("audio", "render", "yt_dlp", "ai_text"):
                 self._handlers[jt] = _unimplemented_handler(jt)
 
     def register(self, job_type: str, handler: JobHandler) -> None:

@@ -15,6 +15,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from worker.src.ai_text.handler import (  # noqa: E402
+    AiTextHandler,
+    AntigravityBridgeProtocol,
+)
 from worker.src.config import WorkerConfig  # noqa: E402
 from worker.src.dispatcher import JobDispatcher  # noqa: E402
 from worker.src.ekko.handler import create_ekko_render_handler  # noqa: E402
@@ -30,11 +34,18 @@ from worker.src.supabase_queue import (  # noqa: E402
 def build_worker_dispatcher(
     supabase_client: Any,
     config: WorkerConfig,
+    *,
+    ai_text_bridge: AntigravityBridgeProtocol | None = None,
 ) -> JobDispatcher:
-    """Builds the production JobDispatcher with Marika (`audio`), Ekko (`render`), and `yt_dlp` stub."""
+    """Builds the production JobDispatcher with Marika (`audio`), Ekko (`render`), AiText (`ai_text`), and `yt_dlp` stub."""
     dispatcher = JobDispatcher(register_default_stubs=True)
     dispatcher.register("audio", create_marika_audio_handler(supabase_client, config))
     dispatcher.register("render", create_ekko_render_handler(supabase_client, config))
+    ai_text_handler = AiTextHandler(
+        bridge=ai_text_bridge,
+        temp_base_dir=config.temp_root,
+    )
+    dispatcher.register("ai_text", ai_text_handler.handle)
     return dispatcher
 
 
@@ -50,7 +61,10 @@ def main() -> int:
             pass
 
     config = WorkerConfig.from_env(worker_root=worker_dir)
-    logger = configure_worker_logger(secrets=(config.supabase_secret_key,))
+    log_secrets = tuple(
+        s for s in (config.supabase_secret_key, config.worker_api_token) if s
+    )
+    logger = configure_worker_logger(secrets=log_secrets)
 
     supabase_client = create_supabase_worker_client(
         supabase_url=config.supabase_url,

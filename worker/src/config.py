@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
-ALLOWED_JOB_TYPES = frozenset({"audio", "render", "yt_dlp"})
+ALLOWED_JOB_TYPES = frozenset({"audio", "render", "yt_dlp", "ai_text"})
 
 
 def _parse_int(
@@ -196,7 +196,7 @@ class WorkerConfig:
         )
         if not parsed_types or any(t not in ALLOWED_JOB_TYPES for t in parsed_types):
             raise ValueError(
-                "WORKER_JOB_TYPES must contain only: audio, render, yt_dlp."
+                "WORKER_JOB_TYPES must contain only: audio, render, yt_dlp, ai_text."
             )
 
         raw_temp = source.get("WORKER_TEMP_ROOT", "tmp").strip() or "tmp"
