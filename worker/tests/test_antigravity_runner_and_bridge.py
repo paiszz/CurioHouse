@@ -1584,5 +1584,78 @@ class CleanupRetryAndActiveProcessesTests(unittest.TestCase):
             )
 
 
+class DefaultModelBridgeTests(unittest.TestCase):
+    """Milestone 3.5B.3 Option A tests: DEFAULT model omits `--model` CLI flag."""
+
+    def test_default_model_omits_model_flag_case_insensitively(self) -> None:
+        from worker.src.antigravity.bridge import build_generate_cli_args
+
+        settings_path = Path("C:/tmp/settings.json")
+        for raw_model in ("DEFAULT", "default", "Default"):
+            with self.subTest(model=raw_model):
+                req = AntigravityGenerateRequest(prompt="Halo", model=raw_model)
+                args = build_generate_cli_args("agy", settings_path=settings_path, request=req)
+                self.assertNotIn("--model", args)
+                self.assertIn("--settings", args)
+                self.assertIn("--input-format", args)
+                self.assertIn("--output-format", args)
+                self.assertIn("--print-timeout", args)
+                self.assertIn("--disable-slash-commands", args)
+                self.assertIn("--sandbox", args)
+
+    def test_explicit_model_preserves_model_flag_and_all_other_args(self) -> None:
+        from worker.src.antigravity.bridge import build_generate_cli_args
+
+        settings_path = Path("C:/tmp/settings.json")
+        req = AntigravityGenerateRequest(
+            prompt="Halo", model="gemini-4-hydrogen-low", effort="medium"
+        )
+        args = build_generate_cli_args("agy", settings_path=settings_path, request=req)
+        idx = args.index("--model")
+        self.assertEqual(args[idx + 1], "gemini-4-hydrogen-low")
+        self.assertIn("--effort", args)
+        self.assertIn("--sandbox", args)
+
+    def test_bridge_generate_default_model_preserves_model_requested_without_fabricating_reported(
+        self,
+    ) -> None:
+        captured_args: list[list[str]] = []
+
+        def _fake_popen(args: list[str], **_kw: Any) -> _FakeProcess:
+            captured_args.append(list(args))
+            # init event intentionally omits `model` to verify model_reported stays None
+            stream = (
+                json.dumps({"event": "init", "init": {"permission_mode": "strict"}})
+                + "\n"
+                + json.dumps(
+                    {
+                        "event": "result",
+                        "result": {"status": "SUCCESS", "response": "ok"},
+                    }
+                )
+                + "\n"
+            ).encode("utf-8")
+            return _FakeProcess(stdout_chunks=[stream], returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = AntigravityCliBridge(
+                executable="agy",
+                process_runner=AntigravityProcessRunner(
+                    popen_factory=_fake_popen,
+                    containment_factory=lambda: _FakeContainment(),
+                ),
+                source_env=_make_source_env(),
+                temp_base_dir=Path(tmp),
+                which_fn=lambda name: "C:\\Tools\\agy.exe" if name == "agy" else None,
+            )
+            req = AntigravityGenerateRequest(prompt="Halo", model="DEFAULT")
+            res = bridge.generate(req)
+            self.assertTrue(res.success)
+            self.assertEqual(res.model_requested, "DEFAULT")
+            self.assertIsNone(res.model_reported)
+            self.assertEqual(len(captured_args), 1)
+            self.assertNotIn("--model", captured_args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

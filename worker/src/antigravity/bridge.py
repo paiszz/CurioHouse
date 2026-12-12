@@ -87,17 +87,21 @@ def build_generate_cli_args(
         executable_path,
         "--settings",
         str(settings_path),
-        "--model",
-        request.model,
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--print-timeout",
-        f"{request.generation_timeout_sec}s",
-        "--disable-slash-commands",
-        "--sandbox",
     ]
+    if request.model.upper() != "DEFAULT":
+        args.extend(["--model", request.model])
+    args.extend(
+        [
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--print-timeout",
+            f"{request.generation_timeout_sec}s",
+            "--disable-slash-commands",
+            "--sandbox",
+        ]
+    )
     if request.effort is not None:
         args.extend(["--effort", request.effort])
     if schema_path is not None:
