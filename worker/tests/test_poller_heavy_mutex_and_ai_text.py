@@ -46,6 +46,7 @@ from worker.src.process_containment import (
     WindowsJobObjectContainment,
 )
 from worker.src.supabase_queue import ClaimedJob, WorkerQueueClient
+from worker.src.worker_api_client import WorkerApiNotImplementedError
 
 
 def _future_iso(seconds: int = 90) -> str:
@@ -632,6 +633,56 @@ class AiTextApiIsolationTests(unittest.TestCase):
             )
             self.assertEqual((stopped, safe), (True, True))
             self.assertEqual(queue.calls, [])
+
+    def test_ai_text_http_501_complete_does_not_rerun_fail_fallback_or_false_quarantine(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg = _make_config(tmp, job_types=("ai_text",))
+            queue = RecordingQueueClient()
+            api = RecordingAiTextApiClient(
+                claim_response=_ai_text_claim_payload(
+                    job_id="33333333-3333-4333-8333-333333333339", fencing_token=61
+                ),
+                complete_error=WorkerApiNotImplementedError(
+                    "Worker API endpoint not implemented on /api/worker/ai-text/complete (HTTP 501)"
+                ),
+            )
+            mutex = RecordingMutex()
+            dispatcher = JobDispatcher()
+            handler_runs = 0
+
+            def _run_once(ctx: JobExecutionContext) -> dict[str, Any]:
+                nonlocal handler_runs
+                handler_runs += 1
+                return {"output": {"ideas": ["ide-501"]}, "provider_used": "antigravity_cli"}
+
+            dispatcher.register("ai_text", _run_once)
+            poller = WorkerPoller(
+                config=cfg,
+                queue=queue,  # type: ignore[arg-type]
+                dispatcher=dispatcher,
+                logger=_null_logger("test.ai_iso.http501"),
+                heavy_mutex=mutex,
+                quarantine_store=PersistentQuarantineStore(cfg.state_dir),
+                ai_text_api_client=api,  # type: ignore[arg-type]
+            )
+            poller._last_stale_recovery_ts = 1e18
+
+            processed = poller.poll_once()
+
+            self.assertTrue(processed)
+            # Handler ran strictly once (never re-run)
+            self.assertEqual(handler_runs, 1)
+            api_methods = [name for name, _ in api.calls]
+            self.assertEqual(api_methods, ["claim_ai_text_job", "complete_ai_text_job"])
+            # No fail_ai_text_job, no reconciliation, no false quarantine, no direct Supabase fallback
+            self.assertNotIn("fail_ai_text_job", api_methods)
+            self.assertNotIn("get_job_finalization_status", api_methods)
+            self.assertNotIn("report_quarantine", api_methods)
+            self.assertEqual(queue.calls, [])
+            self.assertFalse(poller.is_heavy_quarantined)
+            # OS process was already confirmed stopped -> mutex safely released
+            self.assertFalse(mutex.is_held)
 
 
 # ===========================================================================

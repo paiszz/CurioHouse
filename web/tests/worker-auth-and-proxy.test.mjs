@@ -429,11 +429,16 @@ async function run() {
         assert.equal(rootRes.kind, "redirect");
         assert.ok(rootRes.redirectUrl.endsWith("/login"));
 
-        // Wildcard / traversal edge cases must NOT match Worker boundary
+        // Wildcard / nested / unregistered / encoded traversal edge cases must NOT match Worker boundary
         for (const edge of [
           "/api/worker/ai-text",
           "/api/worker/ai-text/",
+          "/api/worker/ai-text/admin",
+          "/api/worker/ai-text/claim/extra",
+          "/api/worker/ai-text/heartbeat/extra",
           "/api/worker/ai-text/../jobs",
+          "/api/worker/ai-text/%2e%2e/jobs",
+          "/api/worker/ai-text/%63laim",
           "/api/worker/quarantine/clear",
           "/api/worker/quarantine/extra",
           "/api/worker/presence/extra",
@@ -444,7 +449,39 @@ async function run() {
             false,
             `Edge path must NOT match Worker boundary: ${edge}`
           );
+          // Even with a valid Worker Bearer token, these paths MUST be rejected by proxy (CEO-only default)
+          const res = await proxyMod.proxy(
+            makeMockNextRequest(edge, {
+              authorization: `Bearer ${VALID_WORKER_TOKEN}`,
+            })
+          );
+          assert.equal(
+            res.status,
+            401,
+            `Bearer token must NOT gain access to unregistered/nested path: ${edge}`
+          );
         }
+
+        // Direct coverage for workerForbiddenResponse & workerJsonSuccessResponse
+        const forbRes = workerAuth.workerForbiddenResponse();
+        assert.equal(forbRes.status, 403);
+        assert.equal(
+          forbRes.headers.get("cache-control"),
+          "no-store, no-cache, must-revalidate"
+        );
+        assert.deepEqual(await forbRes.json(), {
+          ok: false,
+          code: "FORBIDDEN",
+          error: "Akses worker ditolak.",
+        });
+
+        const okJsonRes = workerAuth.workerJsonSuccessResponse({ ok: true, ping: 1 }, 201);
+        assert.equal(okJsonRes.status, 201);
+        assert.equal(
+          okJsonRes.headers.get("cache-control"),
+          "no-store, no-cache, must-revalidate"
+        );
+        assert.deepEqual(await okJsonRes.json(), { ok: true, ping: 1 });
       }
     );
   });

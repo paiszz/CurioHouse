@@ -12,13 +12,26 @@ export const NO_STORE_HEADERS: Readonly<Record<string, string>> = Object.freeze(
 
 const MIN_WORKER_API_TOKEN_LENGTH = 16;
 
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Exact allowlist of Worker Bearer-token API paths.
+ *
+ * Tightened in Milestone 3.5C Step 2 (closing L-01):
+ * No free-form prefix wildcard is used. Any unregistered path, nested path,
+ * or encoded traversal under `/api/worker/*` is NOT matched and falls through
+ * to the default CEO-cookie boundary.
+ */
 const WORKER_EXACT_API_PATHS = new Set<string>([
+  "/api/worker/ai-text/claim",
+  "/api/worker/ai-text/heartbeat",
+  "/api/worker/ai-text/complete",
+  "/api/worker/ai-text/fail",
   "/api/worker/quarantine",
   "/api/worker/finalization-status",
   "/api/worker/presence",
 ]);
-
-const WORKER_AI_TEXT_PREFIX = "/api/worker/ai-text/";
 
 export type WorkerApiErrorCode =
   | "UNAUTHORIZED"
@@ -31,13 +44,19 @@ export type WorkerApiErrorCode =
   | "CONFLICT_RESOURCE_QUARANTINED"
   | "CONFLICT_ALREADY_CLEARED_QUARANTINE_ID"
   | "CONFLICT_ALREADY_FINALIZED"
-  | "CONFLICT_USE_HEAVY_CLAIM"
-  | "CONFLICT_USE_HEAVY_HEARTBEAT"
-  | "CONFLICT_USE_HEAVY_COMPLETE"
-  | "CONFLICT_USE_HEAVY_FAIL"
+  | "CONFLICT_USE_HEAVY_CLAIM_RPC"
+  | "CONFLICT_USE_HEAVY_HEARTBEAT_RPC"
+  | "CONFLICT_USE_HEAVY_COMPLETE_RPC"
+  | "CONFLICT_USE_HEAVY_FAIL_RPC"
   | "VALIDATION_FAILED"
+  | "NOT_IMPLEMENTED"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
+
+export interface WorkerRpcErrorLike {
+  code?: string | null;
+  message?: string | null;
+}
 
 function assertServerOnly(callerName: string): void {
   if (typeof window !== "undefined") {
@@ -79,37 +98,36 @@ export function isWorkerApiTokenConfigured(): boolean {
 
 /**
  * Strictly determines whether a request pathname belongs to the
- * Worker Bearer-token API boundary (as opposed to CEO cookie routes).
+ * Worker Bearer-token API boundary (exact allowlist ONLY).
  *
  * Explicitly matched:
- * - `/api/worker/ai-text/*` (single-level or nested subpaths under ai-text)
- * - `/api/worker/quarantine` (exact — never matches `/api/worker/quarantine/clear`)
- * - `/api/worker/finalization-status` (exact)
- * - `/api/worker/presence` (exact)
+ * - `/api/worker/ai-text/claim`
+ * - `/api/worker/ai-text/heartbeat`
+ * - `/api/worker/ai-text/complete`
+ * - `/api/worker/ai-text/fail`
+ * - `/api/worker/quarantine`
+ * - `/api/worker/finalization-status`
+ * - `/api/worker/presence`
  *
  * Explicitly NOT matched (remains CEO-cookie gated):
  * - `/api/worker/jobs`
  * - `/api/worker/quarantine/clear`
  * - `/api/studio/*`
  * - `/api/ai/*`
+ * - Any nested, unregistered, or traversal path under `/api/worker/*`
  */
 export function isWorkerApiPath(pathname: string): boolean {
   if (typeof pathname !== "string" || pathname.length === 0) {
     return false;
   }
-  if (pathname.includes("..") || pathname.includes("\\")) {
+  if (
+    pathname.includes("..") ||
+    pathname.includes("\\") ||
+    pathname.includes("%")
+  ) {
     return false;
   }
-  if (WORKER_EXACT_API_PATHS.has(pathname)) {
-    return true;
-  }
-  if (
-    pathname.startsWith(WORKER_AI_TEXT_PREFIX) &&
-    pathname.length > WORKER_AI_TEXT_PREFIX.length
-  ) {
-    return true;
-  }
-  return false;
+  return WORKER_EXACT_API_PATHS.has(pathname);
 }
 
 /**
@@ -253,4 +271,156 @@ export function workerJsonSuccessResponse<T extends Record<string, unknown>>(
     status,
     headers: NO_STORE_HEADERS,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Shared Strict Input Validators & Migration 006 RPC Error Mapper
+// ---------------------------------------------------------------------------
+
+export function isPlainObject(
+  value: unknown
+): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function isUuidString(value: unknown): value is string {
+  return typeof value === "string" && UUID_REGEX.test(value.trim());
+}
+
+const DIAGNOSTIC_TEXT_MAX_LENGTH = 500;
+
+function hasNulByte(value: string): boolean {
+  return value.includes("\0");
+}
+
+function normalizeDiagnosticNewlines(value: string): string {
+  return value.replace(/\r\n|\r|\n/g, " ");
+}
+
+export function parseNonEmptyBoundedString(
+  value: unknown,
+  maxLength: number,
+  options?: { allowMultiline?: boolean }
+): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  if (hasNulByte(value)) {
+    return null;
+  }
+  const allowMultiline =
+    options?.allowMultiline ?? maxLength >= DIAGNOSTIC_TEXT_MAX_LENGTH;
+  if (!allowMultiline && hasForbiddenControlChars(value)) {
+    return null;
+  }
+  const normalized = allowMultiline ? normalizeDiagnosticNewlines(value) : value;
+  const trimmed = normalized.trim();
+  if (trimmed.length === 0 || trimmed.length > maxLength) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function parseOptionalBoundedString(
+  value: unknown,
+  maxLength: number,
+  options?: { allowMultiline?: boolean }
+): { ok: true; value: string | null } | { ok: false } {
+  if (value === undefined || value === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof value !== "string" || hasNulByte(value)) {
+    return { ok: false };
+  }
+  const allowMultiline =
+    options?.allowMultiline ?? maxLength >= DIAGNOSTIC_TEXT_MAX_LENGTH;
+  if (!allowMultiline && hasForbiddenControlChars(value)) {
+    return { ok: false };
+  }
+  const normalized = allowMultiline ? normalizeDiagnosticNewlines(value) : value;
+  const trimmed = normalized.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (trimmed.length > maxLength) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function parseBoundedInteger(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    !Number.isSafeInteger(value)
+  ) {
+    return null;
+  }
+  if (value < min || value > max) {
+    return null;
+  }
+  return value;
+}
+
+const KNOWN_P0409_CONFLICT_CODES = new Set<WorkerApiErrorCode>([
+  "CONFLICT_STALE_FENCING_TOKEN",
+  "CONFLICT_LEASE_LOST",
+  "CONFLICT_RESOURCE_QUARANTINED",
+  "CONFLICT_ALREADY_CLEARED_QUARANTINE_ID",
+  "CONFLICT_ALREADY_FINALIZED",
+  "CONFLICT_USE_HEAVY_CLAIM_RPC",
+  "CONFLICT_USE_HEAVY_HEARTBEAT_RPC",
+  "CONFLICT_USE_HEAVY_COMPLETE_RPC",
+  "CONFLICT_USE_HEAVY_FAIL_RPC",
+]);
+
+/**
+ * Maps PostgreSQL SQLSTATE + allowlisted Migration 006 reason tokens into
+ * HTTP responses strictly matching `WorkerApiClient._map_http_error()`.
+ * Never leaks raw database details or secrets.
+ */
+export function mapWorkerGovernanceRpcError(
+  error: WorkerRpcErrorLike | null | undefined
+): NextResponse {
+  const sqlState = (error?.code ?? "").trim().toUpperCase();
+  const reason = (error?.message ?? "").trim().toUpperCase();
+
+  if (sqlState === "22023") {
+    return workerJsonErrorResponse(
+      400,
+      "BAD_REQUEST",
+      "Parameter permintaan worker tidak valid."
+    );
+  }
+
+  if (sqlState === "P0002") {
+    return workerJsonErrorResponse(
+      404,
+      "NOT_FOUND",
+      "Data pekerjaan atau episode tidak ditemukan."
+    );
+  }
+
+  if (sqlState === "P0409") {
+    const matchedCode = KNOWN_P0409_CONFLICT_CODES.has(
+      reason as WorkerApiErrorCode
+    )
+      ? (reason as WorkerApiErrorCode)
+      : "CONFLICT";
+    return workerJsonErrorResponse(
+      409,
+      matchedCode,
+      "Konflik status lease, fencing token, atau resource worker."
+    );
+  }
+
+  return workerJsonErrorResponse(
+    500,
+    "INTERNAL_ERROR",
+    "Terjadi kesalahan internal saat memproses permintaan worker."
+  );
 }

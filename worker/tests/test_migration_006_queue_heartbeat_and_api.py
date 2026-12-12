@@ -40,6 +40,7 @@ from worker.src.worker_api_client import (
     PROVISIONAL_WORKER_API_PATHS,
     WorkerApiAuthError,
     WorkerApiClient,
+    WorkerApiNotImplementedError,
 )
 
 
@@ -587,6 +588,46 @@ class TestWorkerApiClientWithMockHttpServer(unittest.TestCase):
                         result_json={},
                         process_confirmed_stopped=True,
                     )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_http_501_not_implemented_has_zero_retries_on_complete_and_presence(self) -> None:
+        secret_token = "wrk_token_501_test_0004"
+        seen_paths: list[str] = []
+
+        def _handler(_method: str, path: str, _headers: dict[str, str], _body: Any) -> tuple[int, dict[str, Any]]:
+            seen_paths.append(path)
+            return 501, {"ok": False, "code": "NOT_IMPLEMENTED", "error": "not implemented"}
+
+        server, base_url = self._start_mock_server(_handler)
+        try:
+            with WorkerApiClient(
+                base_url,
+                secret_token,
+                max_idempotent_retries=2,
+                retry_backoff_sec=0.0,
+            ) as client:
+                with self.assertRaises(WorkerApiNotImplementedError) as ctx_comp:
+                    client.complete_ai_text_job(
+                        job_id="job-501",
+                        worker_id="worker-1",
+                        fencing_token=9,
+                        result_json={"ideas": ["a"]},
+                        process_confirmed_stopped=True,
+                    )
+                self.assertNotIsInstance(ctx_comp.exception, TransientNetworkError)
+                self.assertIsInstance(ctx_comp.exception, PermanentJobError)
+                # Strictly 1 HTTP request (0 automatic retries)
+                self.assertEqual(seen_paths, ["/api/worker/ai-text/complete"])
+
+                with self.assertRaises(WorkerApiNotImplementedError) as ctx_pres:
+                    client.report_presence(worker_id="worker-1", status="online", quarantined=False)
+                self.assertNotIsInstance(ctx_pres.exception, TransientNetworkError)
+                self.assertEqual(
+                    seen_paths,
+                    ["/api/worker/ai-text/complete", "/api/worker/presence"],
+                )
         finally:
             server.shutdown()
             server.server_close()

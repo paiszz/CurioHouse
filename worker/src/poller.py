@@ -60,7 +60,10 @@ from worker.src.supabase_queue import (
     _parse_claimed_job,
 )
 from worker.src.temp_storage import job_temp_dir
-from worker.src.worker_api_client import WorkerApiClient
+from worker.src.worker_api_client import (
+    WorkerApiClient,
+    WorkerApiNotImplementedError,
+)
 
 
 class HeavyMutexProtocol(Protocol):
@@ -742,6 +745,13 @@ class WorkerPoller:
         except FinalizationConflictError:
             self._logger.error(
                 "Cross-outcome finalization conflict on heavy job id=%s; refusing overwrite.",
+                job.id,
+            )
+            return True
+        except WorkerApiNotImplementedError:
+            self._logger.error(
+                "Heavy job id=%s finalization endpoint returned HTTP 501 NOT_IMPLEMENTED; "
+                "leaving job state untouched (no retry, no fail_job, no false quarantine).",
                 job.id,
             )
             return True

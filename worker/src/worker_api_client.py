@@ -60,6 +60,10 @@ class WorkerApiAuthError(PermanentJobError):
     """Raised on HTTP 401/403 authentication or authorization rejection (0 retries)."""
 
 
+class WorkerApiNotImplementedError(PermanentJobError):
+    """Raised on HTTP 501 Not Implemented (strictly 0 retries, non-transient)."""
+
+
 class WorkerApiClient:
     """Bounded, secret-redacting HTTP client using Bearer `WORKER_API_TOKEN`."""
 
@@ -189,6 +193,11 @@ class WorkerApiClient:
                 )
             return PermanentJobError(
                 f"Worker API conflict on {path} (HTTP 409): {safe_detail or 'CONFLICT'}"
+            )
+
+        if status_code == 501:
+            return WorkerApiNotImplementedError(
+                f"Worker API endpoint not implemented on {path} (HTTP 501): {safe_detail or 'NOT_IMPLEMENTED'}"
             )
 
         if status_code in _TRANSIENT_HTTP_STATUSES:
