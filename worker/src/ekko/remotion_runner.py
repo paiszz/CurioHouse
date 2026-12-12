@@ -38,6 +38,11 @@ from worker.src.errors import (
     ProcessTerminationError,
     RetryableJobError,
 )
+from worker.src.process_containment import (
+    ContainmentFactory,
+    ProcessContainment,
+    WindowsJobObjectContainment,
+)
 
 DEFAULT_COMPOSITION_ID = "BaseSmokeComposition"
 DEFAULT_ENTRY_POINT = "src/index.ts"
@@ -115,125 +120,18 @@ def _is_lease_lost(
     return False
 
 
-_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-_JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
 _TH32CS_SNAPPROCESS = 0x00000002
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-
-
-class _WindowsJobObject:
-    """Thin Win32 Job Object wrapper (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) using kernel32."""
-
-    def __init__(self) -> None:
-        self._handle: int | None = None
-        if os.name != "nt":
-            return
-        try:
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            kernel32.CreateJobObjectW.restype = ctypes.c_void_p
-            kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
-            handle = kernel32.CreateJobObjectW(None, None)
-            if not handle:
-                return
-
-            class _IO_COUNTERS(ctypes.Structure):
-                _fields_ = [
-                    ("ReadOperationCount", ctypes.c_uint64),
-                    ("WriteOperationCount", ctypes.c_uint64),
-                    ("OtherOperationCount", ctypes.c_uint64),
-                    ("ReadTransferCount", ctypes.c_uint64),
-                    ("WriteTransferCount", ctypes.c_uint64),
-                    ("OtherTransferCount", ctypes.c_uint64),
-                ]
-
-            class _BASIC_LIMIT_INFO(ctypes.Structure):
-                _fields_ = [
-                    ("PerProcessUserTimeLimit", ctypes.c_int64),
-                    ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", ctypes.c_uint32),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", ctypes.c_uint32),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", ctypes.c_uint32),
-                    ("SchedulingClass", ctypes.c_uint32),
-                ]
-
-            class _EXTENDED_LIMIT_INFO(ctypes.Structure):
-                _fields_ = [
-                    ("BasicLimitInformation", _BASIC_LIMIT_INFO),
-                    ("IoInfo", _IO_COUNTERS),
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t),
-                ]
-
-            info = _EXTENDED_LIMIT_INFO()
-            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            ok = kernel32.SetInformationJobObject(
-                ctypes.c_void_p(handle),
-                _JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
-                ctypes.byref(info),
-                ctypes.sizeof(info),
-            )
-            if not ok:
-                kernel32.CloseHandle(ctypes.c_void_p(handle))
-                return
-            self._handle = int(handle)
-        except Exception as exc:
-            _LOGGER.warning("Could not create Windows Job Object (%s)", type(exc).__name__)
-            self._handle = None
-
-    @property
-    def is_active(self) -> bool:
-        return self._handle is not None
-
-    def assign_process(self, process_handle: int) -> bool:
-        if self._handle is None or not isinstance(process_handle, int) or process_handle <= 0:
-            return False
-        try:
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            return bool(
-                kernel32.AssignProcessToJobObject(
-                    ctypes.c_void_p(self._handle),
-                    ctypes.c_void_p(process_handle),
-                )
-            )
-        except Exception as exc:
-            _LOGGER.warning("AssignProcessToJobObject failed (%s)", type(exc).__name__)
-            return False
-
-    def terminate_and_close(self) -> bool:
-        if self._handle is None:
-            return False
-        handle = self._handle
-        self._handle = None
-        try:
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            terminated = bool(kernel32.TerminateJobObject(ctypes.c_void_p(handle), 1))
-            kernel32.CloseHandle(ctypes.c_void_p(handle))
-            return terminated
-        except Exception as exc:
-            _LOGGER.warning("TerminateJobObject failed (%s)", type(exc).__name__)
-            try:
-                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))  # type: ignore[attr-defined]
-            except Exception:
-                pass
-            return False
-
-    def close(self) -> None:
-        if self._handle is None:
-            return
-        handle = self._handle
-        self._handle = None
-        try:
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))  # type: ignore[attr-defined]
-        except Exception:
-            pass
-
-
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class _WindowsJobObject(WindowsJobObjectContainment):
+    """Backward-compatible alias backed by shared `WindowsJobObjectContainment`."""
+
+    def assign_process(self, proc_or_handle: Any) -> bool:
+        if isinstance(proc_or_handle, int):
+            return super().assign_process(type("_HandleProxy", (), {"_handle": proc_or_handle})())
+        return super().assign_process(proc_or_handle)
 
 
 def _get_windows_process_creation_time_from_handle(handle: int) -> int | None:
@@ -400,7 +298,7 @@ def _list_windows_child_pids(
 def _default_terminate_process_tree(
     proc: Any,
     *,
-    job_object: _WindowsJobObject | None = None,
+    job_object: ProcessContainment | None = None,
     parent_creation_time: int | None = None,
     known_pgid: int | None = None,
     os_name: str | None = None,
@@ -765,6 +663,7 @@ def render_remotion_video(
     require_audio: bool = True,
     poll_interval_sec: float = 0.1,
     popen_factory: PopenFactory = subprocess.Popen,
+    containment_factory: ContainmentFactory | None = None,
     tree_killer: ProcessTreeKiller = _default_terminate_process_tree,
     ffprobe_runner: SubprocessRunner = subprocess.run,
 ) -> RemotionRenderResult:
@@ -809,25 +708,52 @@ def render_remotion_video(
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
     }
-    if os.name == "nt":
+
+    active_containment_factory: ContainmentFactory | None = (
+        containment_factory
+        if containment_factory is not None
+        else (
+            WindowsJobObjectContainment
+            if os.name == "nt" and popen_factory is subprocess.Popen
+            else None
+        )
+    )
+
+    containment: ProcessContainment | None = None
+    if active_containment_factory is not None:
+        try:
+            containment = active_containment_factory()
+        except Exception as exc:
+            raise ProcessTerminationError(
+                f"Remotion process containment initialization failed ({type(exc).__name__})."
+            ) from exc
+        if containment is None or not containment.is_active:
+            if containment is not None:
+                containment.close()
+            raise ProcessTerminationError(
+                "Remotion process containment is unavailable; refusing to launch without containment."
+            )
+        if containment.creation_flags:
+            popen_kwargs["creationflags"] = containment.creation_flags
+    elif os.name == "nt":
         popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
         popen_kwargs["start_new_session"] = True
 
     started_at = time.monotonic()
-    job_object: _WindowsJobObject | None = None
     try:
         proc = popen_factory(cmd, **popen_kwargs)
     except FileNotFoundError as exc:
+        if containment is not None:
+            containment.close()
         raise PermanentJobError(f"Failed to launch Node executable: {cmd[0]}") from exc
     except Exception as exc:
+        if containment is not None:
+            containment.close()
         raise RetryableJobError(
             f"Failed to start Remotion render process ({type(exc).__name__})."
         ) from exc
 
-    # On Windows with a real subprocess.Popen, attach immediately to a Job Object
-    # configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and record parent creation time
-    # for PID-reuse mitigation during descendant verification.
     parent_creation_time: int | None = None
     known_pgid: int | None = (
         int(proc.pid) if os.name != "nt" and isinstance(getattr(proc, "pid", None), int) else None
@@ -836,26 +762,56 @@ def render_remotion_video(
         raw_handle = getattr(proc, "_handle", None)
         if isinstance(raw_handle, int) and raw_handle > 0:
             parent_creation_time = _get_windows_process_creation_time_from_handle(raw_handle)
-            candidate_job = _WindowsJobObject()
-            if candidate_job.is_active and candidate_job.assign_process(raw_handle):
-                job_object = candidate_job
-            else:
-                candidate_job.close()
 
     def _terminate_fail_closed() -> None:
         if tree_killer is _default_terminate_process_tree:
             _default_terminate_process_tree(
                 proc,
-                job_object=job_object,
+                job_object=containment,
                 parent_creation_time=parent_creation_time,
                 known_pgid=known_pgid,
             )
         else:
+            if containment is not None and containment.is_active:
+                try:
+                    containment.terminate_and_close()
+                except Exception:
+                    pass
             tree_killer(proc)
             if proc.poll() is None:
                 raise ProcessTerminationError(
                     f"Custom tree_killer did not terminate process pid={getattr(proc, 'pid', None)}."
                 )
+
+    # Mandatory suspended-assign-resume gate (zero post-spawn containment gap).
+    if containment is not None:
+        assigned = False
+        try:
+            assigned = bool(containment.assign_process(proc))
+        except Exception:
+            assigned = False
+        if not assigned:
+            try:
+                _terminate_fail_closed()
+            finally:
+                containment.close()
+            raise ProcessTerminationError(
+                "Failed to assign suspended Remotion process to Job Object; aborted fail-closed."
+            )
+
+        resumed = False
+        try:
+            resumed = bool(containment.resume_process(proc))
+        except Exception:
+            resumed = False
+        if not resumed:
+            try:
+                _terminate_fail_closed()
+            finally:
+                containment.close()
+            raise ProcessTerminationError(
+                "Failed to resume suspended Remotion process after Job Object assignment; aborted fail-closed."
+            )
 
     sleep_step = max(0.01, min(0.25, float(poll_interval_sec)))
     try:
@@ -887,13 +843,31 @@ def render_remotion_video(
                 )
 
             time.sleep(sleep_step)
+
+        # Verify zero active descendants remain in Job Object before releasing containment.
+        if containment is not None:
+            active_in_job = containment.query_active_processes()
+            if active_in_job is None or active_in_job > 0:
+                term_ok = False
+                try:
+                    term_ok = bool(containment.terminate_and_close())
+                except Exception:
+                    term_ok = False
+                if not term_ok:
+                    raise ProcessTerminationError(
+                        "Could not verify ActiveProcesses == 0 in Remotion Job Object after exit; fail-closed."
+                        if active_in_job is None
+                        else f"Descendant process(es) ({active_in_job}) remained active in Remotion Job Object; fail-closed."
+                    )
+            else:
+                containment.close()
     except BaseException:
         if proc.poll() is None:
             _terminate_fail_closed()
         raise
     finally:
-        if job_object is not None:
-            job_object.close()
+        if containment is not None:
+            containment.close()
 
     elapsed_sec = round(time.monotonic() - started_at, 3)
 

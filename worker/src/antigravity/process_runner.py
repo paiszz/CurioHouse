@@ -38,6 +38,26 @@ from worker.src.antigravity.stream_parser import AntigravityStreamParser
 from worker.src.antigravity.types import BridgeErrorCode
 from worker.src.errors import ProcessTerminationError
 from worker.src.logging_utils import redact_secrets
+from worker.src.process_containment import (
+    ContainmentFactory,
+    ProcessContainment,
+    WindowsJobObjectContainment,
+    _CREATE_NEW_PROCESS_GROUP,
+    _CREATE_SUSPENDED,
+    _INVALID_HANDLE_VALUE,
+    _IO_COUNTERS,
+    _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    _JOBOBJECT_BASIC_LIMIT_INFORMATION,
+    _JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    _JOB_OBJECT_BASIC_ACCOUNTING_INFO_CLASS,
+    _JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
+    _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    _RESUME_THREAD_ERROR,
+    _TH32CS_SNAPTHREAD,
+    _THREADENTRY32,
+    _THREAD_SUSPEND_RESUME,
+    _get_kernel32,
+)
 
 _LOGGER = logging.getLogger("curiohouse.worker")
 
@@ -48,17 +68,6 @@ _EXTRA_SECRET_PATTERNS = (
     re.compile(r"sk-or-[0-9A-Za-z_\-]{16,}"),
     re.compile(r"\bsk-[0-9A-Za-z_\-]{20,}"),
 )
-
-# Win32 constants for Job Object + suspended creation + thread resume + accounting
-_CREATE_NEW_PROCESS_GROUP = 0x00000200
-_CREATE_SUSPENDED = 0x00000004
-_JOB_OBJECT_BASIC_ACCOUNTING_INFO_CLASS = 1
-_JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS = 9
-_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
-_TH32CS_SNAPTHREAD = 0x00000004
-_THREAD_SUSPEND_RESUME = 0x0002
-_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
-_RESUME_THREAD_ERROR = 0xFFFFFFFF
 
 DEFAULT_MAX_STDERR_BYTES = 65_536
 DEFAULT_MAX_STDERR_EXCERPT_CHARS = 2_000
@@ -80,156 +89,6 @@ CleanupFn = Callable[[Path], None]
 
 class AgyExecutableNotFoundError(FileNotFoundError):
     """Raised when the Antigravity CLI executable cannot be resolved."""
-
-
-class ProcessContainment(Protocol):
-    """Protocol for OS-level process-tree containment (e.g. Windows Job Object)."""
-
-    @property
-    def mode_name(self) -> str: ...
-
-    @property
-    def is_active(self) -> bool: ...
-
-    @property
-    def creation_flags(self) -> int: ...
-
-    def assign_process(self, proc: Any) -> bool: ...
-
-    def resume_process(self, proc: Any) -> bool: ...
-
-    def query_active_processes(self) -> int | None: ...
-
-    def terminate_and_close(self) -> bool: ...
-
-    def close(self) -> None: ...
-
-
-ContainmentFactory = Callable[[], ProcessContainment]
-
-
-class _IO_COUNTERS(ctypes.Structure):
-    _fields_ = [
-        ("ReadOperationCount", ctypes.c_uint64),
-        ("WriteOperationCount", ctypes.c_uint64),
-        ("OtherOperationCount", ctypes.c_uint64),
-        ("ReadTransferCount", ctypes.c_uint64),
-        ("WriteTransferCount", ctypes.c_uint64),
-        ("OtherTransferCount", ctypes.c_uint64),
-    ]
-
-
-class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("PerProcessUserTimeLimit", ctypes.c_int64),
-        ("PerJobUserTimeLimit", ctypes.c_int64),
-        ("LimitFlags", ctypes.c_uint32),
-        ("MinimumWorkingSetSize", ctypes.c_size_t),
-        ("MaximumWorkingSetSize", ctypes.c_size_t),
-        ("ActiveProcessLimit", ctypes.c_uint32),
-        ("Affinity", ctypes.c_size_t),
-        ("PriorityClass", ctypes.c_uint32),
-        ("SchedulingClass", ctypes.c_uint32),
-    ]
-
-
-class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
-        ("IoInfo", _IO_COUNTERS),
-        ("ProcessMemoryLimit", ctypes.c_size_t),
-        ("JobMemoryLimit", ctypes.c_size_t),
-        ("PeakProcessMemoryUsed", ctypes.c_size_t),
-        ("PeakJobMemoryUsed", ctypes.c_size_t),
-    ]
-
-
-class _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
-    _fields_ = [
-        ("TotalUserTime", ctypes.c_int64),
-        ("TotalKernelTime", ctypes.c_int64),
-        ("ThisPeriodTotalUserTime", ctypes.c_int64),
-        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
-        ("TotalPageFaultCount", ctypes.c_uint32),
-        ("TotalProcesses", ctypes.c_uint32),
-        ("ActiveProcesses", ctypes.c_uint32),
-        ("TotalTerminatedProcesses", ctypes.c_uint32),
-    ]
-
-
-class _THREADENTRY32(ctypes.Structure):
-    _fields_ = [
-        ("dwSize", ctypes.c_uint32),
-        ("cntUsage", ctypes.c_uint32),
-        ("th32ThreadID", ctypes.c_uint32),
-        ("th32OwnerProcessID", ctypes.c_uint32),
-        ("tpBasePri", ctypes.c_long),
-        ("tpDeltaPri", ctypes.c_long),
-        ("dwFlags", ctypes.c_uint32),
-    ]
-
-
-_KERNEL32_CACHE: Any = None
-_KERNEL32_LOCK = threading.Lock()
-
-
-def _get_kernel32() -> Any:
-    """Returns an isolated `WinDLL('kernel32', use_last_error=True)` with explicit
-    64-bit-safe `argtypes` and `restype` for every Win32 API used by containment.
-    """
-    global _KERNEL32_CACHE
-    with _KERNEL32_LOCK:
-        if _KERNEL32_CACHE is not None:
-            return _KERNEL32_CACHE
-
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
-        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
-        k32.CreateJobObjectW.restype = ctypes.c_void_p
-
-        k32.SetInformationJobObject.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-        ]
-        k32.SetInformationJobObject.restype = ctypes.c_int
-
-        k32.QueryInformationJobObject.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.c_uint32,
-            ctypes.c_void_p,
-        ]
-        k32.QueryInformationJobObject.restype = ctypes.c_int
-
-        k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        k32.AssignProcessToJobObject.restype = ctypes.c_int
-
-        k32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        k32.TerminateJobObject.restype = ctypes.c_int
-
-        k32.CloseHandle.argtypes = [ctypes.c_void_p]
-        k32.CloseHandle.restype = ctypes.c_int
-
-        k32.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-
-        k32.Thread32First.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        k32.Thread32First.restype = ctypes.c_int
-
-        k32.Thread32Next.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        k32.Thread32Next.restype = ctypes.c_int
-
-        k32.OpenThread.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-        k32.OpenThread.restype = ctypes.c_void_p
-
-        k32.ResumeThread.argtypes = [ctypes.c_void_p]
-        k32.ResumeThread.restype = ctypes.c_uint32
-
-        _KERNEL32_CACHE = k32
-        return k32
 
 
 def redact_bridge_text(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
@@ -323,215 +182,6 @@ def create_isolated_run_dir(
         raise ValueError("Created run directory escaped into a forbidden root.")
 
     return run_dir
-
-
-class WindowsJobObjectContainment:
-    """Windows Job Object containment with `CREATE_SUSPENDED` -> assign -> `ResumeThread`.
-
-    Guarantees zero race window between process creation and Job Object assignment.
-    Verifies `ActiveProcesses == 0` via `QueryInformationJobObject` before confirming
-    termination. Fails closed on non-Windows platforms or when Win32 API calls fail.
-    NOTE: Provides process-tree containment ONLY (not a filesystem or network sandbox).
-    """
-
-    def __init__(
-        self,
-        *,
-        os_name: str | None = None,
-        terminate_wait_sec: float = DEFAULT_TERMINATE_WAIT_SEC,
-    ) -> None:
-        self._os_name = os.name if os_name is None else os_name
-        self._terminate_wait_sec = max(0.05, float(terminate_wait_sec))
-        self._handle: int | None = None
-        if self._os_name != "nt":
-            return
-        self._handle = self._create_job_object()
-
-    @staticmethod
-    def _create_job_object() -> int | None:
-        handle: int | None = None
-        try:
-            k32 = _get_kernel32()
-            raw_handle = k32.CreateJobObjectW(None, None)
-            if not raw_handle:
-                return None
-            handle = int(raw_handle)
-
-            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            ok = k32.SetInformationJobObject(
-                ctypes.c_void_p(handle),
-                _JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS,
-                ctypes.byref(info),
-                ctypes.sizeof(info),
-            )
-            if not ok:
-                k32.CloseHandle(ctypes.c_void_p(handle))
-                return None
-            return handle
-        except Exception as exc:
-            _LOGGER.warning("Windows Job Object creation failed (%s)", type(exc).__name__)
-            if handle is not None:
-                try:
-                    _get_kernel32().CloseHandle(ctypes.c_void_p(handle))
-                except Exception:
-                    pass
-            return None
-
-    @property
-    def mode_name(self) -> str:
-        return "windows_job_object_suspended"
-
-    @property
-    def is_active(self) -> bool:
-        return self._handle is not None
-
-    @property
-    def creation_flags(self) -> int:
-        return _CREATE_NEW_PROCESS_GROUP | _CREATE_SUSPENDED
-
-    def assign_process(self, proc: Any) -> bool:
-        if self._handle is None:
-            return False
-        raw_handle = getattr(proc, "_handle", None)
-        if raw_handle is None:
-            return False
-        try:
-            proc_handle = int(raw_handle)
-        except (TypeError, ValueError):
-            return False
-        if proc_handle <= 0:
-            return False
-        try:
-            k32 = _get_kernel32()
-            return bool(
-                k32.AssignProcessToJobObject(
-                    ctypes.c_void_p(self._handle),
-                    ctypes.c_void_p(proc_handle),
-                )
-            )
-        except Exception as exc:
-            _LOGGER.warning("AssignProcessToJobObject failed (%s)", type(exc).__name__)
-            return False
-
-    def resume_process(self, proc: Any) -> bool:
-        """Resumes suspended thread(s) belonging to `proc.pid` after Job assignment."""
-        if self._os_name != "nt":
-            return False
-        pid = getattr(proc, "pid", None)
-        if not isinstance(pid, int) or pid <= 0:
-            return False
-        snap: int | None = None
-        try:
-            k32 = _get_kernel32()
-            raw_snap = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPTHREAD, 0)
-            if not raw_snap or int(raw_snap) == int(_INVALID_HANDLE_VALUE):
-                return False
-            snap = int(raw_snap)
-
-            resumed_any = False
-            entry = _THREADENTRY32()
-            entry.dwSize = ctypes.sizeof(_THREADENTRY32)
-            if not k32.Thread32First(ctypes.c_void_p(snap), ctypes.byref(entry)):
-                return False
-            while True:
-                if int(entry.th32OwnerProcessID) == pid:
-                    raw_thread = k32.OpenThread(
-                        _THREAD_SUSPEND_RESUME,
-                        0,
-                        int(entry.th32ThreadID),
-                    )
-                    if raw_thread:
-                        t_handle = int(raw_thread)
-                        try:
-                            prev_count = int(k32.ResumeThread(ctypes.c_void_p(t_handle)))
-                            if prev_count != _RESUME_THREAD_ERROR:
-                                resumed_any = True
-                        finally:
-                            k32.CloseHandle(ctypes.c_void_p(t_handle))
-                if not k32.Thread32Next(ctypes.c_void_p(snap), ctypes.byref(entry)):
-                    break
-            return resumed_any
-        except Exception as exc:
-            _LOGGER.warning("ResumeThread failed (%s)", type(exc).__name__)
-            return False
-        finally:
-            if snap is not None:
-                try:
-                    _get_kernel32().CloseHandle(ctypes.c_void_p(snap))
-                except Exception:
-                    pass
-
-    def query_active_processes(self) -> int | None:
-        """Queries `JobObjectBasicAccountingInformation.ActiveProcesses`."""
-        if self._handle is None or self._os_name != "nt":
-            return None
-        try:
-            k32 = _get_kernel32()
-            acct = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
-            ret_len = ctypes.c_uint32(0)
-            ok = k32.QueryInformationJobObject(
-                ctypes.c_void_p(self._handle),
-                _JOB_OBJECT_BASIC_ACCOUNTING_INFO_CLASS,
-                ctypes.byref(acct),
-                ctypes.sizeof(acct),
-                ctypes.byref(ret_len),
-            )
-            if not ok:
-                return None
-            return int(acct.ActiveProcesses)
-        except Exception as exc:
-            _LOGGER.warning("QueryInformationJobObject failed (%s)", type(exc).__name__)
-            return None
-
-    def terminate_and_close(self) -> bool:
-        """Terminates all processes in the Job Object, waits until `ActiveProcesses == 0`,
-        and always closes the Job Object handle.
-        """
-        if self._handle is None:
-            return False
-        handle = self._handle
-        self._handle = None
-        k32 = _get_kernel32()
-        try:
-            ok = bool(k32.TerminateJobObject(ctypes.c_void_p(handle), 1))
-            if not ok:
-                return False
-
-            deadline = time.monotonic() + self._terminate_wait_sec
-            while True:
-                acct = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
-                ret_len = ctypes.c_uint32(0)
-                q_ok = k32.QueryInformationJobObject(
-                    ctypes.c_void_p(handle),
-                    _JOB_OBJECT_BASIC_ACCOUNTING_INFO_CLASS,
-                    ctypes.byref(acct),
-                    ctypes.sizeof(acct),
-                    ctypes.byref(ret_len),
-                )
-                if q_ok and int(acct.ActiveProcesses) == 0:
-                    return True
-                if time.monotonic() >= deadline:
-                    return False
-                time.sleep(0.02)
-        except Exception as exc:
-            _LOGGER.warning("TerminateJobObject failed (%s)", type(exc).__name__)
-            return False
-        finally:
-            try:
-                k32.CloseHandle(ctypes.c_void_p(handle))
-            except Exception:
-                pass
-
-    def close(self) -> None:
-        if self._handle is None:
-            return
-        handle = self._handle
-        self._handle = None
-        try:
-            _get_kernel32().CloseHandle(ctypes.c_void_p(handle))
-        except Exception:
-            pass
 
 
 @dataclass(frozen=True)

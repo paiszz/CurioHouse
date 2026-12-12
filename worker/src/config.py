@@ -77,6 +77,37 @@ def _generate_worker_id() -> str:
     return f"curiohouse-{safe_host}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
 
+def _is_same_or_subpath(candidate: Path, parent: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_default_state_dir(
+    worker_root: Path,
+    *,
+    os_name: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Path:
+    """Returns the OS-appropriate persistent state directory for Worker markers.
+
+    - Windows: `%LOCALAPPDATA%\\CurioHouse\\worker-state`
+    - Non-Windows/development: `<worker_root>/.worker_state`
+    """
+    target_os = os.name if os_name is None else os_name
+    source = os.environ if env is None else env
+    if target_os == "nt":
+        local_app_data = (source.get("LOCALAPPDATA") or "").strip()
+        if local_app_data:
+            base = Path(local_app_data)
+        else:
+            base = Path.home() / "AppData" / "Local"
+        return (base / "CurioHouse" / "worker-state").resolve()
+    return (worker_root / ".worker_state").resolve()
+
+
 @dataclass(frozen=True)
 class WorkerConfig:
     supabase_url: str
@@ -90,6 +121,7 @@ class WorkerConfig:
     stale_recovery_interval_sec: float = 60.0
     job_types: tuple[str, ...] = ("audio", "render", "yt_dlp")
     temp_root: Path = Path("tmp")
+    state_dir: Path = Path(".worker_state")
     storage_bucket: str = "curiohouse-media"
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
@@ -169,6 +201,29 @@ class WorkerConfig:
         temp_path = Path(raw_temp)
         if not temp_path.is_absolute():
             temp_path = (base_dir / temp_path).resolve()
+        else:
+            temp_path = temp_path.resolve()
+
+        raw_state_dir = source.get("WORKER_STATE_DIR", "").strip()
+        if raw_state_dir:
+            if "\x00" in raw_state_dir or "://" in raw_state_dir:
+                raise ValueError(
+                    "WORKER_STATE_DIR must be a valid local filesystem path."
+                )
+            state_path = Path(raw_state_dir)
+            if not state_path.is_absolute():
+                state_path = (base_dir / state_path).resolve()
+            else:
+                state_path = state_path.resolve()
+        else:
+            state_path = resolve_default_state_dir(base_dir, env=source)
+
+        if _is_same_or_subpath(state_path, temp_path) or _is_same_or_subpath(
+            temp_path, state_path
+        ):
+            raise ValueError(
+                "WORKER_STATE_DIR must be strictly outside WORKER_TEMP_ROOT."
+            )
 
         ffmpeg_bin = source.get("WORKER_FFMPEG_BIN", "ffmpeg").strip() or "ffmpeg"
         ffprobe_bin = source.get("WORKER_FFPROBE_BIN", "ffprobe").strip() or "ffprobe"
@@ -217,6 +272,7 @@ class WorkerConfig:
             stale_recovery_interval_sec=stale_interval,
             job_types=parsed_types,
             temp_root=temp_path,
+            state_dir=state_path,
             ffmpeg_bin=ffmpeg_bin,
             ffprobe_bin=ffprobe_bin,
             sfx_assets_dir=sfx_assets_dir,
