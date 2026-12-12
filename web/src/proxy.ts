@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
+import {
+  isWorkerApiPath,
+  verifyWorkerRequest,
+  workerUnauthorizedResponse,
+} from "@/lib/worker-auth";
 
 const PUBLIC_PATHS = new Set([
   "/login",
@@ -20,6 +25,16 @@ function isPublicAsset(pathname: string): boolean {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  // Worker Proxy API boundary: authenticated strictly via Bearer WORKER_API_TOKEN
+  // (never requires CEO cookie; never falls back to CEO cookie).
+  if (isWorkerApiPath(pathname)) {
+    if (!verifyWorkerRequest(request)) {
+      return workerUnauthorizedResponse();
+    }
+    return NextResponse.next();
+  }
+
   const sessionToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   const isAuthenticated = await verifySessionToken(sessionToken);
 
@@ -34,6 +49,9 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Default secure boundary: all Studio pages & CEO API routes (including
+  // `/api/worker/jobs`, `/api/studio/*`, `/api/ai/*`, and any future CEO routes)
+  // require a valid CEO session cookie; Bearer tokens are NEVER accepted here.
   if (!isAuthenticated) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
