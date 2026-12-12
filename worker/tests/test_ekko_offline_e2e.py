@@ -26,6 +26,7 @@ import threading
 import time
 import unittest
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -377,12 +378,14 @@ class OfflineSupabaseAdapter:
             if fn_name == "worker_recover_stale_jobs":
                 return _MockResp(data={"requeued_count": 0, "failed_count": 0})
 
-            if fn_name == "worker_claim_next_job":
+            if fn_name in {"worker_claim_next_job", "worker_claim_heavy_job"}:
                 if self.job_claimed:
                     return _MockResp(data=None)
                 self.job_claimed = True
                 self.job_status = "running"
                 self.job_locked_by = params["p_worker_id"]
+                ttl = int(params.get("p_lease_ttl_seconds") or 90)
+                lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
                 return _MockResp(
                     data={
                         "id": self.job_id,
@@ -396,17 +399,30 @@ class OfflineSupabaseAdapter:
                         "heartbeat_at": "2026-12-01T00:00:00Z",
                         "attempts": 1,
                         "max_attempts": 3,
+                        "fencing_token": 1,
+                        "lease_expires_at": lease_exp,
                     }
                 )
 
-            if fn_name == "worker_heartbeat_job":
+            if fn_name == "worker_claim_light_job":
+                return _MockResp(data=None)
+
+            if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                 if self.job_status != "running" or self.job_locked_by != params["p_worker_id"]:
                     return _MockResp(
                         error={"code": "P0409", "message": "CONFLICT_LEASE_LOST"}
                     )
                 self.heartbeat_count += 1
+                ttl = int(params.get("p_lease_ttl_seconds") or 90)
+                lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
                 return _MockResp(
-                    data={"job_id": self.job_id, "status": "running", "heartbeat_at": "2026-12-01T00:00:30Z"}
+                    data={
+                        "job_id": self.job_id,
+                        "status": "running",
+                        "heartbeat_at": "2026-12-01T00:00:30Z",
+                        "fencing_token": params.get("p_fencing_token", 1),
+                        "lease_expires_at": lease_exp,
+                    }
                 )
 
             if fn_name == "worker_complete_render_job":
@@ -424,7 +440,7 @@ class OfflineSupabaseAdapter:
                     return _MockResp(
                         error={"code": "P0409", "message": "CONFLICT_INVALID_RENDER_STATUS"}
                     )
-                # Atomic Migration 005 state transition
+                # Atomic Migration 005/006 state transition
                 self.episodes[0]["video_url"] = params["p_video_url"]
                 self.episodes[0]["status"] = "waiting_final_approval"
                 self.job_status = "completed"
@@ -443,7 +459,7 @@ class OfflineSupabaseAdapter:
                     }
                 )
 
-            if fn_name == "worker_fail_job":
+            if fn_name in {"worker_fail_job", "worker_fail_heavy_job"}:
                 self.fail_calls.append(dict(params))
                 if self.job_status != "running" or self.job_locked_by != params["p_worker_id"]:
                     return _MockResp(
@@ -463,6 +479,17 @@ class OfflineSupabaseAdapter:
                         "last_error": params.get("p_error"),
                     }
                 )
+
+            if fn_name == "worker_report_quarantine":
+                return _MockResp(
+                    data={
+                        "active_quarantine_id": params.get("p_quarantine_id"),
+                        "active_quarantine_epoch": 1,
+                    }
+                )
+
+            if fn_name == "worker_get_job_finalization_status":
+                return _MockResp(data={"status": "not_found_or_mismatch"})
 
             raise AssertionError(f"Unexpected RPC in offline E2E: {fn_name}")
 
@@ -488,6 +515,7 @@ def _make_offline_config(
         stale_recovery_interval_sec=3600.0,
         job_types=("audio", "render", "yt_dlp"),
         temp_root=tmp_root,
+        state_dir=tmp_root / "_state",
         storage_bucket=DEFAULT_STORAGE_BUCKET,
         video_dir=REAL_VIDEO_DIR,
         assets_dir=REAL_ASSETS_DIR,

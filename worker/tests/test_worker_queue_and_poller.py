@@ -96,6 +96,16 @@ class FakeSupabaseRpcClient:
         self.jobs: list[dict[str, Any]] = []
         self.fail_heartbeat_for_job: set[str] = set()
         self.transient_heartbeat_failures_remaining: dict[str, int] = {}
+        self.fencing_counter: int = 0
+        self.heavy_lease: dict[str, Any] = {
+            "status": "free",
+            "fencing_token": 0,
+            "holder_worker_id": None,
+            "holder_job_id": None,
+            "lease_expires_at": None,
+            "quarantine_id": None,
+            "quarantine_epoch": 0,
+        }
 
     def rpc(self, fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
         return _FakeRpcCall(lambda: self._dispatch_rpc(fn_name, params))
@@ -261,6 +271,156 @@ class FakeSupabaseRpcClient:
             return _FakeResponse(data=dict(job))
 
         return _FakeResponse(data=None)
+
+    def _rpc_worker_claim_light_job(self, p: dict[str, Any]) -> _FakeResponse:
+        requested = set(p.get("p_job_types") or ["audio", "yt_dlp"])
+        if requested - {"audio", "yt_dlp"}:
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_USE_HEAVY_CLAIM"}
+            )
+        return self._rpc_worker_claim_next_job(
+            {
+                "p_worker_id": p.get("p_worker_id"),
+                "p_job_types": sorted(requested),
+            }
+        )
+
+    def _rpc_worker_claim_heavy_job(self, p: dict[str, Any]) -> _FakeResponse:
+        requested = set(p.get("p_job_types") or ["render", "ai_text"])
+        if requested - {"render", "ai_text"}:
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_USE_LIGHT_CLAIM"}
+            )
+        if self.heavy_lease["status"] == "quarantined":
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_RESOURCE_QUARANTINED"}
+            )
+        if self.heavy_lease["status"] == "leased":
+            return _FakeResponse(data=None)
+        resp = self._rpc_worker_claim_next_job(
+            {
+                "p_worker_id": p.get("p_worker_id"),
+                "p_job_types": sorted(requested),
+            }
+        )
+        if resp.error or resp.data is None:
+            return resp
+        ttl = int(p.get("p_lease_ttl_seconds") or 90)
+        self.fencing_counter += 1
+        lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+        for job in self.jobs:
+            if job["id"] == resp.data["id"]:
+                job["fencing_token"] = self.fencing_counter
+                job["lease_expires_at"] = lease_exp
+                resp.data["fencing_token"] = self.fencing_counter
+                resp.data["lease_expires_at"] = lease_exp
+                break
+        self.heavy_lease.update(
+            {
+                "status": "leased",
+                "fencing_token": self.fencing_counter,
+                "holder_worker_id": p.get("p_worker_id"),
+                "holder_job_id": resp.data["id"],
+                "lease_expires_at": lease_exp,
+            }
+        )
+        return resp
+
+    def _rpc_worker_heartbeat_heavy_job(self, p: dict[str, Any]) -> _FakeResponse:
+        job_id = p.get("p_job_id")
+        worker_id = p.get("p_worker_id")
+        token = p.get("p_fencing_token")
+        ttl = int(p.get("p_lease_ttl_seconds") or 90)
+        if self.transient_heartbeat_failures_remaining.get(job_id, 0) > 0:
+            self.transient_heartbeat_failures_remaining[job_id] -= 1
+            raise ConnectionError("Simulated transient network timeout")
+        if job_id in self.fail_heartbeat_for_job:
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_STALE_FENCING_TOKEN"}
+            )
+        if (
+            self.heavy_lease["status"] != "leased"
+            or self.heavy_lease["holder_job_id"] != job_id
+            or self.heavy_lease["holder_worker_id"] != worker_id
+            or self.heavy_lease["fencing_token"] != token
+        ):
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_STALE_FENCING_TOKEN"}
+            )
+        lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+        self.heavy_lease["lease_expires_at"] = lease_exp
+        base = self._rpc_worker_heartbeat_job(p)
+        if base.error is None and isinstance(base.data, dict):
+            base.data["fencing_token"] = token
+            base.data["lease_expires_at"] = lease_exp
+        return base
+
+    def _rpc_worker_complete_render_job(self, p: dict[str, Any]) -> _FakeResponse:
+        job_id = p.get("p_job_id")
+        worker_id = p.get("p_worker_id")
+        token = p.get("p_fencing_token")
+        if (
+            self.heavy_lease["status"] != "leased"
+            or self.heavy_lease["holder_job_id"] != job_id
+            or self.heavy_lease["holder_worker_id"] != worker_id
+            or self.heavy_lease["fencing_token"] != token
+        ):
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_STALE_FENCING_TOKEN"}
+            )
+        resp = self._rpc_worker_complete_job(p)
+        if resp.error is None:
+            self.heavy_lease.update(
+                {
+                    "status": "free",
+                    "holder_worker_id": None,
+                    "holder_job_id": None,
+                    "lease_expires_at": None,
+                }
+            )
+        return resp
+
+    def _rpc_worker_fail_heavy_job(self, p: dict[str, Any]) -> _FakeResponse:
+        job_id = p.get("p_job_id")
+        worker_id = p.get("p_worker_id")
+        token = p.get("p_fencing_token")
+        if (
+            self.heavy_lease["status"] != "leased"
+            or self.heavy_lease["holder_job_id"] != job_id
+            or self.heavy_lease["holder_worker_id"] != worker_id
+            or self.heavy_lease["fencing_token"] != token
+        ):
+            return _FakeResponse(
+                error={"code": "P0409", "message": "CONFLICT_STALE_FENCING_TOKEN"}
+            )
+        resp = self._rpc_worker_fail_job(p)
+        if resp.error is None:
+            self.heavy_lease.update(
+                {
+                    "status": "free",
+                    "holder_worker_id": None,
+                    "holder_job_id": None,
+                    "lease_expires_at": None,
+                }
+            )
+        return resp
+
+    def _rpc_worker_report_quarantine(self, p: dict[str, Any]) -> _FakeResponse:
+        if self.heavy_lease["status"] != "quarantined":
+            self.heavy_lease["quarantine_epoch"] += 1
+            self.heavy_lease["quarantine_id"] = p.get("p_quarantine_id")
+            self.heavy_lease["status"] = "quarantined"
+            self.heavy_lease["holder_job_id"] = None
+            self.heavy_lease["holder_worker_id"] = None
+        return _FakeResponse(
+            data={
+                "active_quarantine_id": self.heavy_lease["quarantine_id"],
+                "active_quarantine_epoch": self.heavy_lease["quarantine_epoch"],
+            }
+        )
+
+    def _rpc_worker_get_job_finalization_status(self, p: dict[str, Any]) -> _FakeResponse:
+        return _FakeResponse(data={"status": "not_found_or_mismatch"})
 
     def _rpc_worker_heartbeat_job(self, p: dict[str, Any]) -> _FakeResponse:
         job_id = p.get("p_job_id")
@@ -457,6 +617,7 @@ def _make_config(temp_root: Path, **overrides: Any) -> WorkerConfig:
         "stale_recovery_interval_sec": 60.0,
         "job_types": ("audio", "render", "yt_dlp"),
         "temp_root": temp_root,
+        "state_dir": temp_root / "_state",
     }
     base.update(overrides)
     return WorkerConfig(**base)

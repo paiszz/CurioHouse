@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -224,10 +225,12 @@ class _FakeSupabase:
                 return _FakeResponse(
                     data={"requeued_count": 0, "failed_count": 0, "recovered_job_ids": []}
                 )
-            if fn_name == "worker_claim_next_job":
+            if fn_name in {"worker_claim_next_job", "worker_claim_heavy_job"}:
                 if self.job_claimed:
                     return _FakeResponse(data=None)
                 self.job_claimed = True
+                ttl = int(params.get("p_lease_ttl_seconds") or 90)
+                lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
                 return _FakeResponse(
                     data={
                         "id": JOB_ID,
@@ -241,11 +244,23 @@ class _FakeSupabase:
                         "heartbeat_at": "2026-11-29T12:00:00Z",
                         "attempts": 1,
                         "max_attempts": 3,
+                        "fencing_token": 1,
+                        "lease_expires_at": lease_exp,
                     }
                 )
-            if fn_name == "worker_heartbeat_job":
+            if fn_name == "worker_claim_light_job":
+                return _FakeResponse(data=None)
+            if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
+                ttl = int(params.get("p_lease_ttl_seconds") or 90)
+                lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
                 return _FakeResponse(
-                    data={"job_id": JOB_ID, "status": "running", "locked_by": params["p_worker_id"]}
+                    data={
+                        "job_id": JOB_ID,
+                        "status": "running",
+                        "locked_by": params["p_worker_id"],
+                        "fencing_token": params.get("p_fencing_token", 1),
+                        "lease_expires_at": lease_exp,
+                    }
                 )
             if fn_name == "worker_complete_render_job":
                 if self.render_finalize_exception is not None:
@@ -272,11 +287,20 @@ class _FakeSupabase:
                 raise AssertionError(
                     "worker_complete_job MUST NOT be called for render jobs!"
                 )
-            if fn_name == "worker_fail_job":
+            if fn_name in {"worker_fail_job", "worker_fail_heavy_job"}:
                 self.fail_calls.append(dict(params))
                 next_status = "queued" if params.get("p_retryable") else "failed"
                 self.job_status = next_status
                 return _FakeResponse(data={"job_id": JOB_ID, "status": next_status})
+            if fn_name == "worker_report_quarantine":
+                return _FakeResponse(
+                    data={
+                        "active_quarantine_id": params.get("p_quarantine_id"),
+                        "active_quarantine_epoch": 1,
+                    }
+                )
+            if fn_name == "worker_get_job_finalization_status":
+                return _FakeResponse(data={"status": "not_found_or_mismatch"})
             raise AssertionError(f"Unexpected RPC: {fn_name}")
 
         return _FakeRpcCall(_run)
@@ -387,6 +411,7 @@ def _make_config(temp_root: Path, **overrides: Any) -> WorkerConfig:
         render_timeout_sec=90,
         render_concurrency=1,
         temp_root=temp_root,
+        state_dir=temp_root / "_state",
         video_dir=REAL_VIDEO_DIR,
         assets_dir=REAL_ASSETS_DIR,
     )
@@ -754,13 +779,20 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             orig_rpc = fake_sb.rpc
 
             def _ordered_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                if fn_name == "worker_heartbeat_job":
+                if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                     def _hb() -> _FakeResponse:
                         order.append("hb_start")
                         hb_started.set()
                         hb_allow_finish.wait(timeout=2.0)
                         order.append("hb_end")
-                        return _FakeResponse(data={"job_id": JOB_ID, "status": "running"})
+                        lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=90)).isoformat()
+                        return _FakeResponse(
+                            data={
+                                "job_id": JOB_ID,
+                                "status": "running",
+                                "lease_expires_at": lease_exp,
+                            }
+                        )
                     return _FakeRpcCall(_hb)
                 if fn_name == "worker_complete_render_job":
                     order.append("complete_render_job")
@@ -796,7 +828,7 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             orig_rpc = fake_sb.rpc
 
             def _hung_hb_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                if fn_name == "worker_heartbeat_job":
+                if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                     def _hung() -> _FakeResponse:
                         hb_entered_hung.set()
                         hb_unblock_cleanup.wait(timeout=5.0)
@@ -839,7 +871,7 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             orig_rpc = fake_sb.rpc
 
             def _lost_hb_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                if fn_name == "worker_heartbeat_job":
+                if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                     def _lost() -> _FakeResponse:
                         hb_entered_lost.set()
                         hb_release_lost.wait(timeout=2.0)
@@ -889,7 +921,9 @@ class EkkoRenderHandlerTests(unittest.TestCase):
                                 data={"requeued_count": 0, "failed_count": 0, "recovered_job_ids": []}
                             )
                         )
-                    if fn_name == "worker_claim_next_job":
+                    if fn_name == "worker_claim_heavy_job":
+                        return _FakeRpcCall(lambda: _FakeResponse(data=None))
+                    if fn_name in {"worker_claim_next_job", "worker_claim_light_job"}:
                         if self.claimed:
                             return _FakeRpcCall(lambda: _FakeResponse(data=None))
                         self.claimed = True
@@ -942,15 +976,22 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             orig_rpc = fake_sb.rpc
 
             def _ordered_fail_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                if fn_name == "worker_heartbeat_job":
+                if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                     def _hb() -> _FakeResponse:
                         order.append("hb_start")
                         hb_started.set()
                         hb_release.wait(timeout=2.0)
                         order.append("hb_end")
-                        return _FakeResponse(data={"job_id": JOB_ID, "status": "running"})
+                        lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=90)).isoformat()
+                        return _FakeResponse(
+                            data={
+                                "job_id": JOB_ID,
+                                "status": "running",
+                                "lease_expires_at": lease_exp,
+                            }
+                        )
                     return _FakeRpcCall(_hb)
-                if fn_name == "worker_fail_job":
+                if fn_name in {"worker_fail_job", "worker_fail_heavy_job"}:
                     order.append("fail_job")
                 return orig_rpc(fn_name, params)
 
@@ -988,7 +1029,7 @@ class EkkoRenderHandlerTests(unittest.TestCase):
                     orig_rpc = fake_sb.rpc
 
                     def _hung_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                        if fn_name == "worker_heartbeat_job":
+                        if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                             def _hung() -> _FakeResponse:
                                 hb_entered.set()
                                 hb_unblock.wait(timeout=5.0)
@@ -1422,7 +1463,7 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             orig_rpc = fake_sb.rpc
 
             def _hung_hb_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                if fn_name == "worker_heartbeat_job":
+                if fn_name in {"worker_heartbeat_job", "worker_heartbeat_heavy_job"}:
                     def _hung() -> _FakeResponse:
                         hb_entered.set()
                         hb_unblock.wait(timeout=5.0)
@@ -1464,7 +1505,7 @@ class EkkoRenderHandlerTests(unittest.TestCase):
             orig_rpc = fake_sb.rpc
 
             def _failing_fail_rpc(fn_name: str, params: dict[str, Any]) -> _FakeRpcCall:
-                if fn_name == "worker_fail_job":
+                if fn_name in {"worker_fail_job", "worker_fail_heavy_job"}:
                     return _FakeRpcCall(
                         lambda: _FakeResponse(error={"code": "08006", "message": "db_down"})
                     )
