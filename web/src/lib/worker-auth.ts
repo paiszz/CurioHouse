@@ -44,11 +44,20 @@ export type WorkerApiErrorCode =
   | "CONFLICT_RESOURCE_QUARANTINED"
   | "CONFLICT_ALREADY_CLEARED_QUARANTINE_ID"
   | "CONFLICT_ALREADY_FINALIZED"
+  | "CONFLICT_PROCESS_STOP_CONFIRMATION_REQUIRED"
+  | "CONFLICT_DUPLICATE_IDEAS"
+  | "CONFLICT_QUARANTINE_MISMATCH"
+  | "CONFLICT_RUNNING_HEAVY_JOB_EXISTS"
+  | "CONFLICT_INVALID_AI_TEXT_STATUS"
+  | "CONFLICT_DUPLICATE_ACTIVE_JOB"
   | "CONFLICT_USE_HEAVY_CLAIM_RPC"
   | "CONFLICT_USE_HEAVY_HEARTBEAT_RPC"
   | "CONFLICT_USE_HEAVY_COMPLETE_RPC"
   | "CONFLICT_USE_HEAVY_FAIL_RPC"
   | "VALIDATION_FAILED"
+  | "PAYLOAD_TOO_LARGE"
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "RATE_LIMITED"
   | "NOT_IMPLEMENTED"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
@@ -372,11 +381,144 @@ const KNOWN_P0409_CONFLICT_CODES = new Set<WorkerApiErrorCode>([
   "CONFLICT_RESOURCE_QUARANTINED",
   "CONFLICT_ALREADY_CLEARED_QUARANTINE_ID",
   "CONFLICT_ALREADY_FINALIZED",
+  "CONFLICT_PROCESS_STOP_CONFIRMATION_REQUIRED",
+  "CONFLICT_DUPLICATE_IDEAS",
+  "CONFLICT_QUARANTINE_MISMATCH",
+  "CONFLICT_RUNNING_HEAVY_JOB_EXISTS",
+  "CONFLICT_INVALID_AI_TEXT_STATUS",
+  "CONFLICT_DUPLICATE_ACTIVE_JOB",
   "CONFLICT_USE_HEAVY_CLAIM_RPC",
   "CONFLICT_USE_HEAVY_HEARTBEAT_RPC",
   "CONFLICT_USE_HEAVY_COMPLETE_RPC",
   "CONFLICT_USE_HEAVY_FAIL_RPC",
 ]);
+
+/**
+ * Safely parses a JSON request body with mandatory `Content-Type: application/json`
+ * enforcement and strict UTF-8 byte size cap.
+ */
+export async function parseBoundedJsonBody(
+  request: {
+    headers: Headers;
+    text?: () => Promise<string>;
+    json: () => Promise<unknown>;
+  },
+  maxBytes: number
+): Promise<
+  | { ok: true; body: unknown }
+  | { ok: false; response: NextResponse }
+> {
+  const contentType = request.headers.get("content-type");
+  const normalizedType =
+    contentType !== null
+      ? (contentType.split(";")[0]?.trim().toLowerCase() ?? "")
+      : "";
+  if (normalizedType !== "application/json") {
+    return {
+      ok: false,
+      response: workerJsonErrorResponse(
+        415,
+        "UNSUPPORTED_MEDIA_TYPE",
+        "Content-Type permintaan wajib application/json."
+      ),
+    };
+  }
+
+  const contentLengthRaw = request.headers.get("content-length");
+  if (contentLengthRaw !== null) {
+    const contentLength = Number(contentLengthRaw);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      return {
+        ok: false,
+        response: workerJsonErrorResponse(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          "Ukuran payload permintaan melebihi batas maksimum."
+        ),
+      };
+    }
+  }
+
+  if (typeof request.text === "function") {
+    let rawText: string;
+    try {
+      rawText = await request.text();
+    } catch {
+      return {
+        ok: false,
+        response: workerJsonErrorResponse(
+          400,
+          "BAD_REQUEST",
+          "Format JSON permintaan tidak valid."
+        ),
+      };
+    }
+
+    if (Buffer.byteLength(rawText, "utf8") > maxBytes) {
+      return {
+        ok: false,
+        response: workerJsonErrorResponse(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          "Ukuran payload permintaan melebihi batas maksimum."
+        ),
+      };
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      return { ok: true, body: parsed };
+    } catch {
+      return {
+        ok: false,
+        response: workerJsonErrorResponse(
+          400,
+          "BAD_REQUEST",
+          "Format JSON permintaan tidak valid."
+        ),
+      };
+    }
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return {
+      ok: false,
+      response: workerJsonErrorResponse(
+        400,
+        "BAD_REQUEST",
+        "Format JSON permintaan tidak valid."
+      ),
+    };
+  }
+
+  try {
+    const serialized = JSON.stringify(body);
+    if (serialized && Buffer.byteLength(serialized, "utf8") > maxBytes) {
+      return {
+        ok: false,
+        response: workerJsonErrorResponse(
+          413,
+          "PAYLOAD_TOO_LARGE",
+          "Ukuran payload permintaan melebihi batas maksimum."
+        ),
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      response: workerJsonErrorResponse(
+        400,
+        "BAD_REQUEST",
+        "Format JSON permintaan tidak valid."
+      ),
+    };
+  }
+
+  return { ok: true, body };
+}
 
 /**
  * Maps PostgreSQL SQLSTATE + allowlisted Migration 006 reason tokens into

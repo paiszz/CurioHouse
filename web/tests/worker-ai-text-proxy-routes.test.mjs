@@ -88,6 +88,7 @@ const QUARANTINE_ID = "33333333-3333-4333-8333-333333333333";
 
 function makeRouteHarness({
   rpcImpl = async () => ({ data: null, error: null }),
+  fromImpl = null,
   hasDbEnv = true,
 } = {}) {
   const rpcCalls = [];
@@ -99,6 +100,37 @@ function makeRouteHarness({
       secretKeySource: hasDbEnv ? "SUPABASE_SECRET_KEY" : "none",
     }),
     createSupabaseAdminClient: () => ({
+      from: (table) => {
+        if (fromImpl) {
+          return fromImpl(table);
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: JOB_ID,
+                  job_type: "ai_text",
+                  payload_json: { agent_id: "nolan" },
+                  config_snapshot_json: {
+                    agent_id: "nolan",
+                    channel_slug: "distriklol",
+                    validation_options: {
+                      existingIdeaTitles: [],
+                      hasProvidedSource: false,
+                    },
+                    domain_context: {
+                      channel_slug: "distriklol",
+                      has_provided_source: false,
+                    },
+                  },
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      },
       rpc: async (fnName, params) => {
         rpcCalls.push({ fnName, params });
         return rpcImpl(fnName, params);
@@ -126,8 +158,15 @@ function makeRouteHarness({
   };
 }
 
-function makeJsonReq(pathname, body, { authorization, cookie, malformedJson = false } = {}) {
+function makeJsonReq(
+  pathname,
+  body,
+  { authorization, cookie, contentType = "application/json", malformedJson = false } = {}
+) {
   const headers = new Headers();
+  if (contentType !== null) {
+    headers.set("content-type", contentType);
+  }
   if (authorization !== undefined) {
     headers.set("authorization", authorization);
   }
@@ -398,7 +437,7 @@ async function run() {
   // -------------------------------------------------------------------------
   // 4. POST /api/worker/ai-text/complete
   // -------------------------------------------------------------------------
-  await test("4. complete: rejects process_confirmed_stopped=false (409), invalid args (400), and fails closed (501) on atomic domain blocker", async () => {
+  await test("4. complete: rejects process_confirmed_stopped=false (409), invalid args (400), invalid output (400), and calls worker_complete_ai_text_job_atomic", async () => {
     await withWorkerToken(VALID_TOKEN, async () => {
       const h = makeRouteHarness();
 
@@ -417,7 +456,7 @@ async function run() {
         )
       );
       assert.equal(resUnstopped.status, 409);
-      assert.equal((await resUnstopped.json()).code, "CONFLICT");
+      assert.equal((await resUnstopped.json()).code, "CONFLICT_PROCESS_STOP_CONFIRMATION_REQUIRED");
 
       // Invalid provider -> 400
       const resBadProv = await h.completeRoute.POST(
@@ -436,8 +475,8 @@ async function run() {
       );
       assert.equal(resBadProv.status, 400);
 
-      // Valid payload -> honest 501 NOT_IMPLEMENTED (never fakes atomic domain persistence)
-      const resBlocker = await h.completeRoute.POST(
+      // Invalid agent output -> 400 VALIDATION_FAILED (zero RPC call)
+      const resInvalidOutput = await h.completeRoute.POST(
         makeJsonReq(
           "/api/worker/ai-text/complete",
           {
@@ -451,11 +490,63 @@ async function run() {
           { authorization: `Bearer ${VALID_TOKEN}` }
         )
       );
-      assert.equal(resBlocker.status, 501);
-      const blockerBody = await resBlocker.json();
-      assert.equal(blockerBody.ok, false);
-      assert.equal(blockerBody.code, "NOT_IMPLEMENTED");
+      assert.equal(resInvalidOutput.status, 400);
+      assert.equal((await resInvalidOutput.json()).code, "VALIDATION_FAILED");
       assert.equal(h.rpcCalls.length, 0);
+
+      // Valid Nolan output -> calls Migration 007 worker_complete_ai_text_job_atomic
+      const hAtomic = makeRouteHarness({
+        rpcImpl: async (fnName, params) => ({
+          data: {
+            job_id: params.p_job_id,
+            episode_id: EPISODE_ID,
+            job_type: "ai_text",
+            agent_id: "nolan",
+            status: "completed",
+            episode_status: "researching",
+            ideas_inserted: 3,
+            fencing_token: params.p_fencing_token,
+            provider_used: params.p_provider_used,
+            resource_status: "free",
+            idempotent_replay: false,
+          },
+          error: null,
+        }),
+      });
+      const validNolanIdeas = [1, 2, 3].map((i) => ({
+        title: `Ide Absurd ${i}`,
+        summary: `Ringkasan ide ${i}`,
+        sourceReference: null,
+        relevanceReason: "Cocok dengan Distriklol",
+        duplicateCheck: {
+          normalizedTitle: `ide absurd ${i}`,
+          isPotentialDuplicate: false,
+          matchedExistingTitle: null,
+          duplicateReason: null,
+        },
+      }));
+      const resOk = await hAtomic.completeRoute.POST(
+        makeJsonReq(
+          "/api/worker/ai-text/complete",
+          {
+            job_id: JOB_ID,
+            worker_id: "worker-1",
+            fencing_token: 7,
+            result_json: { agent_id: "nolan", output: { ideas: validNolanIdeas } },
+            process_confirmed_stopped: true,
+            provider_used: "antigravity_cli",
+          },
+          { authorization: `Bearer ${VALID_TOKEN}` }
+        )
+      );
+      assert.equal(resOk.status, 200);
+      const okBody = await resOk.json();
+      assert.equal(okBody.ok, true);
+      assert.equal(okBody.status, "completed");
+      assert.equal(okBody.ideas_inserted, 3);
+      assert.equal(hAtomic.rpcCalls.length, 1);
+      assert.equal(hAtomic.rpcCalls[0].fnName, "worker_complete_ai_text_job_atomic");
+      assert.equal(hAtomic.rpcCalls[0].params.p_process_confirmed_stopped, true);
     });
   });
 
@@ -693,9 +784,22 @@ async function run() {
   // -------------------------------------------------------------------------
   // 8. POST /api/worker/presence
   // -------------------------------------------------------------------------
-  await test("8. presence: validates input strictly and returns honest 501 NOT_IMPLEMENTED (never fakes persistence)", async () => {
+  await test("8. presence: validates input strictly and calls Migration 007 worker_report_presence", async () => {
     await withWorkerToken(VALID_TOKEN, async () => {
-      const h = makeRouteHarness();
+      const h = makeRouteHarness({
+        rpcImpl: async (_fn, params) => ({
+          data: {
+            worker_id: params.p_worker_id,
+            reported_status: params.p_status,
+            effective_status: params.p_status,
+            is_online: params.p_status !== "offline",
+            quarantined: params.p_quarantined,
+            last_seen_at: "2026-12-12T12:00:00Z",
+            offline_threshold_seconds: 90,
+          },
+          error: null,
+        }),
+      });
 
       const resBad = await h.presenceRoute.POST(
         makeJsonReq(
@@ -713,11 +817,18 @@ async function run() {
           { authorization: `Bearer ${VALID_TOKEN}` }
         )
       );
-      assert.equal(resValid.status, 501);
+      assert.equal(resValid.status, 200);
       const body = await resValid.json();
-      assert.equal(body.ok, false);
-      assert.equal(body.code, "NOT_IMPLEMENTED");
-      assert.equal(h.rpcCalls.length, 0);
+      assert.equal(body.ok, true);
+      assert.equal(body.worker_id, "worker-1");
+      assert.equal(body.offline_threshold_seconds, 90);
+      assert.equal(h.rpcCalls.length, 1);
+      assert.equal(h.rpcCalls[0].fnName, "worker_report_presence");
+      assert.deepEqual(h.rpcCalls[0].params, {
+        p_worker_id: "worker-1",
+        p_status: "online",
+        p_quarantined: false,
+      });
     });
   });
 
