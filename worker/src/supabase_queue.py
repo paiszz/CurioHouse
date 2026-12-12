@@ -9,13 +9,6 @@ Aligns Python Worker RPC invocations with Migration 006 (`20261205000100`):
 - Quarantine & finalization lookup RPCs: `worker_report_quarantine`,
   `worker_get_job_finalization_status`.
 - Operator/recovery RPCs: `worker_cancel_job`, `worker_recover_stale_jobs`.
-
-NOTE (Milestone 3.5B.2 Option 1 compatibility shim):
-- `complete_render_job(...)` (5-arg) is retained ONLY as a deprecated temporary
-  interface shim for the legacy `WorkerPoller` and Milestone 2.3/3.4 Ekko offline
-  tests until Phase 3.5B.4. It is NOT compatible with a Migration 006 database
-  (which dropped the 5-arg overload). All Migration 006 render callers MUST use
-  `complete_render_job_fenced(...)`.
 """
 
 from __future__ import annotations
@@ -551,63 +544,4 @@ class WorkerQueueClient:
             "worker_recover_stale_jobs",
             {"p_lease_timeout_seconds": int(lease_timeout_seconds)},
         )
-        return dict(data) if isinstance(data, Mapping) else {}
-
-    # ------------------------------------------------------------------
-    # DEPRECATED Legacy Compatibility Shim (Removed in Phase 3.5B.4)
-    # ------------------------------------------------------------------
-
-    def complete_render_job(
-        self,
-        job_id: str,
-        worker_id: str,
-        video_url: str,
-        result_json: dict[str, Any] | None = None,
-        log_line: str | None = None,
-    ) -> dict[str, Any]:
-        """DEPRECATED 5-arg shim retained ONLY for legacy Poller/Ekko offline tests until 3.5B.4.
-
-        WARNING: NOT compatible with a Migration 006 database (the 5-arg overload was
-        dropped in Migration 006). Use `complete_render_job_fenced(...)` for Migration 006.
-        """
-        params: dict[str, Any] = {
-            "p_job_id": job_id,
-            "p_worker_id": worker_id,
-            "p_video_url": video_url,
-            "p_result_json": result_json if result_json is not None else {},
-        }
-        if log_line is not None:
-            params["p_log_line"] = log_line[:500]
-
-        try:
-            response = self._client.rpc("worker_complete_render_job", params).execute()
-        except Exception as exc:
-            code, msg = _extract_error_details(exc)
-            mapped = _map_rpc_error("worker_complete_render_job", code, msg, exc=exc)
-            if isinstance(mapped, (LeaseLostError, PermanentJobError, ResourceQuarantinedError, FinalizationConflictError)):
-                raise mapped from exc
-            raise RetryableJobError(
-                f"RPC worker_complete_render_job failed ({code or type(exc).__name__})."
-            ) from exc
-
-        error = getattr(response, "error", None)
-        if error:
-            code = str(
-                getattr(error, "code", None)
-                or (error.get("code") if isinstance(error, Mapping) else "")
-                or ""
-            ).upper()
-            msg = str(
-                getattr(error, "message", None)
-                or (error.get("message") if isinstance(error, Mapping) else "")
-                or ""
-            )
-            mapped = _map_rpc_error("worker_complete_render_job", code, msg)
-            if isinstance(mapped, (LeaseLostError, PermanentJobError, ResourceQuarantinedError, FinalizationConflictError)):
-                raise mapped
-            raise RetryableJobError(
-                f"RPC worker_complete_render_job returned error ({code or 'DB_ERROR'})."
-            )
-
-        data = getattr(response, "data", None)
         return dict(data) if isinstance(data, Mapping) else {}

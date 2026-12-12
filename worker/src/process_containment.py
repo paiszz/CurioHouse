@@ -391,14 +391,16 @@ class WindowsJobObjectContainment:
             _LOGGER.warning("QueryInformationJobObject failed (%s)", type(exc).__name__)
             return None
 
-    def terminate_and_close(self) -> bool:
-        """Terminates all processes in the Job Object, waits until `ActiveProcesses == 0`,
-        and always closes the Job Object handle.
+    def terminate_and_verify(self) -> bool:
+        """Calls `TerminateJobObject` and polls `QueryInformationJobObject` until `ActiveProcesses == 0`.
+
+        Keeps `self._handle` OPEN so callers can re-query `query_active_processes()` or
+        decide explicitly when to close the Job Object handle. Never claims termination
+        succeeded solely because `TerminateJobObject` returned non-zero.
         """
         if self._handle is None:
             return False
         handle = self._handle
-        self._handle = None
         k32 = _get_kernel32()
         try:
             ok = bool(k32.TerminateJobObject(ctypes.c_void_p(handle), 1))
@@ -424,11 +426,33 @@ class WindowsJobObjectContainment:
         except Exception as exc:
             _LOGGER.warning("TerminateJobObject failed (%s)", type(exc).__name__)
             return False
+
+    def terminate_and_close(self) -> bool:
+        """Terminates all processes in the Job Object, verifies `ActiveProcesses == 0`,
+        then closes the Job Object handle.
+
+        Explicit `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` lifecycle:
+        1. Runs `terminate_and_verify()` while keeping the handle open for accounting queries.
+        2. If `ActiveProcesses == 0` is confirmed, closes the handle and returns `True`.
+        3. If `ActiveProcesses == 0` is NOT confirmed before timeout, explicitly closes the
+           handle as the final `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` kernel termination trigger,
+           logs a warning, and STILL returns `False` (fail-closed — caller MUST treat
+           termination as unverified, raise `ProcessTerminationError`, enter quarantine,
+           and NOT release `WindowsNamedMutex`).
+        """
+        if self._handle is None:
+            return False
+        confirmed_zero = False
+        try:
+            confirmed_zero = self.terminate_and_verify()
+            if not confirmed_zero:
+                _LOGGER.warning(
+                    "Job Object ActiveProcesses == 0 NOT confirmed before timeout; "
+                    "closing handle as final JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE trigger and returning False (fail-closed)."
+                )
+            return confirmed_zero
         finally:
-            try:
-                k32.CloseHandle(ctypes.c_void_p(handle))
-            except Exception:
-                pass
+            self.close()
 
     def close(self) -> None:
         if self._handle is None:
