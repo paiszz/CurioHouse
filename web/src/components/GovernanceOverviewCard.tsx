@@ -26,6 +26,10 @@ export interface CeoGovernanceActionProps {
   isClearingQuarantine: boolean;
   clearQuarantineFeedback: CeoGovernanceFeedback | null;
   onOpenClearQuarantine: () => void;
+  isRunningManualFallback?: boolean;
+  runningManualFallbackJobId?: string | null;
+  manualFallbackFeedback?: CeoGovernanceFeedback | null;
+  onOpenManualFallback?: (jobId: string) => void;
 }
 
 interface GovernanceOverviewCardProps {
@@ -465,6 +469,132 @@ export function GovernanceOverviewCard({
               }`}
             >
               {ceoActions.enqueueFeedback.message}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* CEO Action: Manual 3-Tier Fallback (Bos tab ONLY) */}
+      {ceoActions ? (
+        <div
+          data-testid="ceo-manual-fallback-card"
+          className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <p className="ch-font-display text-[9px] text-[var(--ch-approval-yellow)]">
+              MANUAL 3-TIER FALLBACK (CEO)
+            </p>
+            <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]">
+              Gemini → Groq → OpenRouter
+            </span>
+          </div>
+
+          {(() => {
+            const scopedJobs = ceoActions.activeEpisodeId
+              ? (governance.aiTextJobsByEpisode[ceoActions.activeEpisodeId] ?? [])
+              : governance.aiTextJobs;
+            const relevantJobs = scopedJobs.filter(
+              (job) =>
+                job.status === "failed" ||
+                job.fallbackAttempts.length > 0 ||
+                job.fallbackCount > 0
+            );
+
+            if (relevantJobs.length === 0) {
+              return (
+                <p
+                  data-testid="ceo-manual-fallback-empty"
+                  className="text-[11px] text-[var(--ch-channel-text-muted)] leading-relaxed"
+                >
+                  Belum ada pekerjaan AI Text gagal yang memerlukan manual
+                  3-Tier fallback pada episode aktif.
+                </p>
+              );
+            }
+
+            return (
+              <div className="space-y-2">
+                {relevantJobs.slice(0, 4).map((job) => {
+                  const latest = job.latestFallbackAttempt;
+                  const isThisJobRunning =
+                    ceoActions.isRunningManualFallback === true &&
+                    ceoActions.runningManualFallbackJobId === job.id;
+                  const canOpenModal =
+                    job.canTriggerManualFallback &&
+                    Boolean(ceoActions.onOpenManualFallback) &&
+                    !ceoActions.isRunningManualFallback;
+
+                  return (
+                    <div
+                      key={job.id}
+                      data-testid={`ceo-fallback-job-${job.id}`}
+                      className="rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] p-2.5 space-y-1.5 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span
+                          className="ch-font-meta font-semibold text-[var(--ch-channel-text)]"
+                          title={job.id}
+                        >
+                          {formatCompactId(job.id)} · {job.agentId}
+                        </span>
+                        <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text)]">
+                          Fallback {job.fallbackCount}/
+                          {fallbackPolicy.maxAttemptsPerJob}
+                        </span>
+                      </div>
+
+                      {latest ? (
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--ch-channel-text-muted)]">
+                          <span>
+                            Attempt #{latest.attemptNumber}:{" "}
+                            <span className="ch-font-meta text-[var(--ch-channel-text)]">
+                              {latest.status}
+                            </span>
+                          </span>
+                          {latest.status === "draining" && latest.drainUntil ? (
+                            <span className="ch-font-meta text-[var(--ch-approval-yellow)]">
+                              Drain s.d. {formatIsoTimestamp(latest.drainUntil)}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {!job.canTriggerManualFallback &&
+                      job.fallbackIneligibleReason ? (
+                        <p className="text-[10px] text-[var(--ch-channel-text-muted)] leading-relaxed">
+                          {job.fallbackIneligibleReason}
+                        </p>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        data-testid={`ceo-open-manual-fallback-btn-${job.id}`}
+                        disabled={!canOpenModal}
+                        onClick={() => ceoActions.onOpenManualFallback?.(job.id)}
+                        className="ch-btn min-h-[34px] w-full bg-[var(--ch-approval-yellow)] text-[#1E1F24] text-[11px] font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
+                      >
+                        {isThisJobRunning
+                          ? "Menjalankan Manual Fallback..."
+                          : "Manual 3-Tier Fallback (Persetujuan CEO)"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+
+          {ceoActions.manualFallbackFeedback ? (
+            <div
+              role="status"
+              data-testid="ceo-manual-fallback-feedback"
+              className={`rounded-[var(--ch-radius-xs)] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                ceoActions.manualFallbackFeedback.tone === "success"
+                  ? "border-[var(--ch-success-green)]/60 bg-[var(--ch-success-green)]/14 text-[var(--ch-channel-text)]"
+                  : "border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 text-[var(--ch-channel-text)]"
+              }`}
+            >
+              {ceoActions.manualFallbackFeedback.message}
             </div>
           ) : null}
         </div>

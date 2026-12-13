@@ -719,3 +719,182 @@ export async function recoverStaleFallbackAttempts(
     };
   }
 }
+
+export type FallbackIdempotencyKeyStore = Record<string, string>;
+
+export interface ReconcilableFallbackAttempt {
+  attemptNumber: number;
+  status: string;
+}
+
+export interface ReconcilableAiTextJob {
+  id: string;
+  status: string;
+  fallbackCount: number;
+  fallbackAttempts?: readonly ReconcilableFallbackAttempt[];
+}
+
+const ACTIVE_OR_DRAINING_ATTEMPT_STATUSES = new Set([
+  "claimed",
+  "running",
+  "draining",
+]);
+
+const TERMINAL_ATTEMPT_STATUSES = new Set(["completed", "failed"]);
+
+/**
+ * Generates an RFC 4122 UUID v4 using Web Crypto (`randomUUID` or `getRandomValues`).
+ * Never uses non-cryptographic pseudo-random generators.
+ */
+export function generateSecureUuidV4(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID();
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
+      ""
+    );
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  }
+  throw new Error(
+    "Web Crypto API tidak tersedia untuk membuat idempotency key UUID v4."
+  );
+}
+
+export function buildFallbackAttemptSlotKey(
+  jobId: string,
+  fallbackCount: number
+): string {
+  return `${jobId.trim()}:${fallbackCount}`;
+}
+
+/**
+ * Pure parent-owned idempotency key getter/creator keyed by `${jobId}:${fallbackCount}`.
+ * Keeps the exact same key across modal close/reopen, timeouts, and network errors.
+ */
+export function getOrCreateFallbackIdempotencyKey(
+  store: FallbackIdempotencyKeyStore,
+  jobId: string,
+  fallbackCount: number,
+  uuidGen: () => string = generateSecureUuidV4
+): string {
+  const cleanJobId = jobId.trim();
+  if (!cleanJobId || !Number.isInteger(fallbackCount) || fallbackCount < 0) {
+    throw new Error("Parameter slot idempotency key tidak valid.");
+  }
+  const slotKey = buildFallbackAttemptSlotKey(cleanJobId, fallbackCount);
+  const existing = store[slotKey];
+  if (typeof existing === "string" && existing.trim().length >= 8) {
+    return existing;
+  }
+  const created = uuidGen().trim();
+  if (
+    created.length < 8 ||
+    created.length > 128 ||
+    /[\u0000-\u001F\u007F]/.test(created)
+  ) {
+    throw new Error("Generator idempotency key menghasilkan nilai tidak valid.");
+  }
+  store[slotKey] = created;
+  return created;
+}
+
+/**
+ * Reconciles parent-held idempotency keys strictly against server-confirmed snapshot truth.
+ * - Never deletes `protectedSlotKey` while a request for that slot is in flight.
+ * - If a job is missing from the snapshot, preserves its key conservatively.
+ * - If `job.status === "completed"`, deletes prior slot keys (atomic completion in Migration 008).
+ * - If `job.fallbackCount > slotCount`, deletes the slot key ONLY when attempt metadata is
+ *   present, NO attempt is active/draining (`claimed`/`running`/`draining`/unknown), AND the
+ *   consumed attempt (`slotCount + 1`) is confirmed terminal (`failed` or `completed`).
+ * - Fail-safe: if attempt data is missing or incomplete, preserves the key.
+ */
+export function reconcileFallbackIdempotencyKeys(
+  store: FallbackIdempotencyKeyStore,
+  aiTextJobs: readonly ReconcilableAiTextJob[],
+  protectedSlotKey: string | null = null
+): string[] {
+  const jobsById = new Map<string, ReconcilableAiTextJob>();
+  for (const job of aiTextJobs) {
+    jobsById.set(job.id, job);
+  }
+
+  const removedSlots: string[] = [];
+  for (const slotKey of Object.keys(store)) {
+    if (protectedSlotKey && slotKey === protectedSlotKey) {
+      continue;
+    }
+
+    const sepIdx = slotKey.lastIndexOf(":");
+    if (sepIdx <= 0) continue;
+    const jobId = slotKey.slice(0, sepIdx);
+    const slotCount = Number.parseInt(slotKey.slice(sepIdx + 1), 10);
+    if (!Number.isInteger(slotCount) || slotCount < 0) continue;
+
+    const job = jobsById.get(jobId);
+    if (!job) {
+      // Missing from snapshot: preserve key conservatively
+      continue;
+    }
+
+    if (job.status === "completed") {
+      delete store[slotKey];
+      removedSlots.push(slotKey);
+      continue;
+    }
+
+    if (job.fallbackCount > slotCount) {
+      const attempts = job.fallbackAttempts;
+      if (!Array.isArray(attempts) || attempts.length === 0) {
+        // Fail-safe: attempt status unavailable/incomplete -> preserve key
+        continue;
+      }
+
+      const hasActiveOrUnknownAttempt = attempts.some(
+        (attempt) =>
+          !attempt ||
+          typeof attempt.status !== "string" ||
+          ACTIVE_OR_DRAINING_ATTEMPT_STATUSES.has(attempt.status) ||
+          !TERMINAL_ATTEMPT_STATUSES.has(attempt.status)
+      );
+      if (hasActiveOrUnknownAttempt) {
+        continue;
+      }
+
+      const consumedAttemptNumber = slotCount + 1;
+      const hasConfirmedTerminalSlotAttempt = attempts.some(
+        (attempt) =>
+          attempt.attemptNumber === consumedAttemptNumber &&
+          TERMINAL_ATTEMPT_STATUSES.has(attempt.status)
+      );
+      if (!hasConfirmedTerminalSlotAttempt) {
+        continue;
+      }
+
+      delete store[slotKey];
+      removedSlots.push(slotKey);
+    }
+  }
+
+  return removedSlots;
+}
+
+/**
+ * Verifies whether an open Manual Fallback modal is still bound to the same
+ * `(fallbackCount, eligible)` slot it was opened for.
+ */
+export function isManualFallbackModalSlotValid(
+  job:
+    | { fallbackCount: number; canTriggerManualFallback: boolean }
+    | null
+    | undefined,
+  openedSlotCount: number | null
+): boolean {
+  if (!job || openedSlotCount === null) return false;
+  return job.fallbackCount === openedSlotCount && job.canTriggerManualFallback;
+}

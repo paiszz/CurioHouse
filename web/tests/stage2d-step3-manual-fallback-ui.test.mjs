@@ -491,6 +491,439 @@ await test("7. Static security boundary: modal does not generate idempotency key
   assert.doesNotMatch(modalSrc, /createSupabaseAdminClient|createClient\(/);
   assert.doesNotMatch(actionsSrc, /createSupabaseAdminClient|createClient\(/);
   assert.doesNotMatch(actionsSrc, /SUPABASE_SECRET_KEY|WORKER_API_TOKEN/);
+  assert.doesNotMatch(actionsSrc, /Math\.random\(/);
 });
 
-console.log(`\nALL ${passed}/7 STAGE 2D SUBSTEP 3.1 TESTS PASSED`);
+// ============================================================================
+// Substep 3.2 — Idempotency Lifecycle & Parent/Governance UI Integration Tests
+// ============================================================================
+
+const { GovernanceOverviewCard } = loadTsxModule(
+  path.join(SRC_ROOT, "components", "GovernanceOverviewCard.tsx")
+);
+
+await test("8. Idempotency key lifecycle: created once per (jobId, fallbackCount), distinct across jobs, preserved on modal close/reopen/timeout/network error", async () => {
+  const store = {};
+  let seq = 0;
+  const deterministicGen = () => {
+    seq += 1;
+    return `00000000-0000-4000-8000-00000000000${seq}`;
+  };
+
+  // Same job + slot 0 -> created once
+  const k1 = actions.getOrCreateFallbackIdempotencyKey(
+    store,
+    JOB_ID,
+    0,
+    deterministicGen
+  );
+  const k1Repeat = actions.getOrCreateFallbackIdempotencyKey(
+    store,
+    JOB_ID,
+    0,
+    deterministicGen
+  );
+  assert.equal(k1, k1Repeat);
+  assert.equal(seq, 1);
+
+  // Different job -> different key
+  const OTHER_JOB_ID = "30000000-0000-4000-8000-000000000002";
+  const kOther = actions.getOrCreateFallbackIdempotencyKey(
+    store,
+    OTHER_JOB_ID,
+    0,
+    deterministicGen
+  );
+  assert.notEqual(k1, kOther);
+  assert.equal(seq, 2);
+
+  // Timeout (504) & network error (status=0) -> key MUST remain preserved & zero auto-retry
+  let timeoutCalls = 0;
+  const rTimeout = await actions.triggerManualFallback(
+    {
+      jobId: JOB_ID,
+      idempotencyKey: k1,
+      ceoFallbackApproved: true,
+      reason: "Attempt 1",
+    },
+    async () => {
+      timeoutCalls += 1;
+      return {
+        ok: false,
+        status: 504,
+        json: async () => ({
+          ok: false,
+          code: "PROVIDER_TIMEOUT",
+          error: "Timeout",
+          attempt_status: "draining",
+          drain_until: "2026-12-13T10:05:00.000Z",
+        }),
+      };
+    }
+  );
+  assert.equal(timeoutCalls, 1);
+  assert.equal(rTimeout.ok, false);
+  assert.equal(store[`${JOB_ID}:0`], k1);
+
+  let netCalls = 0;
+  const rNet = await actions.triggerManualFallback(
+    {
+      jobId: JOB_ID,
+      idempotencyKey: k1,
+      ceoFallbackApproved: true,
+      reason: "Attempt 1",
+    },
+    async () => {
+      netCalls += 1;
+      throw new Error("ECONNRESET");
+    }
+  );
+  assert.equal(netCalls, 1);
+  assert.equal(rNet.networkError, true);
+  // Reopen modal for same slot -> exact same key
+  const k1Reopen = actions.getOrCreateFallbackIdempotencyKey(
+    store,
+    JOB_ID,
+    0,
+    deterministicGen
+  );
+  assert.equal(k1Reopen, k1);
+  assert.equal(seq, 2);
+});
+
+await test("9. reconcileFallbackIdempotencyKeys preserves key when job missing or unchanged, and clears only on confirmed fallbackCount++ or completed", async () => {
+  const store = {};
+  let seq = 0;
+  const gen = () => `11111111-1111-4111-8111-11111111111${++seq}`;
+
+  const kSlot0 = actions.getOrCreateFallbackIdempotencyKey(store, JOB_ID, 0, gen);
+
+  // Job missing from snapshot -> key MUST be preserved
+  const removedMissing = actions.reconcileFallbackIdempotencyKeys(store, []);
+  assert.deepEqual(removedMissing, []);
+  assert.equal(store[`${JOB_ID}:0`], kSlot0);
+
+  // Snapshot still shows fallbackCount=0 and status=failed -> key preserved
+  const removedUnchanged = actions.reconcileFallbackIdempotencyKeys(store, [
+    { id: JOB_ID, status: "failed", fallbackCount: 0 },
+  ]);
+  assert.deepEqual(removedUnchanged, []);
+  assert.equal(store[`${JOB_ID}:0`], kSlot0);
+
+  // Snapshot confirms fallbackCount increased to 1 WITH terminal attempt -> slot 0 cleared, slot 1 gets brand new UUID
+  const removedProgressed = actions.reconcileFallbackIdempotencyKeys(store, [
+    {
+      id: JOB_ID,
+      status: "failed",
+      fallbackCount: 1,
+      fallbackAttempts: [{ attemptNumber: 1, status: "failed" }],
+    },
+  ]);
+  assert.deepEqual(removedProgressed, [`${JOB_ID}:0`]);
+  assert.equal(store[`${JOB_ID}:0`], undefined);
+
+  const kSlot1 = actions.getOrCreateFallbackIdempotencyKey(store, JOB_ID, 1, gen);
+  assert.notEqual(kSlot1, kSlot0);
+
+  // Snapshot confirms job completed -> slot 1 cleared
+  const removedCompleted = actions.reconcileFallbackIdempotencyKeys(store, [
+    { id: JOB_ID, status: "completed", fallbackCount: 2 },
+  ]);
+  assert.deepEqual(removedCompleted, [`${JOB_ID}:1`]);
+  assert.equal(Object.keys(store).length, 0);
+});
+
+await test("9A. M-32-01 Active attempt (claimed/running/draining) & protected in-flight slot preserve key even when fallbackCount > slotCount", async () => {
+  const store = {};
+  const gen = () => "22222222-2222-4222-8222-222222222222";
+  const k0 = actions.getOrCreateFallbackIdempotencyKey(store, JOB_ID, 0, gen);
+
+  for (const activeStatus of ["claimed", "running", "draining"]) {
+    const removed = actions.reconcileFallbackIdempotencyKeys(store, [
+      {
+        id: JOB_ID,
+        status: "failed",
+        fallbackCount: 1,
+        fallbackAttempts: [{ attemptNumber: 1, status: activeStatus }],
+      },
+    ]);
+    assert.deepEqual(removed, []);
+    assert.equal(store[`${JOB_ID}:0`], k0);
+  }
+
+  // Protected slot key in flight MUST NOT be evicted even if job is completed
+  const removedProtected = actions.reconcileFallbackIdempotencyKeys(
+    store,
+    [{ id: JOB_ID, status: "completed", fallbackCount: 1 }],
+    `${JOB_ID}:0`
+  );
+  assert.deepEqual(removedProtected, []);
+  assert.equal(store[`${JOB_ID}:0`], k0);
+});
+
+await test("9B. M-32-01 Incomplete/missing attempt metadata fails safe and preserves key when fallbackCount increases", async () => {
+  const store = {};
+  const gen = () => "33333333-3333-4333-8333-333333333333";
+  const k0 = actions.getOrCreateFallbackIdempotencyKey(store, JOB_ID, 0, gen);
+
+  // Undefined fallbackAttempts -> preserve key
+  assert.deepEqual(
+    actions.reconcileFallbackIdempotencyKeys(store, [
+      { id: JOB_ID, status: "failed", fallbackCount: 1 },
+    ]),
+    []
+  );
+  assert.equal(store[`${JOB_ID}:0`], k0);
+
+  // Empty fallbackAttempts -> preserve key
+  assert.deepEqual(
+    actions.reconcileFallbackIdempotencyKeys(store, [
+      { id: JOB_ID, status: "failed", fallbackCount: 1, fallbackAttempts: [] },
+    ]),
+    []
+  );
+  assert.equal(store[`${JOB_ID}:0`], k0);
+
+  // Unknown attempt status -> preserve key
+  assert.deepEqual(
+    actions.reconcileFallbackIdempotencyKeys(store, [
+      {
+        id: JOB_ID,
+        status: "failed",
+        fallbackCount: 1,
+        fallbackAttempts: [{ attemptNumber: 1, status: "unknown_state" }],
+      },
+    ]),
+    []
+  );
+  assert.equal(store[`${JOB_ID}:0`], k0);
+});
+
+await test("9C. L-32-02 UUID fallback uses crypto.getRandomValues when randomUUID unavailable and fails closed when Web Crypto missing", async () => {
+  const origCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  try {
+    // Fallback path: only getRandomValues available
+    Object.defineProperty(globalThis, "crypto", {
+      configurable: true,
+      value: {
+        getRandomValues(arr) {
+          for (let i = 0; i < arr.length; i += 1) {
+            arr[i] = (i * 17 + 5) & 0xff;
+          }
+          return arr;
+        },
+      },
+    });
+    const uuid = actions.generateSecureUuidV4();
+    assert.match(
+      uuid,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+
+    // Fail-closed when Web Crypto unavailable
+    Object.defineProperty(globalThis, "crypto", {
+      configurable: true,
+      value: undefined,
+    });
+    assert.throws(() => actions.generateSecureUuidV4(), /Web Crypto API/);
+  } finally {
+    if (origCryptoDesc) {
+      Object.defineProperty(globalThis, "crypto", origCryptoDesc);
+    }
+  }
+});
+
+await test("9D. L-32-01 Modal stale slot validation invalidates open slot 0 modal when snapshot advances to slot 1 or becomes ineligible", async () => {
+  assert.equal(
+    actions.isManualFallbackModalSlotValid(
+      { fallbackCount: 0, canTriggerManualFallback: true },
+      0
+    ),
+    true
+  );
+  // Snapshot moved to slot 1 while modal was opened for slot 0 -> invalid
+  assert.equal(
+    actions.isManualFallbackModalSlotValid(
+      { fallbackCount: 1, canTriggerManualFallback: true },
+      0
+    ),
+    false
+  );
+  // Snapshot marks job ineligible (e.g., draining/locked) -> invalid
+  assert.equal(
+    actions.isManualFallbackModalSlotValid(
+      { fallbackCount: 0, canTriggerManualFallback: false },
+      0
+    ),
+    false
+  );
+  // Job missing from snapshot -> invalid
+  assert.equal(actions.isManualFallbackModalSlotValid(null, 0), false);
+});
+
+await test("10. GovernanceOverviewCard renders CEO Manual 3-Tier Fallback section ONLY with ceoActions, enforces eligibility & double-submit disabled state, and never renders idempotency key", async () => {
+  const eligibleJob = makeJobView({
+    id: JOB_ID,
+    fallbackCount: 0,
+    canTriggerManualFallback: true,
+    fallbackIneligibleReason: null,
+  });
+  const drainingJob = makeJobView({
+    id: "30000000-0000-4000-8000-000000000009",
+    agentId: "tifa",
+    fallbackCount: 1,
+    canTriggerManualFallback: false,
+    fallbackIneligibleReason:
+      "Percobaan fallback sebelumnya masih dalam masa pendinginan (draining).",
+    latestFallbackAttempt: {
+      attemptId: ATTEMPT_ID,
+      jobId: "30000000-0000-4000-8000-000000000009",
+      episodeId: EPISODE_ID,
+      agentId: "tifa",
+      attemptNumber: 1,
+      status: "draining",
+      providerTerminationState: "unconfirmed",
+      providerUsed: "gemini",
+      leaseExpiresAt: "2026-12-13T10:02:00.000Z",
+      drainUntil: "2026-12-13T10:05:00.000Z",
+      errorCode: "provider_timeout",
+      errorMessage: "Timeout",
+      claimedAt: "2026-12-13T09:59:00.000Z",
+      startedAt: "2026-12-13T09:59:01.000Z",
+      finishedAt: null,
+      updatedAt: "2026-12-13T10:00:00.000Z",
+    },
+    fallbackAttempts: [
+      {
+        attemptId: ATTEMPT_ID,
+        jobId: "30000000-0000-4000-8000-000000000009",
+        episodeId: EPISODE_ID,
+        agentId: "tifa",
+        attemptNumber: 1,
+        status: "draining",
+        providerTerminationState: "unconfirmed",
+        providerUsed: "gemini",
+        leaseExpiresAt: "2026-12-13T10:02:00.000Z",
+        drainUntil: "2026-12-13T10:05:00.000Z",
+        errorCode: "provider_timeout",
+        errorMessage: "Timeout",
+        claimedAt: "2026-12-13T09:59:00.000Z",
+        startedAt: "2026-12-13T09:59:01.000Z",
+        finishedAt: null,
+        updatedAt: "2026-12-13T10:00:00.000Z",
+      },
+    ],
+  });
+
+  const governance = {
+    workerPresence: {
+      offlineThresholdSeconds: 90,
+      workers: [],
+      hasOnlineWorker: false,
+      onlineCount: 0,
+    },
+    heavyComputeLease: {
+      resourceKey: "heavy_compute",
+      status: "free",
+      fencingToken: 1,
+      holderWorkerId: null,
+      holderJobId: null,
+      leaseExpiresAt: null,
+      quarantineId: null,
+      quarantineEpoch: 0,
+      quarantineReason: null,
+      quarantinedAt: null,
+      updatedAt: "2026-12-13T10:00:00.000Z",
+      isQuarantined: false,
+      isLeased: false,
+    },
+    fallbackPolicy: POLICY,
+    aiTextJobs: [eligibleJob, drainingJob],
+    aiTextJobsByEpisode: { [EPISODE_ID]: [eligibleJob, drainingJob] },
+    fallbackAttempts: drainingJob.fallbackAttempts,
+  };
+
+  // Without ceoActions -> read-only, ZERO manual fallback card or buttons
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, { governance })
+  );
+  assert.doesNotMatch(readOnlyHtml, /ceo-manual-fallback-card/);
+  assert.doesNotMatch(readOnlyHtml, /<button\b/i);
+
+  // With ceoActions -> eligible job button enabled, draining job button disabled with reason & drain timestamp
+  const ceoHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: {
+        activeEpisodeId: EPISODE_ID,
+        activeEpisodeCode: "EP-005",
+        isEnqueueing: false,
+        enqueueFeedback: null,
+        onEnqueueAiText: () => {},
+        isClearingQuarantine: false,
+        clearQuarantineFeedback: null,
+        onOpenClearQuarantine: () => {},
+        isRunningManualFallback: false,
+        runningManualFallbackJobId: null,
+        manualFallbackFeedback: null,
+        onOpenManualFallback: () => {},
+      },
+    })
+  );
+  assert.match(ceoHtml, /data-testid="ceo-manual-fallback-card"/);
+  assert.match(ceoHtml, /Gemini → Groq → OpenRouter/);
+  assert.match(ceoHtml, /Fallback 0\/2/);
+  assert.match(ceoHtml, /Fallback 1\/2/);
+  assert.match(ceoHtml, /Drain s\.d\. 2026-12-13 10:05:00 UTC/);
+  assert.match(
+    ceoHtml,
+    /data-testid="ceo-open-manual-fallback-btn-30000000-0000-4000-8000-000000000009"[^>]*disabled/
+  );
+  assert.equal(ceoHtml.includes(IDEMPOTENCY_KEY), false);
+
+  // When running -> eligible button also disabled (double-submit prevention)
+  const runningHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: {
+        activeEpisodeId: EPISODE_ID,
+        activeEpisodeCode: "EP-005",
+        isEnqueueing: false,
+        enqueueFeedback: null,
+        onEnqueueAiText: () => {},
+        isClearingQuarantine: false,
+        clearQuarantineFeedback: null,
+        onOpenClearQuarantine: () => {},
+        isRunningManualFallback: true,
+        runningManualFallbackJobId: JOB_ID,
+        manualFallbackFeedback: null,
+        onOpenManualFallback: () => {},
+      },
+    })
+  );
+  assert.match(
+    runningHtml,
+    /data-testid="ceo-open-manual-fallback-btn-30000000-0000-4000-8000-000000000001"[^>]*disabled/
+  );
+  assert.match(runningHtml, /Menjalankan Manual Fallback\.\.\./);
+});
+
+await test("11. CurioHouseStudio parent wiring: uses pendingFallbackKeysRef, isRunningManualFallbackRef, snapshot reconciliation, and zero storage/DOM leak", async () => {
+  const studioSrc = fs.readFileSync(
+    path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
+    "utf8"
+  );
+  assert.match(studioSrc, /pendingFallbackKeysRef/);
+  assert.match(studioSrc, /isRunningManualFallbackRef\.current/);
+  assert.match(studioSrc, /activeFallbackSlotKeyRef/);
+  assert.match(studioSrc, /manualFallbackOpenedSlotCount/);
+  assert.match(studioSrc, /isManualFallbackModalSlotValid\(/);
+  assert.match(studioSrc, /getOrCreateFallbackIdempotencyKey\(/);
+  assert.match(studioSrc, /reconcileFallbackIdempotencyKeys\(/);
+  assert.match(studioSrc, /triggerManualFallback\(/);
+  assert.match(studioSrc, /<ManualFallbackModal/);
+  assert.doesNotMatch(studioSrc, /localStorage|sessionStorage/);
+  assert.doesNotMatch(studioSrc, /delete pendingFallbackKeysRef\.current/);
+});
+
+console.log(`\nALL ${passed}/15 STAGE 2D SUBSTEP 3.1 + 3.2 TESTS PASSED`);
