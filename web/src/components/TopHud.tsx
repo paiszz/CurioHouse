@@ -1,7 +1,10 @@
 "use client";
 
 import type { ChannelSimulationData, ChannelSlug } from "@/lib/studio-mock";
-import type { EpisodeStatusBadgeTone } from "@/lib/studio-adapter";
+import type {
+  EpisodeStatusBadgeTone,
+  StudioGovernanceView,
+} from "@/lib/studio-adapter";
 import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
 import { LogoutButton } from "@/components/LogoutButton";
 
@@ -12,6 +15,8 @@ interface TopHudProps {
   episodeStatusLabel?: string;
   episodeStatusTone?: EpisodeStatusBadgeTone;
   connectionStatus?: StreamConnectionStatus;
+  governance?: StudioGovernanceView | null;
+  onInspectGovernance?: () => void;
   onSwitchChannel: (slug: ChannelSlug) => void;
 }
 
@@ -84,9 +89,52 @@ export function TopHud({
   episodeStatusLabel,
   episodeStatusTone,
   connectionStatus = "live",
+  governance = null,
+  onInspectGovernance,
   onSwitchChannel,
 }: TopHudProps) {
   const conn = CONNECTION_INDICATOR[connectionStatus];
+  const workerPresenceBadge = (() => {
+    if (!governance) {
+      return {
+        label: "Worker: —",
+        dotColor: "var(--ch-neutral-muted)",
+        title: "Status presence Worker belum tersedia",
+      };
+    }
+    const { workers, onlineCount, offlineThresholdSeconds } =
+      governance.workerPresence;
+    if (workers.length === 0) {
+      return {
+        label: "Worker: Belum Ada",
+        dotColor: "var(--ch-neutral-muted)",
+        title: `Belum ada Worker yang melaporkan presence (threshold ${offlineThresholdSeconds}s)`,
+      };
+    }
+    const hasBusyOnline = workers.some(
+      (w) => w.isOnline && w.effectiveStatus === "busy"
+    );
+    if (hasBusyOnline) {
+      return {
+        label: "Worker: Busy",
+        dotColor: "var(--ch-accent-blue)",
+        title: `${onlineCount} worker aktif sedang bekerja (threshold ${offlineThresholdSeconds}s)`,
+      };
+    }
+    if (onlineCount > 0) {
+      return {
+        label: "Worker: Online",
+        dotColor: "var(--ch-success-green)",
+        title: `${onlineCount} worker online (threshold ${offlineThresholdSeconds}s)`,
+      };
+    }
+    return {
+      label: "Worker: Offline",
+      dotColor: "var(--ch-neutral-muted)",
+      title: `Seluruh worker offline (threshold ${offlineThresholdSeconds}s)`,
+    };
+  })();
+  const isHeavyQuarantined = governance?.heavyComputeLease.isQuarantined === true;
   const resolvedTone: EpisodeStatusBadgeTone =
     episodeStatusTone ??
     (channel.waitingApproval
@@ -178,8 +226,44 @@ export function TopHud({
         </span>
       </div>
 
-      {/* Right: Video Counter + Live Connection Status + Lock */}
-      <div className="flex items-center gap-2">
+      {/* Right: Worker Presence + Quarantine Alert + Video Counter + Live Connection Status + Lock */}
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <button
+          type="button"
+          data-testid="tophud-worker-presence"
+          onClick={onInspectGovernance}
+          title={workerPresenceBadge.title}
+          className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-[var(--ch-radius-sm)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] hover:border-[var(--ch-channel-accent)] cursor-pointer"
+        >
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: workerPresenceBadge.dotColor }}
+          />
+          <span className="ch-font-meta text-[11px] text-[var(--ch-channel-text)]">
+            {workerPresenceBadge.label}
+          </span>
+        </button>
+
+        {isHeavyQuarantined ? (
+          <button
+            type="button"
+            data-testid="tophud-quarantine-alert"
+            onClick={onInspectGovernance}
+            title={
+              governance?.heavyComputeLease.quarantineReason
+                ? `Heavy compute quarantined: ${governance.heavyComputeLease.quarantineReason}`
+                : "Heavy compute dalam status quarantine — klik untuk detail di tab Bos"
+            }
+            className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-[var(--ch-radius-sm)] bg-[var(--ch-error-red)]/18 border border-[var(--ch-error-red)]/60 text-[var(--ch-error-red)] cursor-pointer hover:brightness-105"
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: "var(--ch-error-red)" }}
+            />
+            <span className="ch-font-display text-[8px]">QUARANTINE</span>
+          </button>
+        ) : null}
+
         <div
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--ch-radius-sm)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)]"
           title="Total video selesai untuk channel aktif"

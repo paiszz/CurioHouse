@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AgentId, ChannelSlug } from "@/lib/studio-mock";
 import type { StudioSnapshotDto } from "@/lib/supabase/studio-repository";
-import { mapSnapshotToLiveChannels } from "@/lib/studio-adapter";
+import {
+  mapSnapshotToGovernanceView,
+  mapSnapshotToLiveChannels,
+} from "@/lib/studio-adapter";
 import { useStudioStream } from "@/hooks/use-studio-stream";
 import { TopHud } from "@/components/TopHud";
 import { IsometricOfficeCanvas } from "@/components/IsometricOfficeCanvas";
@@ -59,6 +62,11 @@ export function CurioHouseStudio() {
 
   const liveChannels = useMemo(
     () => (snapshot ? mapSnapshotToLiveChannels(snapshot) : null),
+    [snapshot]
+  );
+
+  const governance = useMemo(
+    () => (snapshot ? mapSnapshotToGovernanceView(snapshot) : null),
     [snapshot]
   );
 
@@ -257,6 +265,8 @@ export function CurioHouseStudio() {
           episodeStatusLabel={activeChannel.statusLabel}
           episodeStatusTone={activeChannel.statusTone}
           connectionStatus={connectionStatus}
+          governance={governance}
+          onInspectGovernance={() => handleSelectAgent("boss")}
           onSwitchChannel={(slug) => {
             setActiveSlug(slug);
           }}
@@ -299,6 +309,11 @@ export function CurioHouseStudio() {
             <InspectionPanel
               channel={activeChannel}
               selectedAgentId={selectedAgentId}
+              activeEpisodeId={activeChannel.latestEpisodeId}
+              governance={governance}
+              connectionStatus={connectionStatus}
+              streamError={error}
+              snapshotUpdatedAt={snapshot?.updatedAt ?? null}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
               onApprove={() => void handleApprove()}
@@ -320,6 +335,11 @@ export function CurioHouseStudio() {
             <InspectionPanel
               channel={activeChannel}
               selectedAgentId={selectedAgentId}
+              activeEpisodeId={activeChannel.latestEpisodeId}
+              governance={governance}
+              connectionStatus={connectionStatus}
+              streamError={error}
+              snapshotUpdatedAt={snapshot?.updatedAt ?? null}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
               onApprove={() => void handleApprove()}

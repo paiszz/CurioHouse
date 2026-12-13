@@ -7,10 +7,20 @@ import type {
   ChannelSimulationData,
 } from "@/lib/studio-mock";
 import { PixelCharacterSprite } from "@/components/PixelSprites";
+import { GovernanceOverviewCard } from "@/components/GovernanceOverviewCard";
+import { AgentAiTextJobCard } from "@/components/AgentAiTextJobCard";
+import type { StudioGovernanceView } from "@/lib/studio-adapter";
+import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
+import type { StudioAiTextAgentId } from "@/lib/supabase/studio-repository";
 
 interface InspectionPanelProps {
   channel: ChannelSimulationData;
   selectedAgentId: AgentId;
+  activeEpisodeId?: string | null;
+  governance?: StudioGovernanceView | null;
+  connectionStatus?: StreamConnectionStatus;
+  streamError?: string | null;
+  snapshotUpdatedAt?: string | null;
   isMutating?: boolean;
   onSelectAgent: (id: AgentId) => void;
   onApprove: () => void;
@@ -73,6 +83,11 @@ const STATE_BADGE_MAP: Record<
 export function InspectionPanel({
   channel,
   selectedAgentId,
+  activeEpisodeId = null,
+  governance = null,
+  connectionStatus = "live",
+  streamError = null,
+  snapshotUpdatedAt = null,
   isMutating = false,
   onSelectAgent,
   onApprove,
@@ -82,6 +97,16 @@ export function InspectionPanel({
   const [activePlatformIdx, setActivePlatformIdx] = useState(0);
   const employee = channel.employees[selectedAgentId];
   const badge = STATE_BADGE_MAP[employee.state];
+  const maxFallbackAttempts =
+    governance?.fallbackPolicy.maxAttemptsPerJob ?? 2;
+
+  function getAgentJobs(agentId: StudioAiTextAgentId) {
+    if (!governance) return [];
+    const episodeScoped = activeEpisodeId
+      ? (governance.aiTextJobsByEpisode[activeEpisodeId] ?? [])
+      : governance.aiTextJobs;
+    return episodeScoped.filter((job) => job.agentId === agentId);
+  }
 
   return (
     <aside
@@ -253,6 +278,13 @@ export function InspectionPanel({
                 </li>
               </ul>
             </div>
+
+            <GovernanceOverviewCard
+              governance={governance}
+              connectionStatus={connectionStatus}
+              error={streamError}
+              snapshotUpdatedAt={snapshotUpdatedAt}
+            />
           </div>
         ) : null}
 
@@ -291,6 +323,13 @@ export function InspectionPanel({
                 </div>
               ))
             )}
+
+            <AgentAiTextJobCard
+              agentId="nolan"
+              episodeId={activeEpisodeId}
+              jobs={getAgentJobs("nolan")}
+              maxAttemptsPerJob={maxFallbackAttempts}
+            />
           </div>
         ) : null}
 
@@ -354,6 +393,13 @@ export function InspectionPanel({
                 ))
               )}
             </div>
+
+            <AgentAiTextJobCard
+              agentId="tifa"
+              episodeId={activeEpisodeId}
+              jobs={getAgentJobs("tifa")}
+              maxAttemptsPerJob={maxFallbackAttempts}
+            />
           </div>
         ) : null}
 
@@ -392,6 +438,13 @@ export function InspectionPanel({
                 </div>
               ))
             )}
+
+            <AgentAiTextJobCard
+              agentId="rohan"
+              episodeId={activeEpisodeId}
+              jobs={getAgentJobs("rohan")}
+              maxAttemptsPerJob={maxFallbackAttempts}
+            />
           </div>
         ) : null}
 
@@ -559,6 +612,13 @@ export function InspectionPanel({
                 })()}
               </>
             )}
+
+            <AgentAiTextJobCard
+              agentId="evelyn"
+              episodeId={activeEpisodeId}
+              jobs={getAgentJobs("evelyn")}
+              maxAttemptsPerJob={maxFallbackAttempts}
+            />
           </div>
         ) : null}
       </div>

@@ -1,0 +1,357 @@
+"use client";
+
+import type { StudioGovernanceView } from "@/lib/studio-adapter";
+import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
+import type {
+  WorkerPresenceStatus,
+  WorkerResourceLeaseStatus,
+} from "@/lib/supabase/types";
+
+interface GovernanceOverviewCardProps {
+  governance: StudioGovernanceView | null;
+  connectionStatus?: StreamConnectionStatus;
+  error?: string | null;
+  snapshotUpdatedAt?: string | null;
+}
+
+const PRESENCE_BADGE: Record<
+  WorkerPresenceStatus,
+  { label: string; dot: string; bg: string; border: string }
+> = {
+  online: {
+    label: "Online",
+    dot: "var(--ch-success-green)",
+    bg: "rgba(79, 154, 106, 0.16)",
+    border: "rgba(79, 154, 106, 0.48)",
+  },
+  busy: {
+    label: "Busy",
+    dot: "var(--ch-accent-blue)",
+    bg: "rgba(78, 126, 168, 0.16)",
+    border: "rgba(78, 126, 168, 0.5)",
+  },
+  offline: {
+    label: "Offline",
+    dot: "var(--ch-neutral-muted)",
+    bg: "rgba(110, 116, 126, 0.14)",
+    border: "rgba(110, 116, 126, 0.42)",
+  },
+};
+
+const LEASE_BADGE: Record<
+  WorkerResourceLeaseStatus,
+  { label: string; dot: string; bg: string; border: string }
+> = {
+  free: {
+    label: "Free",
+    dot: "var(--ch-success-green)",
+    bg: "rgba(79, 154, 106, 0.16)",
+    border: "rgba(79, 154, 106, 0.48)",
+  },
+  leased: {
+    label: "Leased",
+    dot: "var(--ch-accent-blue)",
+    bg: "rgba(78, 126, 168, 0.16)",
+    border: "rgba(78, 126, 168, 0.5)",
+  },
+  quarantined: {
+    label: "Quarantined",
+    dot: "var(--ch-error-red)",
+    bg: "rgba(200, 90, 83, 0.2)",
+    border: "rgba(200, 90, 83, 0.6)",
+  },
+};
+
+function formatCompactId(value: string | null | undefined): string {
+  if (!value) return "—";
+  return value.length > 14 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value;
+}
+
+function formatIsoTimestamp(value: string | null | undefined): string {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  const iso = parsed.toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
+}
+
+export function GovernanceOverviewCard({
+  governance,
+  connectionStatus = "live",
+  error = null,
+  snapshotUpdatedAt = null,
+}: GovernanceOverviewCardProps) {
+  if (!governance) {
+    if (connectionStatus === "loading") {
+      return (
+        <section
+          aria-label="Status Governance Studio"
+          data-testid="governance-overview-loading"
+          className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-1.5"
+        >
+          <p className="ch-font-display text-[9px] text-[var(--ch-channel-accent)]">
+            GOVERNANCE STUDIO
+          </p>
+          <p className="text-[var(--ch-channel-text-muted)]">
+            Memuat status worker presence, lease heavy compute, dan kebijakan fallback...
+          </p>
+        </section>
+      );
+    }
+
+    return (
+      <section
+        aria-label="Status Governance Studio"
+        data-testid="governance-overview-error"
+        className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-error-red)]/55 shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-1.5"
+      >
+        <p className="ch-font-display text-[9px] text-[var(--ch-error-red)]">
+          GOVERNANCE TIDAK TERSEDIA
+        </p>
+        <p className="text-[var(--ch-channel-text-muted)] leading-relaxed">
+          {error ?? "Data governance studio belum tersedia dari snapshot server."}
+        </p>
+      </section>
+    );
+  }
+
+  const { workerPresence, heavyComputeLease, fallbackPolicy } = governance;
+  const leaseBadge = LEASE_BADGE[heavyComputeLease.status];
+  const isStaleStream =
+    connectionStatus === "reconnecting" ||
+    connectionStatus === "paused" ||
+    connectionStatus === "error";
+
+  return (
+    <section
+      aria-label="Status Governance Studio"
+      data-testid="governance-overview-card"
+      className="space-y-2.5"
+    >
+      {isStaleStream ? (
+        <div
+          data-testid="governance-stale-banner"
+          className="rounded-[var(--ch-radius-sm)] border border-[var(--ch-approval-yellow)]/60 bg-[var(--ch-approval-yellow)]/14 px-3 py-2 text-[11px] text-[var(--ch-channel-text)]"
+        >
+          <p className="font-semibold">
+            {connectionStatus === "error"
+              ? "Koneksi SSE terputus — menampilkan snapshot governance terakhir."
+              : connectionStatus === "paused"
+                ? "Aliran SSE dijeda — data governance dapat tertinggal."
+                : "Menyambung ulang ke SSE — menampilkan snapshot governance terakhir."}
+          </p>
+          {snapshotUpdatedAt ? (
+            <p className="ch-font-meta text-[10px] text-[var(--ch-channel-text-muted)] mt-0.5">
+              Snapshot: {formatIsoTimestamp(snapshotUpdatedAt)}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* A. Worker Presence (distinct from Heavy Compute Lease) */}
+      <div
+        data-testid="governance-worker-presence"
+        className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <p className="ch-font-display text-[9px] text-[var(--ch-channel-accent)]">
+            WORKER PRESENCE
+          </p>
+          <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]">
+            Threshold {workerPresence.offlineThresholdSeconds}s
+          </span>
+        </div>
+
+        {workerPresence.workers.length === 0 ? (
+          <p
+            data-testid="governance-presence-empty"
+            className="text-[var(--ch-channel-text-muted)] leading-relaxed"
+          >
+            Belum ada Worker lokal yang melaporkan presence. Status akan muncul otomatis saat Worker aktif mengirim heartbeat.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {workerPresence.workers.map((worker) => {
+              const badge = PRESENCE_BADGE[worker.effectiveStatus];
+              return (
+                <div
+                  key={worker.workerId}
+                  className="rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] p-2 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span
+                      className="ch-font-meta text-[11px] font-semibold text-[var(--ch-channel-text)] break-all"
+                      title={worker.workerId}
+                    >
+                      {worker.workerId}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold text-[var(--ch-channel-text)]"
+                        style={{
+                          backgroundColor: badge.bg,
+                          border: `1px solid ${badge.border}`,
+                        }}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full"
+                          style={{ backgroundColor: badge.dot }}
+                        />
+                        {badge.label}
+                      </span>
+                      {worker.quarantined ? (
+                        <span className="ch-font-display text-[8px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-error-red)]/20 border border-[var(--ch-error-red)]/60 text-[var(--ch-error-red)]">
+                          LOCAL QUARANTINE
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[var(--ch-channel-text-muted)]">
+                    <span>Last seen</span>
+                    <span className="ch-font-meta text-[10px] text-[var(--ch-channel-text)]">
+                      {formatIsoTimestamp(worker.lastSeenAt)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* B. Heavy Compute Governance */}
+      <div
+        data-testid="governance-heavy-compute"
+        className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <p className="ch-font-display text-[9px] text-[var(--ch-channel-accent)]">
+            HEAVY COMPUTE LEASE
+          </p>
+          <span
+            data-testid="governance-lease-status"
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold text-[var(--ch-channel-text)]"
+            style={{
+              backgroundColor: leaseBadge.bg,
+              border: `1px solid ${leaseBadge.border}`,
+            }}
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: leaseBadge.dot }}
+            />
+            {leaseBadge.label}
+          </span>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px]">
+          <dt className="text-[var(--ch-channel-text-muted)]">Fencing Token</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            #{heavyComputeLease.fencingToken}
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Holder Worker</dt>
+          <dd
+            className="ch-font-meta text-right text-[var(--ch-channel-text)] truncate"
+            title={heavyComputeLease.holderWorkerId ?? undefined}
+          >
+            {heavyComputeLease.holderWorkerId ?? "—"}
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Holder Job</dt>
+          <dd
+            className="ch-font-meta text-right text-[var(--ch-channel-text)] truncate"
+            title={heavyComputeLease.holderJobId ?? undefined}
+          >
+            {formatCompactId(heavyComputeLease.holderJobId)}
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Lease Exp.</dt>
+          <dd className="ch-font-meta text-right text-[10px] text-[var(--ch-channel-text)]">
+            {formatIsoTimestamp(heavyComputeLease.leaseExpiresAt)}
+          </dd>
+        </dl>
+
+        {heavyComputeLease.isQuarantined ? (
+          <div
+            data-testid="governance-quarantine-detail"
+            className="rounded-[var(--ch-radius-xs)] border border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 p-2.5 space-y-1 text-[11px]"
+          >
+            <p className="ch-font-display text-[8px] text-[var(--ch-error-red)]">
+              QUARANTINE AKTIF (READ-ONLY)
+            </p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
+              <dt className="text-[var(--ch-channel-text-muted)]">ID</dt>
+              <dd
+                className="ch-font-meta text-right text-[10px] text-[var(--ch-channel-text)] truncate"
+                title={heavyComputeLease.quarantineId ?? undefined}
+              >
+                {formatCompactId(heavyComputeLease.quarantineId)}
+              </dd>
+
+              <dt className="text-[var(--ch-channel-text-muted)]">Epoch</dt>
+              <dd className="ch-font-meta text-right text-[10px] text-[var(--ch-channel-text)]">
+                #{heavyComputeLease.quarantineEpoch}
+              </dd>
+
+              <dt className="text-[var(--ch-channel-text-muted)]">Waktu</dt>
+              <dd className="ch-font-meta text-right text-[10px] text-[var(--ch-channel-text)]">
+                {formatIsoTimestamp(heavyComputeLease.quarantinedAt)}
+              </dd>
+            </dl>
+            <p className="text-[11px] text-[var(--ch-channel-text)] pt-0.5 leading-relaxed break-words">
+              Alasan: {heavyComputeLease.quarantineReason ?? "—"}
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      {/* E. Fallback Policy (Server-Controlled SSOT) */}
+      <div
+        data-testid="governance-fallback-policy"
+        className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <p className="ch-font-display text-[9px] text-[var(--ch-channel-accent)]">
+            FALLBACK POLICY
+          </p>
+          <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]">
+            manual_3tier
+          </span>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px]">
+          <dt className="text-[var(--ch-channel-text-muted)]">Timeout / Provider</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            {fallbackPolicy.perProviderTimeoutSeconds}s
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Jumlah Provider</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            {fallbackPolicy.providerCount}
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Nominal HTTP Budget</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            {fallbackPolicy.nominalHttpBudgetSeconds}s
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Default Lease TTL</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            {fallbackPolicy.defaultLeaseTtlSeconds}s
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Grace Period</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            {fallbackPolicy.gracePeriodSeconds}s
+          </dd>
+
+          <dt className="text-[var(--ch-channel-text-muted)]">Maks. Attempt / Job</dt>
+          <dd className="ch-font-meta text-right text-[var(--ch-channel-text)]">
+            {fallbackPolicy.maxAttemptsPerJob}
+          </dd>
+        </dl>
+      </div>
+    </section>
+  );
+}
