@@ -7,6 +7,10 @@ import type {
   StudioAiTextAgentId,
   StudioSnapshotDto,
 } from "@/lib/supabase/studio-repository";
+import type {
+  StudioGovernanceView,
+  StudioAiTextJobView,
+} from "@/lib/studio-adapter";
 import {
   mapSnapshotToGovernanceView,
   mapSnapshotToLiveChannels,
@@ -22,6 +26,7 @@ import {
   triggerManualFallback,
   type FallbackIdempotencyKeyStore,
   type RecoverStaleFallbacksResult,
+  type TriggerManualFallbackResult,
 } from "@/lib/studio-governance-actions";
 import { useStudioStream } from "@/hooks/use-studio-stream";
 import { TopHud } from "@/components/TopHud";
@@ -58,6 +63,231 @@ export interface ExecuteRecoverStaleFallbacksDeps {
   showToast: (message: string, tone?: "info" | "error") => void;
   onUnauthorized: () => void;
   refreshNow: () => void;
+}
+
+export function guardManualFallbackAgainstActiveRecovery(deps: {
+  isRecoveringStaleRef: { current: boolean };
+  setManualFallbackFeedback: (value: CeoGovernanceFeedback | null) => void;
+  setManualFallbackModalError?: (value: string | null) => void;
+  showToast: (message: string, tone?: "info" | "error") => void;
+}): boolean {
+  if (!deps.isRecoveringStaleRef.current) return true;
+  const busyMsg =
+    "Pemulihan attempt stale sedang berjalan. Tunggu hingga selesai sebelum menjalankan manual fallback.";
+  deps.setManualFallbackModalError?.(busyMsg);
+  deps.setManualFallbackFeedback({ tone: "error", message: busyMsg });
+  deps.showToast(busyMsg, "error");
+  return false;
+}
+
+export interface ExecuteOpenManualFallbackDeps {
+  jobId: string;
+  governance: StudioGovernanceView | null;
+  isRunningManualFallbackRef: { current: boolean };
+  isRecoveringStaleRef: { current: boolean };
+  pendingFallbackKeysRef: { current: FallbackIdempotencyKeyStore };
+  getOrCreateKey?: typeof getOrCreateFallbackIdempotencyKey;
+  setManualFallbackJobId: (value: string | null) => void;
+  setManualFallbackOpenedSlotCount: (value: number | null) => void;
+  setManualFallbackActiveKey: (value: string | null) => void;
+  setManualFallbackModalError: (value: string | null) => void;
+  setManualFallbackModalSuccess: (value: string | null) => void;
+  setManualFallbackDrainingInfo: (
+    value: ManualFallbackDrainingInfo | null
+  ) => void;
+  setManualFallbackFeedback: (value: CeoGovernanceFeedback | null) => void;
+  showToast: (message: string, tone?: "info" | "error") => void;
+}
+
+/**
+ * Pure parent controller for opening the CEO Manual 3-Tier Fallback modal.
+ * Rejects synchronously if a manual fallback or stale recovery is in flight
+ * BEFORE creating an idempotency key or opening the modal.
+ */
+export function executeOpenManualFallback(
+  deps: ExecuteOpenManualFallbackDeps
+): boolean {
+  if (deps.isRunningManualFallbackRef.current || !deps.governance) return false;
+  if (
+    !guardManualFallbackAgainstActiveRecovery({
+      isRecoveringStaleRef: deps.isRecoveringStaleRef,
+      setManualFallbackFeedback: deps.setManualFallbackFeedback,
+      showToast: deps.showToast,
+    })
+  ) {
+    return false;
+  }
+  const latestJob = deps.governance.aiTextJobs.find((j) => j.id === deps.jobId);
+  if (!latestJob || !latestJob.canTriggerManualFallback) {
+    const msg =
+      latestJob?.fallbackIneligibleReason ??
+      "Pekerjaan AI Text tidak memenuhi syarat manual fallback.";
+    deps.setManualFallbackFeedback({ tone: "error", message: msg });
+    deps.showToast(msg, "error");
+    return false;
+  }
+
+  const key = deps.getOrCreateKey
+    ? deps.getOrCreateKey(
+        deps.pendingFallbackKeysRef.current,
+        latestJob.id,
+        latestJob.fallbackCount
+      )
+    : getOrCreateFallbackIdempotencyKey(
+        deps.pendingFallbackKeysRef.current,
+        latestJob.id,
+        latestJob.fallbackCount
+      );
+  deps.setManualFallbackJobId(latestJob.id);
+  deps.setManualFallbackOpenedSlotCount(latestJob.fallbackCount);
+  deps.setManualFallbackActiveKey(key);
+  deps.setManualFallbackModalError(null);
+  deps.setManualFallbackModalSuccess(null);
+  deps.setManualFallbackDrainingInfo(null);
+  return true;
+}
+
+export interface ExecuteConfirmManualFallbackDeps {
+  payload: {
+    jobId: string;
+    idempotencyKey: string;
+    ceoFallbackApproved: true;
+    reason: string;
+  };
+  selectedManualFallbackJob: StudioAiTextJobView | null;
+  manualFallbackOpenedSlotCount: number | null;
+  isRunningManualFallbackRef: { current: boolean };
+  isRecoveringStaleRef: { current: boolean };
+  activeFallbackSlotKeyRef: { current: string | null };
+  triggerFn: (input: {
+    jobId: string;
+    idempotencyKey: string;
+    ceoFallbackApproved: true;
+    reason: string;
+  }) => Promise<TriggerManualFallbackResult>;
+  closeModal: () => void;
+  setManualFallbackJobId: (value: string | null) => void;
+  setManualFallbackOpenedSlotCount: (value: number | null) => void;
+  setManualFallbackActiveKey: (value: string | null) => void;
+  setIsRunningManualFallback: (value: boolean) => void;
+  setManualFallbackModalError: (value: string | null) => void;
+  setManualFallbackModalSuccess: (value: string | null) => void;
+  setManualFallbackDrainingInfo: (
+    value: ManualFallbackDrainingInfo | null
+  ) => void;
+  setManualFallbackFeedback: (value: CeoGovernanceFeedback | null) => void;
+  showToast: (message: string, tone?: "info" | "error") => void;
+  onUnauthorized: () => void;
+  refreshNow: () => void;
+}
+
+/**
+ * Pure parent controller for confirming a CEO Manual 3-Tier Fallback attempt.
+ * Rejects synchronously if a manual fallback or stale recovery is in flight
+ * BEFORE calling `triggerFn`, locks synchronously, and always releases in `finally`.
+ */
+export async function executeConfirmManualFallback(
+  deps: ExecuteConfirmManualFallbackDeps
+): Promise<boolean> {
+  if (deps.isRunningManualFallbackRef.current) return false;
+  if (
+    !guardManualFallbackAgainstActiveRecovery({
+      isRecoveringStaleRef: deps.isRecoveringStaleRef,
+      setManualFallbackFeedback: deps.setManualFallbackFeedback,
+      setManualFallbackModalError: deps.setManualFallbackModalError,
+      showToast: deps.showToast,
+    })
+  ) {
+    return false;
+  }
+  if (
+    !isManualFallbackModalSlotValid(
+      deps.selectedManualFallbackJob,
+      deps.manualFallbackOpenedSlotCount
+    ) ||
+    deps.manualFallbackOpenedSlotCount === null
+  ) {
+    deps.closeModal();
+    const msg =
+      "Status slot percobaan berubah di server. Silakan buka kembali modal untuk mengonfirmasi ulang.";
+    deps.setManualFallbackFeedback({ tone: "error", message: msg });
+    deps.showToast(msg, "error");
+    return false;
+  }
+
+  deps.isRunningManualFallbackRef.current = true;
+  deps.setIsRunningManualFallback(true);
+  deps.setManualFallbackModalError(null);
+  deps.setManualFallbackModalSuccess(null);
+  deps.setManualFallbackDrainingInfo(null);
+  deps.setManualFallbackFeedback(null);
+
+  // Freeze submitted identifiers & protect active slot key during the in-flight request
+  const frozenJobId = deps.payload.jobId;
+  const frozenSlotCount = deps.manualFallbackOpenedSlotCount;
+  const frozenKey = deps.payload.idempotencyKey;
+  const frozenReason = deps.payload.reason;
+  deps.activeFallbackSlotKeyRef.current = buildFallbackAttemptSlotKey(
+    frozenJobId,
+    frozenSlotCount
+  );
+
+  try {
+    const result = await deps.triggerFn({
+      jobId: frozenJobId,
+      idempotencyKey: frozenKey,
+      ceoFallbackApproved: true,
+      reason: frozenReason,
+    });
+
+    if (!result.ok) {
+      if (result.unauthorized) {
+        deps.setManualFallbackJobId(null);
+        deps.setManualFallbackOpenedSlotCount(null);
+        deps.setManualFallbackActiveKey(null);
+        deps.showToast(result.error, "error");
+        deps.onUnauthorized();
+        return false;
+      }
+
+      deps.setManualFallbackModalError(result.error);
+      deps.setManualFallbackFeedback({ tone: "error", message: result.error });
+      if (result.attemptStatus === "draining" || result.drainUntil) {
+        deps.setManualFallbackDrainingInfo({
+          attemptStatus: result.attemptStatus,
+          providerTerminationState: result.providerTerminationState,
+          drainUntil: result.drainUntil,
+        });
+      }
+      deps.showToast(result.error, "error");
+
+      // Keep idempotency key preserved; refresh snapshot on network error or 409/429/502/504
+      if (
+        result.networkError ||
+        result.conflict ||
+        result.rateLimited ||
+        result.status === 502 ||
+        result.status === 504
+      ) {
+        deps.refreshNow();
+      }
+      return false;
+    }
+
+    const providerLabel = result.providerUsed ?? "3-Tier";
+    const replayNote = result.idempotentReplay ? " (replay idempoten)" : "";
+    const successMsg = `Manual fallback selesai via ${providerLabel} (Attempt #${result.attemptNumber}/2${replayNote}). Menunggu persetujuan Bos.`;
+    deps.setManualFallbackModalSuccess(successMsg);
+    deps.setManualFallbackFeedback({ tone: "success", message: successMsg });
+    deps.showToast(successMsg, "info");
+    // Do NOT delete idempotency key directly; wait for server snapshot reconciliation
+    deps.refreshNow();
+    return true;
+  } finally {
+    deps.activeFallbackSlotKeyRef.current = null;
+    deps.isRunningManualFallbackRef.current = false;
+    deps.setIsRunningManualFallback(false);
+  }
 }
 
 /**
@@ -426,28 +656,21 @@ export function CurioHouseStudio() {
   }
 
   function handleOpenManualFallback(jobId: string) {
-    if (isRunningManualFallbackRef.current || !governance) return;
-    const latestJob = governance.aiTextJobs.find((j) => j.id === jobId);
-    if (!latestJob || !latestJob.canTriggerManualFallback) {
-      const msg =
-        latestJob?.fallbackIneligibleReason ??
-        "Pekerjaan AI Text tidak memenuhi syarat manual fallback.";
-      setManualFallbackFeedback({ tone: "error", message: msg });
-      showToast(msg, "error");
-      return;
-    }
-
-    const key = getOrCreateFallbackIdempotencyKey(
-      pendingFallbackKeysRef.current,
-      latestJob.id,
-      latestJob.fallbackCount
-    );
-    setManualFallbackJobId(latestJob.id);
-    setManualFallbackOpenedSlotCount(latestJob.fallbackCount);
-    setManualFallbackActiveKey(key);
-    setManualFallbackModalError(null);
-    setManualFallbackModalSuccess(null);
-    setManualFallbackDrainingInfo(null);
+    executeOpenManualFallback({
+      jobId,
+      governance,
+      isRunningManualFallbackRef,
+      isRecoveringStaleRef,
+      pendingFallbackKeysRef,
+      setManualFallbackJobId,
+      setManualFallbackOpenedSlotCount,
+      setManualFallbackActiveKey,
+      setManualFallbackModalError,
+      setManualFallbackModalSuccess,
+      setManualFallbackDrainingInfo,
+      setManualFallbackFeedback,
+      showToast,
+    });
   }
 
   function handleCloseManualFallbackModal() {
@@ -467,94 +690,27 @@ export function CurioHouseStudio() {
     ceoFallbackApproved: true;
     reason: string;
   }) {
-    if (isRunningManualFallbackRef.current) return;
-    if (
-      !isManualFallbackModalSlotValid(
-        selectedManualFallbackJob,
-        manualFallbackOpenedSlotCount
-      ) ||
-      manualFallbackOpenedSlotCount === null
-    ) {
-      handleCloseManualFallbackModal();
-      const msg =
-        "Status slot percobaan berubah di server. Silakan buka kembali modal untuk mengonfirmasi ulang.";
-      setManualFallbackFeedback({ tone: "error", message: msg });
-      showToast(msg, "error");
-      return;
-    }
-
-    isRunningManualFallbackRef.current = true;
-    setIsRunningManualFallback(true);
-    setManualFallbackModalError(null);
-    setManualFallbackModalSuccess(null);
-    setManualFallbackDrainingInfo(null);
-    setManualFallbackFeedback(null);
-
-    // Freeze submitted identifiers & protect active slot key during the in-flight request
-    const frozenJobId = payload.jobId;
-    const frozenSlotCount = manualFallbackOpenedSlotCount;
-    const frozenKey = payload.idempotencyKey;
-    const frozenReason = payload.reason;
-    activeFallbackSlotKeyRef.current = buildFallbackAttemptSlotKey(
-      frozenJobId,
-      frozenSlotCount
-    );
-
-    try {
-      const result = await triggerManualFallback({
-        jobId: frozenJobId,
-        idempotencyKey: frozenKey,
-        ceoFallbackApproved: true,
-        reason: frozenReason,
-      });
-
-      if (!result.ok) {
-        if (result.unauthorized) {
-          setManualFallbackJobId(null);
-          setManualFallbackOpenedSlotCount(null);
-          setManualFallbackActiveKey(null);
-          showToast(result.error, "error");
-          router.replace("/login");
-          return;
-        }
-
-        setManualFallbackModalError(result.error);
-        setManualFallbackFeedback({ tone: "error", message: result.error });
-        if (result.attemptStatus === "draining" || result.drainUntil) {
-          setManualFallbackDrainingInfo({
-            attemptStatus: result.attemptStatus,
-            providerTerminationState: result.providerTerminationState,
-            drainUntil: result.drainUntil,
-          });
-        }
-        showToast(result.error, "error");
-
-        // Keep idempotency key preserved; refresh snapshot on network error or 409/429/502/504
-        if (
-          result.networkError ||
-          result.conflict ||
-          result.rateLimited ||
-          result.status === 502 ||
-          result.status === 504
-        ) {
-          void refreshNow();
-        }
-        return;
-      }
-
-      const providerLabel = result.providerUsed ?? "3-Tier";
-      const replayNote = result.idempotentReplay ? " (replay idempoten)" : "";
-      const successMsg = `Manual fallback selesai via ${providerLabel} (Attempt #${result.attemptNumber}/2${replayNote}). Menunggu persetujuan Bos.`;
-      setManualFallbackModalSuccess(successMsg);
-      setManualFallbackFeedback({ tone: "success", message: successMsg });
-      showToast(successMsg, "info");
-      // Do NOT delete idempotency key directly; wait for server snapshot reconciliation
-      void refreshNow();
-    } finally {
-      activeFallbackSlotKeyRef.current = null;
-      isRunningManualFallbackRef.current = false;
-      setIsRunningManualFallback(false);
-    }
+    await executeConfirmManualFallback({
+      payload,
+      selectedManualFallbackJob,
+      manualFallbackOpenedSlotCount,
+      isRunningManualFallbackRef,
+      isRecoveringStaleRef,
+      activeFallbackSlotKeyRef,
+      triggerFn: (input) => triggerManualFallback(input),
+      closeModal: handleCloseManualFallbackModal,
+      setManualFallbackJobId,
+      setManualFallbackOpenedSlotCount,
+      setManualFallbackActiveKey,
+      setIsRunningManualFallback,
+      setManualFallbackModalError,
+      setManualFallbackModalSuccess,
+      setManualFallbackDrainingInfo,
+      setManualFallbackFeedback,
+      showToast,
+      onUnauthorized: () => router.replace("/login"),
+      refreshNow: () => void refreshNow(),
+    });
   }
 
   async function handleRecoverStaleFallbacks() {
@@ -569,11 +725,6 @@ export function CurioHouseStudio() {
       refreshNow: () => void refreshNow(),
     });
   }
-
-  // Wired to GovernanceOverviewCard in Substep 3.3 Step 2
-  void isRecoveringStaleFallbacks;
-  void recoverStaleFeedback;
-  void handleRecoverStaleFallbacks;
 
   // Initial loading shell — never injects mock data
   if (isLoading && !activeChannel) {
@@ -721,6 +872,9 @@ export function CurioHouseStudio() {
                 runningManualFallbackJobId: manualFallbackJobId,
                 manualFallbackFeedback,
                 onOpenManualFallback: handleOpenManualFallback,
+                isRecoveringStaleFallbacks,
+                recoverStaleFeedback,
+                onRecoverStaleFallbacks: () => void handleRecoverStaleFallbacks(),
               }}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
@@ -764,6 +918,9 @@ export function CurioHouseStudio() {
                 runningManualFallbackJobId: manualFallbackJobId,
                 manualFallbackFeedback,
                 onOpenManualFallback: handleOpenManualFallback,
+                isRecoveringStaleFallbacks,
+                recoverStaleFeedback,
+                onRecoverStaleFallbacks: () => void handleRecoverStaleFallbacks(),
               }}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}

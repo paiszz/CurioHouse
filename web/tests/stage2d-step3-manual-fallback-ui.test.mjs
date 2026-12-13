@@ -1203,7 +1203,7 @@ await test("14. Substep 3.3 Step 1: handles HTTP 401 redirect, HTTP 429 rate-lim
   assert.equal(isRecoveringRef.current, false);
 });
 
-await test("15. Substep 3.3 Step 1: CurioHouseStudio wires stale recovery ref/state/handler without touching GovernanceOverviewCard or pendingFallbackKeysRef", async () => {
+await test("15. Substep 3.3 Step 1: CurioHouseStudio wires stale recovery ref/state/handler without touching pendingFallbackKeysRef", async () => {
   const studioSrc = fs.readFileSync(
     path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
     "utf8"
@@ -1213,7 +1213,512 @@ await test("15. Substep 3.3 Step 1: CurioHouseStudio wires stale recovery ref/st
   assert.match(studioSrc, /recoverStaleFeedback/);
   assert.match(studioSrc, /handleRecoverStaleFallbacks/);
   assert.match(studioSrc, /recoverStaleFallbackAttempts\(\)/);
+  assert.match(studioSrc, /guardManualFallbackAgainstActiveRecovery\(/);
+  assert.match(studioSrc, /executeOpenManualFallback\(/);
+  assert.match(studioSrc, /executeConfirmManualFallback\(/);
   assert.doesNotMatch(studioSrc, /delete pendingFallbackKeysRef\.current/);
 });
 
-console.log(`\nALL ${passed}/19 STAGE 2D SUBSTEP 3.1 + 3.2 + 3.3-STEP1 TESTS PASSED`);
+// ============================================================================
+// Substep 3.3 Step 2 — Bidirectional Concurrency & CEO Stale Recovery UI Tests
+// ============================================================================
+
+await test("16. Substep 3.3 Step 2 (M-33-01 & L-33-01): executeOpenManualFallback and executeConfirmManualFallback block opening/confirming at runtime while recovery is active", async () => {
+  const eligibleJob = makeJobView({
+    id: JOB_ID,
+    fallbackCount: 0,
+    canTriggerManualFallback: true,
+    fallbackIneligibleReason: null,
+  });
+  const governance = {
+    workerPresence: {
+      offlineThresholdSeconds: 90,
+      workers: [],
+      hasOnlineWorker: false,
+      onlineCount: 0,
+    },
+    heavyComputeLease: {
+      resourceKey: "heavy_compute",
+      status: "free",
+      fencingToken: 1,
+      holderWorkerId: null,
+      holderJobId: null,
+      leaseExpiresAt: null,
+      quarantineId: null,
+      quarantineEpoch: 0,
+      quarantineReason: null,
+      quarantinedAt: null,
+      updatedAt: "2026-12-13T10:00:00.000Z",
+      isQuarantined: false,
+      isLeased: false,
+    },
+    fallbackPolicy: POLICY,
+    aiTextJobs: [eligibleJob],
+    aiTextJobsByEpisode: { [EPISODE_ID]: [eligibleJob] },
+    fallbackAttempts: [],
+  };
+
+  // --- A. executeOpenManualFallback() while isRecoveringStaleRef.current === true ---
+  const isRunningManualFallbackRef = { current: false };
+  const isRecoveringStaleRef = { current: true };
+  const pendingFallbackKeysRef = { current: {} };
+  const openedJobIds = [];
+  const openedKeys = [];
+  const feedbacks = [];
+  const toasts = [];
+  let keyFactoryCalls = 0;
+
+  const openBlocked = studioModule.executeOpenManualFallback({
+    jobId: JOB_ID,
+    governance,
+    isRunningManualFallbackRef,
+    isRecoveringStaleRef,
+    pendingFallbackKeysRef,
+    getOrCreateKey: (...args) => {
+      keyFactoryCalls += 1;
+      return actions.getOrCreateFallbackIdempotencyKey(...args);
+    },
+    setManualFallbackJobId: (v) => openedJobIds.push(v),
+    setManualFallbackOpenedSlotCount: () => {},
+    setManualFallbackActiveKey: (v) => openedKeys.push(v),
+    setManualFallbackModalError: () => {},
+    setManualFallbackModalSuccess: () => {},
+    setManualFallbackDrainingInfo: () => {},
+    setManualFallbackFeedback: (f) => feedbacks.push(f),
+    showToast: (m, t) => toasts.push({ m, t }),
+  });
+
+  assert.equal(openBlocked, false);
+  assert.equal(keyFactoryCalls, 0);
+  assert.deepEqual(pendingFallbackKeysRef.current, {});
+  assert.equal(openedJobIds.length, 0);
+  assert.equal(openedKeys.length, 0);
+  assert.equal(feedbacks.at(-1).tone, "error");
+  assert.match(feedbacks.at(-1).message, /Pemulihan attempt stale sedang berjalan/);
+  assert.equal(feedbacks.at(-1).message.includes(IDEMPOTENCY_KEY), false);
+
+  // --- B. executeConfirmManualFallback() while isRecoveringStaleRef.current === true ---
+  const activeFallbackSlotKeyRef = { current: null };
+  const modalErrors = [];
+  let triggerCalls = 0;
+  let refreshCalls = 0;
+
+  const confirmBlocked = await studioModule.executeConfirmManualFallback({
+    payload: {
+      jobId: JOB_ID,
+      idempotencyKey: IDEMPOTENCY_KEY,
+      ceoFallbackApproved: true,
+      reason: "Worker lokal offline dan perlu fallback.",
+    },
+    selectedManualFallbackJob: eligibleJob,
+    manualFallbackOpenedSlotCount: 0,
+    isRunningManualFallbackRef,
+    isRecoveringStaleRef,
+    activeFallbackSlotKeyRef,
+    triggerFn: async () => {
+      triggerCalls += 1;
+      return {
+        ok: true,
+        jobId: JOB_ID,
+        attemptId: ATTEMPT_ID,
+        attemptNumber: 1,
+        providerUsed: "gemini",
+        idempotentReplay: false,
+        episodeStatus: "waiting_approval",
+        agentStatus: "waiting_approval",
+      };
+    },
+    closeModal: () => {},
+    setManualFallbackJobId: () => {},
+    setManualFallbackOpenedSlotCount: () => {},
+    setManualFallbackActiveKey: () => {},
+    setIsRunningManualFallback: () => {},
+    setManualFallbackModalError: (e) => modalErrors.push(e),
+    setManualFallbackModalSuccess: () => {},
+    setManualFallbackDrainingInfo: () => {},
+    setManualFallbackFeedback: (f) => feedbacks.push(f),
+    showToast: (m, t) => toasts.push({ m, t }),
+    onUnauthorized: () => {
+      throw new Error("Should not call onUnauthorized");
+    },
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+
+  assert.equal(confirmBlocked, false);
+  assert.equal(triggerCalls, 0);
+  assert.equal(isRunningManualFallbackRef.current, false);
+  assert.equal(activeFallbackSlotKeyRef.current, null);
+  assert.equal(refreshCalls, 0);
+  // L-33-01: rejection message is also surfaced inside ManualFallbackModal
+  assert.match(modalErrors.at(-1), /Pemulihan attempt stale sedang berjalan/);
+  assert.equal(modalErrors.at(-1).includes(IDEMPOTENCY_KEY), false);
+
+  // --- C. Once recovery completes (isRecoveringStaleRef.current === false), both handlers proceed ---
+  isRecoveringStaleRef.current = false;
+
+  const openAllowed = studioModule.executeOpenManualFallback({
+    jobId: JOB_ID,
+    governance,
+    isRunningManualFallbackRef,
+    isRecoveringStaleRef,
+    pendingFallbackKeysRef,
+    getOrCreateKey: (...args) => {
+      keyFactoryCalls += 1;
+      return actions.getOrCreateFallbackIdempotencyKey(...args);
+    },
+    setManualFallbackJobId: (v) => openedJobIds.push(v),
+    setManualFallbackOpenedSlotCount: () => {},
+    setManualFallbackActiveKey: (v) => openedKeys.push(v),
+    setManualFallbackModalError: () => {},
+    setManualFallbackModalSuccess: () => {},
+    setManualFallbackDrainingInfo: () => {},
+    setManualFallbackFeedback: (f) => feedbacks.push(f),
+    showToast: (m, t) => toasts.push({ m, t }),
+  });
+
+  assert.equal(openAllowed, true);
+  assert.equal(keyFactoryCalls, 1);
+  assert.equal(openedJobIds.at(-1), JOB_ID);
+  assert.equal(typeof openedKeys.at(-1), "string");
+  assert.equal(Object.keys(pendingFallbackKeysRef.current).length, 1);
+
+  const confirmAllowed = await studioModule.executeConfirmManualFallback({
+    payload: {
+      jobId: JOB_ID,
+      idempotencyKey: openedKeys.at(-1),
+      ceoFallbackApproved: true,
+      reason: "Worker lokal offline dan perlu fallback.",
+    },
+    selectedManualFallbackJob: eligibleJob,
+    manualFallbackOpenedSlotCount: 0,
+    isRunningManualFallbackRef,
+    isRecoveringStaleRef,
+    activeFallbackSlotKeyRef,
+    triggerFn: async () => {
+      triggerCalls += 1;
+      assert.equal(isRunningManualFallbackRef.current, true);
+      assert.equal(activeFallbackSlotKeyRef.current, `${JOB_ID}:0`);
+      return {
+        ok: true,
+        jobId: JOB_ID,
+        attemptId: ATTEMPT_ID,
+        attemptNumber: 1,
+        providerUsed: "gemini",
+        idempotentReplay: false,
+        episodeStatus: "waiting_approval",
+        agentStatus: "waiting_approval",
+      };
+    },
+    closeModal: () => {},
+    setManualFallbackJobId: () => {},
+    setManualFallbackOpenedSlotCount: () => {},
+    setManualFallbackActiveKey: () => {},
+    setIsRunningManualFallback: () => {},
+    setManualFallbackModalError: (e) => modalErrors.push(e),
+    setManualFallbackModalSuccess: () => {},
+    setManualFallbackDrainingInfo: () => {},
+    setManualFallbackFeedback: (f) => feedbacks.push(f),
+    showToast: (m, t) => toasts.push({ m, t }),
+    onUnauthorized: () => {
+      throw new Error("Should not call onUnauthorized");
+    },
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+
+  assert.equal(confirmAllowed, true);
+  assert.equal(triggerCalls, 1);
+  assert.equal(refreshCalls, 1);
+  assert.equal(isRunningManualFallbackRef.current, false);
+  assert.equal(activeFallbackSlotKeyRef.current, null);
+  // Idempotency key remains preserved until snapshot reconciliation
+  assert.equal(Object.keys(pendingFallbackKeysRef.current).length, 1);
+});
+
+await test("17. Substep 3.3 Step 2: GovernanceOverviewCard renders CEO Stale Recovery UI with bidirectional disabled states, loading, feedback, and zero leaks", async () => {
+  const eligibleJob = makeJobView({
+    id: JOB_ID,
+    fallbackCount: 0,
+    canTriggerManualFallback: true,
+    fallbackIneligibleReason: null,
+  });
+  const nonTerminalAttempt = {
+    attemptId: ATTEMPT_ID,
+    jobId: JOB_ID,
+    episodeId: EPISODE_ID,
+    agentId: "rohan",
+    attemptNumber: 1,
+    status: "draining",
+    providerTerminationState: "unconfirmed",
+    providerUsed: "gemini",
+    leaseExpiresAt: "2026-12-13T10:02:00.000Z",
+    drainUntil: "2026-12-13T10:05:00.000Z",
+    errorCode: "provider_timeout",
+    errorMessage: "Timeout",
+    claimedAt: "2026-12-13T09:59:00.000Z",
+    startedAt: "2026-12-13T09:59:01.000Z",
+    finishedAt: null,
+    updatedAt: "2026-12-13T10:00:00.000Z",
+  };
+  const governance = {
+    workerPresence: {
+      offlineThresholdSeconds: 90,
+      workers: [],
+      hasOnlineWorker: false,
+      onlineCount: 0,
+    },
+    heavyComputeLease: {
+      resourceKey: "heavy_compute",
+      status: "free",
+      fencingToken: 1,
+      holderWorkerId: null,
+      holderJobId: null,
+      leaseExpiresAt: null,
+      quarantineId: null,
+      quarantineEpoch: 0,
+      quarantineReason: null,
+      quarantinedAt: null,
+      updatedAt: "2026-12-13T10:00:00.000Z",
+      isQuarantined: false,
+      isLeased: false,
+    },
+    fallbackPolicy: POLICY,
+    aiTextJobs: [eligibleJob],
+    aiTextJobsByEpisode: { [EPISODE_ID]: [eligibleJob] },
+    fallbackAttempts: [nonTerminalAttempt],
+  };
+
+  // Without ceoActions -> read-only, ZERO stale recovery button
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, { governance })
+  );
+  assert.doesNotMatch(readOnlyHtml, /ceo-recover-stale-fallbacks-btn/);
+  assert.doesNotMatch(readOnlyHtml, /ceo-stale-recovery-section/);
+
+  // Direction 1: Manual Fallback active -> Recovery button MUST be disabled
+  const fallbackRunningHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: {
+        activeEpisodeId: EPISODE_ID,
+        activeEpisodeCode: "EP-005",
+        isEnqueueing: false,
+        enqueueFeedback: null,
+        onEnqueueAiText: () => {},
+        isClearingQuarantine: false,
+        clearQuarantineFeedback: null,
+        onOpenClearQuarantine: () => {},
+        isRunningManualFallback: true,
+        runningManualFallbackJobId: JOB_ID,
+        manualFallbackFeedback: null,
+        onOpenManualFallback: () => {},
+        isRecoveringStaleFallbacks: false,
+        recoverStaleFeedback: null,
+        onRecoverStaleFallbacks: () => {},
+      },
+    })
+  );
+  assert.match(fallbackRunningHtml, /Aktif\/Draining: 1/);
+  assert.match(
+    fallbackRunningHtml,
+    /data-testid="ceo-recover-stale-fallbacks-btn"[^>]*disabled/
+  );
+
+  // Direction 2: Recovery active -> Manual Fallback button AND Recovery button MUST be disabled
+  const recoveryRunningHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: {
+        activeEpisodeId: EPISODE_ID,
+        activeEpisodeCode: "EP-005",
+        isEnqueueing: false,
+        enqueueFeedback: null,
+        onEnqueueAiText: () => {},
+        isClearingQuarantine: false,
+        clearQuarantineFeedback: null,
+        onOpenClearQuarantine: () => {},
+        isRunningManualFallback: false,
+        runningManualFallbackJobId: null,
+        manualFallbackFeedback: null,
+        onOpenManualFallback: () => {},
+        isRecoveringStaleFallbacks: true,
+        recoverStaleFeedback: {
+          tone: "success",
+          message: "Berhasil memulihkan 1 attempt stale (1 draining, 0 expired).",
+        },
+        onRecoverStaleFallbacks: () => {},
+      },
+    })
+  );
+  assert.match(recoveryRunningHtml, /Memulihkan Attempt Stale\.\.\./);
+  assert.match(
+    recoveryRunningHtml,
+    /data-testid="ceo-recover-stale-fallbacks-btn"[^>]*disabled/
+  );
+  assert.match(
+    recoveryRunningHtml,
+    /data-testid="ceo-open-manual-fallback-btn-30000000-0000-4000-8000-000000000001"[^>]*disabled/
+  );
+  assert.match(recoveryRunningHtml, /data-testid="ceo-recover-stale-feedback"/);
+  assert.match(recoveryRunningHtml, /Berhasil memulihkan 1 attempt stale/);
+  assert.equal(recoveryRunningHtml.includes(IDEMPOTENCY_KEY), false);
+
+  // L-33-02: Missing onRecoverStaleFallbacks callback -> disabled; nonTerminalAttemptCount === 0 -> "Aktif/Draining: 0"
+  const zeroAndNoCallbackHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance: {
+        ...governance,
+        fallbackAttempts: [],
+      },
+      ceoActions: {
+        activeEpisodeId: EPISODE_ID,
+        activeEpisodeCode: "EP-005",
+        isEnqueueing: false,
+        enqueueFeedback: null,
+        onEnqueueAiText: () => {},
+        isClearingQuarantine: false,
+        clearQuarantineFeedback: null,
+        onOpenClearQuarantine: () => {},
+        isRunningManualFallback: false,
+        runningManualFallbackJobId: null,
+        manualFallbackFeedback: null,
+        onOpenManualFallback: () => {},
+        isRecoveringStaleFallbacks: false,
+        recoverStaleFeedback: null,
+        onRecoverStaleFallbacks: undefined,
+      },
+    })
+  );
+  assert.match(zeroAndNoCallbackHtml, /Aktif\/Draining: 0/);
+  assert.match(
+    zeroAndNoCallbackHtml,
+    /data-testid="ceo-recover-stale-fallbacks-btn"[^>]*disabled/
+  );
+});
+
+await test("18. Substep 3.3 Step 2: Agent tabs (Nolan, Tifa, Rohan, Marika, Ekko, Evelyn) have ZERO Stale Recovery controls", async () => {
+  const { InspectionPanel } = loadTsxModule(
+    path.join(SRC_ROOT, "components", "InspectionPanel.tsx"),
+    {
+      "@/components/PixelSprites": {
+        PixelCharacterSprite: () => React.createElement("span", null, "sprite"),
+      },
+    }
+  );
+  const emp = (id, name, desk) => ({
+    id,
+    deskNumber: desk,
+    name,
+    role: name,
+    accentColor: "#4E7EA8",
+    state: "idle",
+    bubbleText: "Standby.",
+    summary: "Standby.",
+  });
+  const channel = {
+    slug: "distriklol",
+    name: "Distriklol",
+    tagline: "Komedi",
+    styleLabel: "Hybrid 2.5D",
+    episodeCode: "EP-005",
+    episodeTitle: "Test",
+    totalFinishedVideos: 1,
+    progressPercent: 50,
+    waitingApproval: false,
+    approvalCheckpoint: "Checkpoint",
+    metrics: { hookScore: 80, sceneCount: 6, durationSec: 30, hypeScore: 85 },
+    employees: {
+      boss: emp("boss", "Bos (CEO)", "BOS"),
+      nolan: emp("nolan", "Nolan", "01"),
+      tifa: emp("tifa", "Tifa", "02"),
+      rohan: emp("rohan", "Rohan", "03"),
+      marika: emp("marika", "Marika", "04"),
+      ekko: emp("ekko", "Ekko", "05"),
+      evelyn: emp("evelyn", "Evelyn", "06"),
+    },
+    deliverables: {
+      nolanIdeas: [],
+      tifaHooks: [],
+      tifaScript: [],
+      rohanScenes: [],
+      marikaAudio: { voiceId: "v", tempo: "1x", bgm: "b", wordTimestampsCount: 0, sfxList: [] },
+      ekkoRender: { resolution: "1080x1920", engine: "Remotion", estimatedSizeMb: 5, progress: 0, statusNote: "Idle" },
+      evelynCaptions: [],
+    },
+  };
+  const governance = {
+    workerPresence: { offlineThresholdSeconds: 90, workers: [], hasOnlineWorker: false, onlineCount: 0 },
+    heavyComputeLease: {
+      resourceKey: "heavy_compute",
+      status: "free",
+      fencingToken: 1,
+      holderWorkerId: null,
+      holderJobId: null,
+      leaseExpiresAt: null,
+      quarantineId: null,
+      quarantineEpoch: 0,
+      quarantineReason: null,
+      quarantinedAt: null,
+      updatedAt: "2026-12-13T10:00:00.000Z",
+      isQuarantined: false,
+      isLeased: false,
+    },
+    fallbackPolicy: POLICY,
+    aiTextJobs: [],
+    aiTextJobsByEpisode: {},
+    fallbackAttempts: [],
+  };
+  const ceoGovernanceActions = {
+    activeEpisodeId: EPISODE_ID,
+    activeEpisodeCode: "EP-005",
+    isEnqueueing: false,
+    enqueueFeedback: null,
+    onEnqueueAiText: () => {},
+    isClearingQuarantine: false,
+    clearQuarantineFeedback: null,
+    onOpenClearQuarantine: () => {},
+    isRunningManualFallback: false,
+    runningManualFallbackJobId: null,
+    manualFallbackFeedback: null,
+    onOpenManualFallback: () => {},
+    isRecoveringStaleFallbacks: false,
+    recoverStaleFeedback: null,
+    onRecoverStaleFallbacks: () => {},
+  };
+
+  const bossHtml = renderToStaticMarkup(
+    React.createElement(InspectionPanel, {
+      channel,
+      selectedAgentId: "boss",
+      activeEpisodeId: EPISODE_ID,
+      governance,
+      ceoGovernanceActions,
+      onSelectAgent: () => {},
+      onApprove: () => {},
+      onRequestRevision: () => {},
+    })
+  );
+  assert.match(bossHtml, /data-testid="ceo-recover-stale-fallbacks-btn"/);
+
+  for (const agentId of ["nolan", "tifa", "rohan", "marika", "ekko", "evelyn"]) {
+    const html = renderToStaticMarkup(
+      React.createElement(InspectionPanel, {
+        channel,
+        selectedAgentId: agentId,
+        activeEpisodeId: EPISODE_ID,
+        governance,
+        ceoGovernanceActions,
+        onSelectAgent: () => {},
+        onApprove: () => {},
+        onRequestRevision: () => {},
+      })
+    );
+    assert.doesNotMatch(html, /ceo-recover-stale-fallbacks-btn/);
+    assert.doesNotMatch(html, /ceo-stale-recovery-section/);
+  }
+});
+
+console.log(`\nALL ${passed}/22 STAGE 2D SUBSTEP 3.1 + 3.2 + 3.3-STEP2 TESTS PASSED`);

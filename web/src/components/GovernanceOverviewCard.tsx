@@ -30,6 +30,9 @@ export interface CeoGovernanceActionProps {
   runningManualFallbackJobId?: string | null;
   manualFallbackFeedback?: CeoGovernanceFeedback | null;
   onOpenManualFallback?: (jobId: string) => void;
+  isRecoveringStaleFallbacks?: boolean;
+  recoverStaleFeedback?: CeoGovernanceFeedback | null;
+  onRecoverStaleFallbacks?: () => void;
 }
 
 interface GovernanceOverviewCardProps {
@@ -522,7 +525,8 @@ export function GovernanceOverviewCard({
                   const canOpenModal =
                     job.canTriggerManualFallback &&
                     Boolean(ceoActions.onOpenManualFallback) &&
-                    !ceoActions.isRunningManualFallback;
+                    !ceoActions.isRunningManualFallback &&
+                    !ceoActions.isRecoveringStaleFallbacks;
 
                   return (
                     <div
@@ -597,6 +601,65 @@ export function GovernanceOverviewCard({
               {ceoActions.manualFallbackFeedback.message}
             </div>
           ) : null}
+
+          {/* CEO Action: Stale Fallback Recovery (Bos tab ONLY) */}
+          {(() => {
+            const nonTerminalAttemptCount = governance.fallbackAttempts.filter(
+              (a) =>
+                a.status === "claimed" ||
+                a.status === "running" ||
+                a.status === "draining"
+            ).length;
+            const isRecoverDisabled =
+              Boolean(ceoActions.isRecoveringStaleFallbacks) ||
+              Boolean(ceoActions.isRunningManualFallback) ||
+              !ceoActions.onRecoverStaleFallbacks;
+
+            return (
+              <div
+                data-testid="ceo-stale-recovery-section"
+                className="pt-2.5 border-t border-[var(--ch-channel-border)] space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <p className="ch-font-display text-[8px] text-[var(--ch-channel-accent)]">
+                    STALE FALLBACK RECOVERY (CEO)
+                  </p>
+                  <span
+                    data-testid="ceo-stale-nonterminal-count"
+                    className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]"
+                  >
+                    Aktif/Draining: {nonTerminalAttemptCount}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="ceo-recover-stale-fallbacks-btn"
+                  disabled={isRecoverDisabled}
+                  onClick={() => ceoActions.onRecoverStaleFallbacks?.()}
+                  className="ch-btn min-h-[34px] w-full bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text)] border border-[var(--ch-channel-border)] hover:border-[var(--ch-channel-accent)] text-[11px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                >
+                  {ceoActions.isRecoveringStaleFallbacks
+                    ? "Memulihkan Attempt Stale..."
+                    : "Pulihkan Attempt Stale"}
+                </button>
+
+                {ceoActions.recoverStaleFeedback ? (
+                  <div
+                    role="status"
+                    data-testid="ceo-recover-stale-feedback"
+                    className={`rounded-[var(--ch-radius-xs)] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                      ceoActions.recoverStaleFeedback.tone === "success"
+                        ? "border-[var(--ch-success-green)]/60 bg-[var(--ch-success-green)]/14 text-[var(--ch-channel-text)]"
+                        : "border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 text-[var(--ch-channel-text)]"
+                    }`}
+                  >
+                    {ceoActions.recoverStaleFeedback.message}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
         </div>
       ) : null}
 
