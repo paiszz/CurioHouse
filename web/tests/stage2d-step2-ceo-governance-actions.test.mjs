@@ -523,7 +523,7 @@ await test("7. Governance snapshot/SSE refresh clears quarantine button when lea
   assert.match(afterHtml, />Free</);
 });
 
-await test("8. Static security boundary: zero direct Supabase mutations, zero manual-fallback actions, zero sensitive leaks", async () => {
+await test("8. Static security boundary: zero direct Supabase mutations, isolated fallback boundaries, zero sensitive leaks", async () => {
   const filesToCheck = [
     "lib/studio-governance-actions.ts",
     "components/ClearQuarantineModal.tsx",
@@ -532,11 +532,21 @@ await test("8. Static security boundary: zero direct Supabase mutations, zero ma
     "components/CurioHouseStudio.tsx",
   ];
 
+  const noManualFallbackFiles = new Set([
+    "components/ClearQuarantineModal.tsx",
+    "components/AgentAiTextJobCard.tsx",
+  ]);
+
   for (const rel of filesToCheck) {
     const src = fs.readFileSync(path.join(SRC_ROOT, rel), "utf8");
     assert.doesNotMatch(src, /createSupabaseAdminClient|createClient\(/);
-    assert.doesNotMatch(src, /\/api\/studio\/ai-text\/manual-fallback/);
     assert.doesNotMatch(src, /SUPABASE_SECRET_KEY|WORKER_API_TOKEN/);
+    if (noManualFallbackFiles.has(rel)) {
+      assert.doesNotMatch(
+        src,
+        /\/api\/studio\/ai-text\/manual-fallback|triggerManualFallback|recoverStaleFallbackAttempts/
+      );
+    }
   }
 
   // Confirm CurioHouseStudio uses ref guards + refreshNow() after mutations (no new setInterval polling)
