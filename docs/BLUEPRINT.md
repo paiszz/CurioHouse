@@ -14,7 +14,8 @@
 | **Styling & Visual** | **Tailwind CSS + HTML5 Canvas (HiDPI Pixel-Art)** | Modern Isometric Creative Office (*high-resolution pixel-art*) & HUD studio | Fase 1 |
 | **PWA** | `manifest.json` + Service Worker | Install ke *Home Screen* HP (full-screen, HTTPS via Vercel) | Fase 1 |
 | **Database & Realtime** | **Supabase (PostgreSQL + Realtime + Storage)** | Data channel, episode, anti-duplikat, status karyawan *live*, file MP4 sementara | Fase 1 |
-| **Otak AI (3-Tier Fallback)** | **Gemini API → Groq API → OpenRouter API** | Riset (Nolan), Naskah & Scoring (Tifa), Storyboard (Rohan), Caption (Evelyn) | Fase 1 |
+| **Otak AI Default (`ai_text`)** | **Antigravity CLI (`agy`) di Local Worker** (via Web Studio Worker Proxy `/api/worker/*`) | Jalur default serial untuk Riset (Nolan), Naskah (Tifa), Storyboard (Rohan), Caption (Evelyn) dengan model `DEFAULT` | M3.4–3.5D |
+| **Manual 3-Tier Fallback** | **Gemini API → Groq API → OpenRouter API** (`router.ts` + `manual-fallback-runner.ts`) | Fallback manual dengan persetujuan eksplisit CEO per attempt (maks 2 attempt/job, nol auto-fallback/retry) | M3.5D |
 | **Riset Video/Transkrip** | **`yt-dlp`** (Python CLI di Worker lokal) | Tarik judul/transkrip link YouTube/TikTok untuk bahan riset Nolan | Fase 1 |
 | **Audio & Subtitle** | **`Edge-TTS`** (Python) + **`FFmpeg`** | Suara Indonesia natural + *word-level timestamps* otomatis + mixing SFX/BGM (Marika) | Fase 2 |
 | **Render Video** | **`Remotion`** + **`Three.js` (`@remotion/three`)** + **`FFmpeg`** | Render MP4 `9:16` untuk `Distriklol` (Hybrid 2.5D) & `LunaVault` (Documentary Collage) (Ekko) | Fase 2 |
@@ -23,39 +24,41 @@
 
 ---
 
-## 2. Arsitektur Sistem (HP ↔ Cloud ↔ Worker Laptop)
+## 2. Arsitektur Sistem (HP ↔ Web Studio ↔ Local Worker)
 
 ```text
-[ HP (PWA) / Desktop Browser ]  ──►  https://curiohouse.ridwanfaiz.web.id (Vercel)
-               │                                      │
-               │ (Supabase Realtime)                  │ (API Routes + 3-Tier LLM Fallback)
-               ▼                                      ▼
-       [ Supabase Cloud ]  ◄────────────────►  [ Nolan / Tifa / Rohan / Evelyn ]
-       (Postgres + Storage)                     (Gemini → Groq → OpenRouter)
-               ▲
-               │ (Polling / Realtime Job Queue saat laptop menyala)
-               ▼
-   [ Laptop Worker Lokal ]
-   ├── Nolan Research Tool : yt-dlp (tarik transkrip URL)
-   ├── Marika Audio Engine : Edge-TTS (MP3 + word timestamps) + FFmpeg (SFX/BGM)
-   └── Ekko Render Engine  : Remotion + Three.js (MP4 9:16) → Upload ke Supabase Storage
+[ HP (PWA) / Desktop Browser (CEO Cookie) ] ──► https://curiohouse.ridwanfaiz.web.id (Vercel)
+       │                                               │
+       │ (CEO-authenticated SSE /api/studio/stream)    ├─► [ Manual 3-Tier Fallback ]
+       │                                               │   (router.ts + manual-fallback-runner.ts)
+       ▼                                               │   (Gemini → Groq → OpenRouter · CEO-only)
+[ Supabase Cloud (Postgres + RLS + Storage) ] ◄────────┤
+       ▲                                               │
+       │ (Atomic RPCs via service_role)                │ (Worker Proxy /api/worker/* + WORKER_API_TOKEN)
+       │                                               ▼
+       └───────────────────────────────► [ Laptop Worker Lokal (Dimulai Manual) ]
+                                         ├── Antigravity CLI Bridge : agy (Nolan/Tifa/Rohan/Evelyn · serial · DEFAULT)
+                                         ├── Nolan Research Tool    : yt-dlp (tarik transkrip URL)
+                                         ├── Marika Audio Engine    : Edge-TTS + FFmpeg (voiceover & mixing)
+                                         └── Ekko Render Engine     : Remotion + Three.js (MP4 9:16) → Supabase Storage
 ```
 
 ### Kenapa Dipisah antara Vercel & Worker Lokal?
-* **Vercel (Gratis, Online 24 Jam):** Menjalankan tampilan kantor PWA dan semua agen berbasis teks (**Nolan, Tifa, Rohan, Evelyn**) kapan saja dari HP, bahkan saat laptop mati.
-* **Worker Lokal (Gratis di Laptop):** Menjalankan proses berat/CLI (**`yt-dlp`**, **`Edge-TTS`**, **`Remotion`**, **`FFmpeg`**) yang tidak bisa berjalan di batas waktu *serverless* Vercel. Nanti saat pindah ke VPS 24/7, folder `worker/` cukup dipindah ke VPS tanpa mengubah web PWA.
+* **Vercel (Online 24 Jam):** Menjalankan tampilan kantor PWA, CEO Governance UI, SSE projection (`/api/studio/stream`), Worker Proxy API (`/api/worker/*`), serta jalur **Manual 3-Tier Fallback** (`manual-fallback-runner.ts` + `router.ts`) saat disetujui eksplisit oleh CEO.
+* **Worker Lokal (Dimulai Manual di Laptop):** Menjalankan jalur default **`ai_text`** melalui **Antigravity CLI (`agy`)** secara serial (dilindungi `heavy_compute` lease & OS mutex agar tidak bentrok dengan render) serta proses berat/CLI (**`yt-dlp`**, **`Edge-TTS`**, **`Remotion`**, **`FFmpeg`**). Ketika Worker offline (melewati threshold **90 detik**), job `ai_text` tetap menunggu (`queued`) tanpa takeover otomatis oleh Web Studio.
 
 ---
 
-## 3. Sistem 3-Tier AI Auto-Fallback
+## 3. Jalur AI Text Default & Sistem Manual 3-Tier Fallback
 
-Semua panggilan AI di `web/src/lib/ai/router.ts` dibungkus dalam satu fungsi terpusat agar tahan terhadap *rate limit* (`429`) maupun *downtime*:
+* **Jalur Default (`ai_text`):** Semua tugas teks (`Nolan`, `Tifa`, `Rohan`, `Evelyn`) diantrekan oleh CEO melalui `POST /api/worker/ai-text/enqueue` dengan immutable snapshot dari [prompts.ts](../web/src/lib/ai/contracts/prompts.ts) (Single Source of Truth) dan model terkunci **`DEFAULT`**, lalu dieksekusi serial oleh Local Worker melalui Antigravity CLI Bridge.
+* **Jalur Manual 3-Tier Fallback (`router.ts` + `manual-fallback-runner.ts`):** Hanya aktif ketika job `ai_text` gagal dan CEO memberikan persetujuan eksplisit per attempt melalui `POST /api/studio/ai-text/manual-fallback` (maksimal **2 attempt per job**, tanpa automatic fallback atau automatic retry). Provider dieksekusi secara serial:
+  1. **Tier 1:** `GEMINI_API_KEY` (Google AI Studio — *Structured JSON Output*).
+  2. **Tier 2:** `GROQ_API_KEY` (Groq — latensi rendah untuk teks/JSON).
+  3. **Tier 3:** `OPENROUTER_API_KEY` (OpenRouter — cadangan tier 3).
+* **Endpoint Direct Legacy (`/api/ai/{nolan,tifa,rohan,evelyn}`):** Berstatus **`LEGACY — RETAINED, NOT DEFAULT`**. Endpoint dan test suite-nya tetap dipertahankan untuk kompatibilitas, bukan jalur default produksi.
 
-1. **Tier 1 (Utama):** `GEMINI_API_KEY` (Google AI Studio — cepat, dukungan Bahasa Indonesia sangat kuat, mendukung *Structured JSON Output*).
-2. **Tier 2 (Cadangan 1):** `GROQ_API_KEY` (Groq — latensi sangat rendah untuk teks/JSON).
-3. **Tier 3 (Cadangan 2):** `OPENROUTER_API_KEY` (OpenRouter — akses ke berbagai model gratis/cadangan).
-
-*Catatan: Semua API key hanya dibaca di sisi **server** (Next.js API Routes / Worker), tidak pernah dikirim ke browser.*
+*Catatan: Semua API key dan `WORKER_API_TOKEN` hanya dibaca di sisi **server** (Next.js API Routes / Worker), tidak pernah dikirim ke browser.*
 
 ---
 
@@ -78,13 +81,40 @@ Semua panggilan AI di `web/src/lib/ai/router.ts` dibungkus dalam satu fungsi ter
 2. **`ideas_ledger`**: Memori anti-duplikat (`id`, `channel_id`, `title`, `summary`, `source_url`, `status`, `created_at`).
 3. **`episodes`**: Data utama setiap episode (`id`, `channel_id`, `episode_number`, `status`: `draft | researching | scripting | storyboarding | waiting_script_approval | script_approved | producing_audio | rendering | waiting_final_approval | revision_requested | approved | published | error`, `hooks_json`, `selected_script`, `storyboard_json`, `captions_json`, `audio_url`, `video_url`, `hook_score`, `hype_score`, `error_count`, `revision_count`). Dilengkapi partial unique index agar satu channel maksimal memiliki 1 episode aktif.
 4. **`agent_states`**: Status *real-time* Bos + 6 karyawan untuk animasi kantor (`agent_id`, `name`, `state`: `idle | working | on_fire | waiting_approval | done | error`, `bubble_text`, `current_episode_id`, `updated_at`).
-5. **`worker_jobs`**: Antrean tugas untuk laptop worker (`id`, `episode_id`, `job_type`: `yt_dlp | audio | render`, `payload_json`, `status`, `logs`, `created_at`; diperluas di Migration 004 dengan `locked_by`, `locked_at`, `heartbeat_at`, `attempts`, `max_attempts`, `last_error`, dan partial unique index `worker_jobs_active_episode_type_uniq`).
-6. **Transactional RPCs & Storage (`service_role` only, Migrations 003–005)**: Total **12 application RPCs** (plus 2 fungsi internal/trigger: `set_updated_at`, `studio_acquire_worker_reset_lock`):
-   * **Migration 003 (4 Studio RPCs):** `studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`.
-   * **Migration 004 (7 Worker Queue RPCs + Private Storage):** `worker_enqueue_job`, `worker_claim_next_job`, `worker_heartbeat_job`, `worker_complete_job`, `worker_fail_job`, `worker_cancel_job`, `worker_recover_stale_jobs`, serta private bucket `curiohouse-media` (`public = false`, batas `100 MB`, allowlist MIME ketat).
-   * **Migration 005 (1 Atomic Render RPC):** `worker_complete_render_job` untuk finalisasi atomik job `render` Ekko.
+5. **`worker_jobs`**: Antrean tugas untuk laptop worker (`id`, `episode_id`, `job_type`: `yt_dlp | audio | render | ai_text`, `payload_json`, `status`: `queued | running | completed | failed | cancelled`, `logs`, `created_at`; diperluas di Migration 004 dengan `locked_by`, `locked_at`, `heartbeat_at`, `attempts`, `max_attempts`, `last_error`, dan partial unique index `worker_jobs_active_episode_type_uniq`; serta diperluas di Migration 006 dengan dukungan `job_type = 'ai_text'` dan kolom tambahan `fencing_token`, `finalized_fencing_token`, `finalized_by_worker_id`, `last_requeued_fencing_token`, `last_requeued_by_worker_id`, `config_snapshot_json`, `fallback_count`, `provider_used`).
+6. **Tabel & Sequence Governance (Migrations 006–008 — `IMPLEMENTED & PRODUCTION VERIFIED`):**
+   * **`worker_resource_leases` (Migration 006):** Lease sumber daya tunggal (`resource_key = 'heavy_compute'`, `status`: `free | leased | quarantined`, `fencing_token`, `holder_worker_id`, `holder_job_id`, `lease_expires_at`, `quarantine_id`, `quarantine_epoch`, `quarantine_reason`, `quarantined_at`) untuk menjamin mutual exclusion global antara `ai_text` dan `render`.
+   * **`worker_quarantine_audit_logs` (Migration 006):** Jejak audit append-only peristiwa quarantine dan manual CEO clear (`id`, `resource_key`, `quarantine_id`, `quarantine_epoch`, `reported_local_id`, `action`, `actor`, `actor_ref`, `reason`, `previous_quarantine_reason`, `fencing_token`, `created_at`).
+   * **`worker_presence` (Migration 007):** Status kehadiran Local Worker (`worker_id` PK, `reported_status`, `quarantined`, `last_seen_at`, `updated_at`) dengan evaluasi online/offline server-authoritative (threshold **90 detik**).
+   * **`worker_fallback_fencing_seq` (Migration 008):** Sequence monotonik untuk fencing token setiap attempt Manual 3-Tier Fallback.
+   * **`worker_fallback_policy` (Migration 008):** Kebijakan server-controlled (`policy_key = 'manual_3tier'`, `per_provider_timeout_seconds = 15`, `provider_count = 3`, `nominal_http_budget_seconds = 45` generated, `default_lease_ttl_seconds = 120`, `grace_period_seconds = 30`). `service_role` hanya memiliki privilege **`SELECT`** (read-only).
+   * **`worker_fallback_attempts` (Migration 008):** Pelacakan atomik & audit percobaan Manual 3-Tier Fallback (`attempt_id`, `job_id`, `episode_id`, `agent_id`, `attempt_number`, `fencing_token`, `idempotency_key`, `ceo_session_ref`, `ceo_approval_reason`, `status`: `claimed | running | draining | completed | failed`, `provider_used`, `provider_termination_state`, `per_provider_timeout_seconds`, `provider_count`, `nominal_http_budget_seconds`, `grace_period_seconds`, `lease_expires_at`, `drain_until`, `error_code`, `error_message`, `result_json`).
+7. **Transactional RPCs & Storage (`service_role` only, `SECURITY INVOKER`, `search_path = pg_catalog, public`, Migrations 003–008 — `IMPLEMENTED & PRODUCTION VERIFIED`):**
+   * **Migration 003 (Studio RPCs):** `studio_start_mission`, `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle` (+ internal/trigger `set_updated_at`, `studio_acquire_worker_reset_lock`).
+   * **Migration 004 (Worker Queue + Private Storage):** `worker_enqueue_job`, `worker_claim_next_job`, `worker_heartbeat_job`, `worker_complete_job`, `worker_fail_job`, `worker_cancel_job`, `worker_recover_stale_jobs`, serta private bucket `curiohouse-media` (`public = false`, batas `100 MB`, allowlist MIME ketat).
+   * **Migration 005 (Atomic Render RPC):** `worker_complete_render_job` (diperbarui ke 7 argumen di Migration 006).
+   * **Migration 006 (AI Text & Heavy Compute Resource Governance):**
+     * `worker_enqueue_job(p_episode_id, p_job_type, p_payload_json, p_channel_slug, p_max_attempts)`
+     * `worker_claim_light_job(p_worker_id, p_job_types)` & `worker_claim_next_job(p_worker_id, p_job_types)`
+     * `worker_claim_heavy_job(p_worker_id, p_job_types, p_lease_ttl_seconds)`
+     * `worker_heartbeat_job(p_job_id, p_worker_id, p_log_line)` & `worker_heartbeat_heavy_job(p_job_id, p_worker_id, p_fencing_token, p_lease_ttl_seconds, p_log_line)`
+     * `worker_complete_job(...)`, `worker_complete_render_job(p_job_id, p_worker_id, p_fencing_token, p_video_url, p_process_confirmed_stopped, p_result_json, p_log_line)`, `worker_complete_ai_text_job(p_job_id, p_worker_id, p_fencing_token, p_result_json, p_process_confirmed_stopped, p_provider_used, p_log_line)`
+     * `worker_fail_job(...)`, `worker_fail_heavy_job(p_job_id, p_worker_id, p_fencing_token, p_error, p_error_code, p_retryable, p_process_confirmed_stopped, p_log_line)`, `worker_cancel_job(...)`, `worker_recover_stale_jobs(p_lease_timeout_seconds)`
+     * `worker_report_quarantine(p_worker_id, p_quarantine_id, p_reason, p_fencing_token)`, `studio_clear_quarantine(p_expected_quarantine_id, p_expected_epoch, p_reason, p_confirmed_processes_stopped, p_ceo_session_ref)`, `worker_get_job_finalization_status(p_job_id, p_worker_id, p_fencing_token)`
+     * Pembaruan `studio_approve_episode`, `studio_request_revision`, `studio_reset_agents_idle`.
+   * **Migration 007 (Atomic AI Text Domain Complete & Worker Presence):**
+     * `worker_report_presence(p_worker_id, p_status, p_quarantined)`
+     * `worker_get_presence_status(p_worker_id, p_offline_threshold_seconds)` *(default 90 detik)*
+     * `worker_complete_ai_text_job_atomic(p_job_id, p_worker_id, p_fencing_token, p_result_json, p_domain_payload_json, p_process_confirmed_stopped, p_provider_used, p_log_line)`
+   * **Migration 008 (Manual 3-Tier Fallback Governance — 6 RPCs):**
+     1. `studio_claim_manual_fallback(p_job_id, p_idempotency_key, p_ceo_fallback_approved, p_ceo_session_ref, p_reason, p_lease_ttl_seconds)`
+     2. `studio_mark_manual_fallback_running(p_attempt_id, p_job_id, p_fencing_token, p_idempotency_key)`
+     3. `studio_renew_manual_fallback_lease(p_attempt_id, p_job_id, p_fencing_token, p_lease_ttl_seconds)`
+     4. `studio_complete_manual_fallback_atomic(p_attempt_id, p_job_id, p_fencing_token, p_idempotency_key, p_provider_used, p_result_json, p_domain_payload_json)`
+     5. `studio_fail_manual_fallback_attempt(p_attempt_id, p_job_id, p_fencing_token, p_idempotency_key, p_error_code, p_error_message, p_provider_termination_confirmed)`
+     6. `studio_recover_stale_manual_fallbacks()`
 
-*Skema SQL *version-controlled* (5 file migrasi `001`–`005`), kebijakan RLS default-deny, seed fondasi, dan panduan eksekusi tersedia di `supabase/migrations/`, `supabase/seed.sql`, serta [docs/SUPABASE_SETUP.md](./SUPABASE_SETUP.md).*
+*Skema SQL *version-controlled* (8 file migrasi `001`–`008`), kebijakan RLS default-deny, seed fondasi, dan panduan eksekusi tersedia di `supabase/migrations/`, `supabase/seed.sql`, serta [docs/SUPABASE_SETUP.md](./SUPABASE_SETUP.md). Seluruh Migrations 001–008 telah diterapkan dan diverifikasi di Supabase Production (`IMPLEMENTED & PRODUCTION VERIFIED`).*
 
 ---
 
@@ -114,12 +144,17 @@ CurioHouse/
 ## 7. Keamanan & Audit (`security-audit`) & Standar Desain (`impeccable`)
 
 ### Checklist Keamanan Wajib
-* **Autentikasi CEO:** Middleware proteksi halaman & seluruh endpoint `/api/*` dengan PIN/Auth CEO (cookie `HttpOnly`, `Secure`, `SameSite=Lax`).
-* **Rahasia `.env`:** File `.env.local` wajib masuk `.gitignore`. Hanya `.env.example` (kosong) yang boleh masuk GitHub.
-* **Supabase RLS:** Aktifkan *Row Level Security* pada semua tabel; operasi server memakai `SUPABASE_SECRET_KEY` (fallback kompatibilitas `SUPABASE_SERVICE_ROLE_KEY`) hanya di sisi server.
-* **Anti *Command Injection* (`yt-dlp` & `FFmpeg`):**
-  * URL yang dikirim ke `yt-dlp` wajib divalidasi dengan *allowlist* domain (`youtube.com`, `youtu.be`, `tiktok.com`, `instagram.com`) dan dijalankan dengan `execFile` / `spawn` (argumen array, **bukan** shell string concatenation).
-* **Rate Limiting:** Batasi jumlah klik *generate* per menit agar kuota 3 API key tidak terkuras.
+* **Pemisahan Autentikasi CEO Cookie vs Worker Bearer Token (`web/src/proxy.ts` & `web/src/lib/worker-auth.ts`):**
+  * Seluruh halaman dan endpoint CEO (`/api/studio/*`, `/api/worker/ai-text/enqueue`, `/api/worker/jobs`, `/api/ai/*`) wajib dilindungi sesi CEO PIN/Auth (cookie `HttpOnly`, `Secure`, `SameSite=Lax`). `WORKER_API_TOKEN` ditolak pada seluruh endpoint CEO.
+  * Endpoint Worker API Proxy (`/api/worker/ai-text/{claim,heartbeat,complete,fail}`, `/api/worker/quarantine`, `/api/worker/finalization-status`, `/api/worker/presence`) menggunakan autentikasi Bearer token `WORKER_API_TOKEN` melalui `verifyWorkerRequest(request)` dengan timing-safe comparison, header `Cache-Control: no-store`, dan penolakan fail-closed bila token tidak valid/pendek/kosong.
+* **Rahasia `.env`:** File `.env` / `.env.local` wajib masuk `.gitignore`. Tidak ada secret, token, password, atau kredensial yang boleh masuk ke repository, respons API, maupun DOM client.
+* **Supabase RLS, Least-Privilege Grants, & Atomic RPC Boundary:**
+  * *Row Level Security* aktif pada seluruh 10 tabel (`PUBLIC`, `anon`, `authenticated` dicabut akses tabel, sequence, dan `EXECUTE` RPC).
+  * Privilege `service_role` dibatasi sesuai kebutuhan (mis. `worker_fallback_policy` hanya `SELECT`; `worker_presence` dan `worker_fallback_attempts` hanya `SELECT, INSERT, UPDATE` tanpa `DELETE`).
+  * Seluruh mutasi domain AI Text, Quarantine, dan Manual Fallback **wajib melalui RPC atomik** (nol direct table write dari route handler maupun fallback runner).
+* **Anti *Command Injection* (`yt-dlp`, `FFmpeg`, & `agy` CLI):**
+  * URL `yt-dlp` divalidasi allowlist domain (`youtube.com`, `youtu.be`, `tiktok.com`, `instagram.com`) dan seluruh CLI dijalankan via argumen array (`execFile` / `spawn` / `subprocess.Popen`), **bukan** shell string concatenation.
+* **Rate Limiting:** Rate limiter server-side aktif untuk melindungi endpoint CEO (`/api/studio/ai-text/manual-fallback`, `/recover`, `/api/worker/ai-text/enqueue`, `/api/studio/quarantine/clear`, dan legacy `/api/ai/*`).
 
 ### Aturan Desain (`impeccable` + Modern Isometric Creative Office)
 * Gunakan prinsip kerapian *spacing*, hierarki informasi, dan keterbacaan responsif untuk Mobile PWA (`9:16`) & Desktop 2-Column *Command Center*.
@@ -146,8 +181,10 @@ CurioHouse/
 1. Hubungkan repo GitHub **`CurioHouse`** ke **Vercel** (set *Root Directory* ke `web`).
 2. Masukkan Environment Variables di Vercel:
    * `CEO_PIN_HASH` (atau Auth secret)
+   * `WORKER_API_TOKEN` *(Bearer token khusus komunikasi Local Worker ↔ Web Studio Worker Proxy `/api/worker/*`)*
    * `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SECRET_KEY` *(fallback kompatibilitas: `SUPABASE_SERVICE_ROLE_KEY`)*
-   * `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`
+   * `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` *(untuk Manual 3-Tier Fallback & endpoint legacy `/api/ai/*`)*
+   * *Status Database Production:* Migrations `001`–`008` berstatus **`IMPLEMENTED & PRODUCTION VERIFIED`** di Supabase Production (termasuk rekonsiliasi privilege `service_role` pada `worker_presence`, `worker_fallback_policy`, `worker_fallback_attempts`, dan `worker_fallback_fencing_seq`).
 3. Di menu **Domains** Vercel, tambahkan `curiohouse.ridwanfaiz.web.id`.
 4. Di pengaturan DNS domain `ridwanfaiz.web.id`, tambahkan 1 record:
    * **Type:** `CNAME` | **Name:** `curiohouse` | **Target:** `cname.vercel-dns.com`
@@ -286,196 +323,102 @@ Berdasarkan audit read-only Step 2F.0 terhadap kode aktual (`1214683`) dan evalu
 
 ---
 
-## 12. Antigravity CLI Bridge Integration (`PLANNED DESIGN — NOT IMPLEMENTED`, Milestone 3.1 Spec)
+## 12. Antigravity CLI Bridge, Resource Governance & Manual 3-Tier Fallback (`IMPLEMENTED` — Milestones 3.4–3.5D)
 
-> **Status:** `PLANNED DESIGN — NOT IMPLEMENTED` (Tahap 3 — Design & Spec, Milestone `3.1`). Belum ada migrasi SQL baru, RPC baru, handler CLI di `worker/`, maupun UI konfigurasi provider di `web/`. Seluruh rancangan di bawah mengacu pada hasil feasibility study empiris Tahap 2A–2D *(tercatat pada riwayat audit sesi, belum berupa file laporan di repository)* dan keputusan arsitektur pemilik sistem.
+> **Status:** **`IMPLEMENTED`** (Milestones `3.4`, `3.5A`, `3.5B`, `3.5C`, dan `3.5D` Stage 1 & Stage 2A–2D telah terimplementasi pada branch `main`; Migrations `006`–`008` **`IMPLEMENTED & PRODUCTION VERIFIED`** di Supabase Production; 17 Web test suites & 31 live PostgreSQL disposable tests **`TESTED / VERIFIED`** secara lokal). Pemilihan model per karyawan (`agent_ai_configs` / katalog `agy models`) berstatus **`DEFERRED — NOT IMPLEMENTED`**; endpoint direct `/api/ai/{nolan,tifa,rohan,evelyn}` berstatus **`LEGACY — RETAINED, NOT DEFAULT`**.
 
-### 12.1 Keputusan Arsitektur & Konteks Penggunaan
-Berdasarkan feasibility audit Tahap 1–2D, jalur **Google Antigravity Python SDK (`google-antigravity`)** **tidak dipilih** karena autentikasi resminya bergantung pada `GEMINI_API_KEY` atau Vertex AI ADC, bukan sesi akun Google AI Pro. Jalur yang ditetapkan adalah **Antigravity CLI Bridge** menggunakan **`agy` CLI `v1.5.14`** melalui `subprocess` pada Local Worker.
+### 12.1 Keputusan Arsitektur & Konteks Penggunaan (`IMPLEMENTED`)
+Jalur default agen teks (`Nolan`, `Tifa`, `Rohan`, `Evelyn`) menggunakan **Antigravity CLI Bridge** (`agy` CLI melalui `subprocess` di Local Worker), bukan `google-antigravity` Python SDK. *(Marika tetap memakai TTS Engine/FFmpeg; Ekko tetap memakai Remotion/Three.js/FFmpeg tanpa LLM)*.
 
-* **Konteks Penggunaan Host:**
-  * Single-user pada laptop pribadi **Windows 11 Home Single Language** (`Build 26300.10075`), RAM total `11.71 GB` (free RAM teramati ~`1.55 GB`), free disk `C:` ~`16.17 GB`.
-  * **Satu akun Google AI Pro** digunakan bersama oleh 4 karyawan teks: **`Nolan`**, **`Tifa`**, **`Rohan`**, dan **`Evelyn`** *(Marika tetap memakai TTS Engine/FFmpeg; Ekko tetap memakai Remotion/Three.js/FFmpeg tanpa LLM)*.
-  * Eksekusi bersifat **serial** (berurutan, tidak paralel), **Local Worker** dijalankan manual saat pemilik ingin memproduksi episode, dan seluruh output karyawan teks tetap melewati **approval pemilik di Web Studio**.
-* **Keputusan Isolasi (Risk Acceptance Pemilik):**
-  * Untuk tahap ini, **tidak menggunakan Docker/VM** dan **tidak membuat akun Windows terpisah** demi menjaga konsumsi RAM/disk dan kesederhanaan operasional.
-  * Pemilik menerima risiko sisa dari hasil audit keamanan Tahap 2B–2D dengan syarat seluruh guardrail CLI & Worker di Bagian 12.2 diterapkan secara wajib.
-  * Isolasi akun Windows standar terpisah (+ NTFS ACL & Windows Job Object) dicatat sebagai **opsi hardening opsional masa depan**, bukan *blocker* implementasi saat ini.
+* **Konteks Penggunaan Host & Operasional:**
+  * Single-user pada laptop pribadi Windows 11, **Local Worker dimulai manual** oleh Owner, dan seluruh output agen teks wajib melewati **CEO approval gate** di Web Studio.
+  * Eksekusi `ai_text` bersifat **serial** dan berbagi sumber daya `heavy_compute` secara eksklusif dengan render Ekko (tidak pernah berjalan bersamaan).
+  * Model seluruh agen teks dikunci ke **`DEFAULT`** (`DEFAULT_AI_TEXT_MODEL = "DEFAULT"` di [snapshot-builder.ts](../web/src/lib/ai/snapshot-builder.ts)); [prompts.ts](../web/src/lib/ai/contracts/prompts.ts) menjadi **Single Source of Truth** untuk seluruh prompt.
+  * Risiko sisa isolasi host lokal tanpa Docker/VM diterima Owner dengan syarat seluruh guardrail CLI, process containment, dan OS mutex di Bagian 12.2 diterapkan wajib.
 
-### 12.2 Guardrail Wajib CLI & Local Worker
-Setiap pemanggilan `agy` v1.5.14 dari Local Worker wajib menerapkan seluruh konfigurasi berikut tanpa pengecualian:
-1. **Session `--settings` per job** (file JSON sementara khusus sesi, tidak mengubah `~/.gemini/antigravity-cli/settings.json` global):
-   * `"agentMode": ""` *(mematikan default `auto` mode)*
-   * `"toolPermission": "strict"`
-   * `"allowNonWorkspaceAccess": false`
-   * `"disableSlashCommands": true`
-   * `"useG1Credits": false` *(mencegah pemakaian AI Credits tambahan otomatis)*
-   * `"permissions": { "allow": [], "ask": [], "deny": ["read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"] }`
-2. **Isolasi `cwd` & Argumen Aman:** Dijalankan via array argumen (`subprocess.Popen`, tanpa shell interpolation, tanpa `--dangerously-skip-permissions`, tanpa `--mode plan`) dengan `cwd` pada direktori temporary kosong khusus job di luar repository CurioHouse.
-3. **Output & Schema Terstruktur:** Wajib menyertakan `--output-format stream-json`, `--json-schema <schema_file>`, dan `--disable-slash-commands`.
-4. **Fail-Closed Stream Audit di Worker:** Worker memindai seluruh event `step_update` pada output `stream-json`. Jika ditemukan event `step_type == "tool"` dengan `state == "DONE"`, Worker **wajib menolak hasil** dan menandai job sebagai pelanggaran guardrail.
-5. **Batas Waktu & Pembersihan:** Wajib memasang `--print-timeout` eksplisit + outer timeout Python + penghentian process tree Windows via `taskkill /PID <pid> /T /F`.
-6. **Eksekusi Serial:** Maksimal 1 proses `agy` aktif pada satu waktu dan **dilarang berjalan bersamaan dengan rendering berat Ekko** (`Remotion` / `FFmpeg`).
-7. **Validasi Ulang Output:** Payload terstruktur (`structured_output`) wajib divalidasi kembali melalui validator kontrak CurioHouse (`web/src/lib/ai/contracts/validators.ts`).
+### 12.2 Guardrail Wajib CLI, Process Containment & OS Mutex (`IMPLEMENTED` — Milestones 3.4 & 3.5B)
+Implementasi pada [worker/src/antigravity/](../worker/src/antigravity/) (`settings_builder.py`, `env_builder.py`, `process_runner.py`, `stream_parser.py`, `bridge.py`), [worker/src/ai_text/](../worker/src/ai_text/) (`handler.py`, `schemas.py`), dan [worker/src/process_containment.py](../worker/src/process_containment.py):
+1. **Session `--settings` per job** (`settings_builder.py`): file JSON sementara per sesi dengan `"agentMode": ""`, `"toolPermission": "strict"`, `"allowNonWorkspaceAccess": false`, `"disableSlashCommands": true`, `"useG1Credits": false`, serta `permissions.deny` untuk `read_file(*)`, `write_file(*)`, `command(*)`, `read_url(*)`, `execute_url(*)`, `mcp(*)`.
+2. **Isolasi `cwd`, Env & Argumen Aman** (`env_builder.py`, `process_runner.py`): dijalankan via argumen array `subprocess.Popen` (tanpa shell interpolation) di direktori temporary kosong per job di luar repository.
+3. **Output Terstruktur & Fail-Closed Stream Audit** (`stream_parser.py`): wajib `--output-format stream-json`, `--json-schema`, dan `--disable-slash-commands`. Jika ditemukan event `step_type == "tool"` dengan `state == "DONE"`, Worker menolak hasil sebagai pelanggaran guardrail.
+4. **Timeout Berlapis, Process Containment & OS Mutex** (`process_containment.py`, `poller.py`): `--print-timeout` + outer timeout Python + Windows Job Object / `taskkill /PID <pid> /T /F` + local OS mutex `heavy_compute` untuk memastikan proses anak benar-benar berhenti (`process_confirmed_stopped`) sebelum melepas lease atau melakukan finalisasi. Jika terminasi proses tidak dapat dikonfirmasi, Worker memicu **`worker_report_quarantine`** untuk mengisolasi `heavy_compute` hingga dibersihkan manual oleh CEO.
+5. **Validasi Ulang Output:** Output JSON divalidasi ulang di backend Web Studio melalui [validators.ts](../web/src/lib/ai/contracts/validators.ts) dan [domain-payload.ts](../web/src/lib/ai/domain-payload.ts) sebelum penulisan atomik ke database.
 
 > [!WARNING]
-> **Peringatan Keamanan Eksplisit:** Audit empiris (Tahap 2B.4) membuktikan bahwa **`search_web` tetap berhasil berjalan (`state: "DONE"`)** meskipun `permission_mode: "strict"` dan 6 wildcard `permissions.deny` telah diterapkan. Sejumlah tool bawaan lain (`invoke_subagent`, `run_workflow`, `schedule`, `delete_knowledge`, `generate_image`, `notebook_execution`) berstatus `UNVERIFIED`, dan `--sandbox` belum terbukti aktif secara runtime (`UNVERIFIED`). Audit `stream-json` di Worker merupakan **deteksi pasca-kejadian**, bukan pencegahan mutlak sebelum tool dieksekusi. Oleh karena itu, konfigurasi ini **bukan sandbox atau isolasi keamanan sempurna**.
+> **Peringatan Keamanan Eksplisit:** Audit empiris (Tahap 2B.4) mencatat bahwa `search_web` pada `agy` dapat tetap berjalan meski `toolPermission: "strict"` aktif, dan audit `stream-json` merupakan deteksi pasca-kejadian. Konfigurasi ini bukan sandbox OS sempurna; seluruh guardrail Worker + validasi backend Web Studio + CEO approval gate tetap wajib dipertahankan.
 
-### 12.3 Desain Dual-Provider & Konfigurasi Model per Karyawan (`PLANNED DESIGN — NOT IMPLEMENTED`, Milestone 3.2 Spec)
-| Provider | Mekanisme Eksekusi | Autentikasi | Peran |
-| :--- | :--- | :--- | :--- |
-| **`antigravity`** | `agy` CLI `v1.5.14` dieksekusi oleh **Local Worker** *(tidak dipanggil langsung dari browser atau API Route Web Studio)* | Sesi Google AI Pro OAuth lokal | Provider utama (opsional per karyawan) |
-| **`api_3tier`** | Router server-side eksisting (`web/src/lib/ai/router.ts`: `generateStructuredJson`, urutan `Gemini → Groq → OpenRouter`) | `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Jalur API eksisting yang tetap dipertahankan penuh |
+### 12.3 Model `DEFAULT`, Immutable Snapshot & Deferred Model Selection
+* **Implementasi Aktual (`IMPLEMENTED` — `web/src/lib/ai/snapshot-builder.ts`):**
+  * Saat CEO memicu `POST /api/worker/ai-text/enqueue`, server membangun immutable `config_snapshot_json` dari [prompts.ts](../web/src/lib/ai/contracts/prompts.ts) dengan `model: "DEFAULT"`, domain context tepercaya dari database, validation options, dan timeout (`generation_timeout_sec: 90`, `startup_timeout_sec: 20`, `outer_timeout_sec: 120`).
+  * Client **dilarang** menyisipkan prompt, model, atau konfigurasi snapshot; perubahan prompt di kode tidak mengubah snapshot job yang sudah `queued`/`running`.
+* **Endpoint Direct 3-Tier Eksisting (`LEGACY — RETAINED, NOT DEFAULT`):**
+  * Endpoint `POST /api/ai/{nolan,tifa,rohan,evelyn}` tetap ada beserta test suite-nya untuk kompatibilitas, namun **bukan jalur default**.
+* **Pemilihan Model per Karyawan (`DEFERRED — NOT IMPLEMENTED`):**
+  * Rancangan tabel `public.agent_ai_configs` dan sinkronisasi katalog `agy models` ditunda (`DEFERRED — NOT IMPLEMENTED`). Saat ini tidak ada tabel konfigurasi model per karyawan maupun UI pemilihan model; seluruh 4 agen teks menggunakan model `DEFAULT`.
 
-#### 12.3.1 Kondisi Aktual Terverifikasi (`VERIFIED`) vs Penyimpanan Konfigurasi (`PLANNED DESIGN`)
-* **Kondisi Aktual (`VERIFIED`):** Saat ini belum ada tabel atau mekanisme penyimpanan preferensi provider/model per karyawan di Supabase maupun UI. Model API 3-Tier didefinisikan secara global di [web/src/lib/ai/env.ts](../web/src/lib/ai/env.ts) (`gemini`: `gemini-2.5-flash` / `GEMINI_MODEL`, `groq`: `llama-3.3-70b-versatile` / `GROQ_MODEL`, `openrouter`: `openrouter/free` / `OPENROUTER_MODEL`), kesiapan env diperiksa lewat `GET /api/ai/readiness`, dan `GenerateStructuredJsonOptions<T>` di [web/src/lib/ai/types.ts](../web/src/lib/ai/types.ts) belum mendukung override model per pemanggilan.
-* **Penyimpanan yang Direkomendasikan (`PLANNED DESIGN`):** Tabel baru di Supabase (mis. `public.agent_ai_configs`, RLS `service_role` only, diakses via CEO-authenticated Route Handler) — **bukan** file lokal (karena Vercel serverless bersifat *ephemeral*) dan **bukan** `localStorage` browser (karena harus sinkron antar HP PWA, Desktop, server Next.js, dan Local Worker).
-* **Struktur Konfigurasi Per Karyawan (`Nolan`, `Tifa`, `Rohan`, `Evelyn`) — Keputusan Final: *Default yang dapat diubah manual*:**
-  * `agent_id`: `'nolan' | 'tifa' | 'rohan' | 'evelyn'` *(eksklusif 4 karyawan teks; `boss`, `marika`, dan `ekko` tidak masuk konfigurasi LLM ini)*.
-  * `provider`: `'antigravity' | 'api_3tier'` *(provider default/aktif karyawan; tiap karyawan boleh memakai provider berbeda)*.
-  * `model`: slug model spesifik untuk `antigravity` (dari katalog `agy models`), atau `"auto"` / model tier yang didukung untuk `api_3tier`.
-  * `updated_at`: timestamp pembaruan terakhir untuk sinkronisasi snapshot & UI.
-  * **Validasi Kombinasi:** Server menolak kombinasi provider/model yang tidak valid (model Antigravity wajib cocok dengan katalog `agy models` tersinkronisasi; model API 3-Tier wajib cocok dengan tier/model yang didukung adapter `gemini`/`groq`/`openrouter`).
-  * **Fallback Default Jika Belum Terkonfigurasi (`NEEDS CONFIRMATION`):** Jika baris karyawan belum ada di DB, sistem memakai baseline default server (rekomendasi: `api_3tier` + `"auto"` agar langsung bekerja tanpa bergantung pada Worker, atau `antigravity` bila dikonfirmasi pemilik). Model default spesifik per karyawan juga berstatus `NEEDS CONFIRMATION` sebelum implementasi.
+### 12.4 Arsitektur Antrean, Resource Governance, Worker Proxy & Presence (`IMPLEMENTED` — Migrations 006 & 007)
 
-#### 12.3.2 Pengelolaan Daftar Model (Model Catalog — `PLANNED DESIGN`)
-* **Antigravity (`agy models` → Sinkronisasi Lokal ke Supabase):** Karena `agy` hanya dapat berjalan di laptop lokal dan browser/Vercel dilarang memanggil CLI langsung, **Local Worker** menjalankan `agy models` saat startup (serta pembaruan berkala/manual) lalu menyinkronkan daftar `{ slug, label, synced_at }` ke metadata katalog di Supabase (`PLANNED DESIGN`). Web Studio membaca daftar tersebut lewat Route Handler CEO-authenticated. Jika belum pernah disinkronkan, UI menampilkan status belum tersinkronisasi tanpa mengarang daftar model.
-* **API 3-Tier (Dari Backend Server):** Diambil langsung dari konfigurasi server aktual (`getAiEnvStatus()` di `web/src/lib/ai/env.ts` via `GET /api/ai/readiness`), menampilkan model aktif tiap tier (`gemini-2.5-flash`, `llama-3.3-70b-versatile`, `openrouter/free`, atau override env) beserta status `configured: true/false`.
+#### 12.4.1 Autentikasi Worker API Proxy (`IMPLEMENTED` — Milestone 3.5C)
+* **Opsi 3 (Web Studio Proxy API + `WORKER_API_TOKEN`)** telah dipilih dan diimplementasikan pada [web/src/lib/worker-auth.ts](../web/src/lib/worker-auth.ts), [web/src/proxy.ts](../web/src/proxy.ts), dan [worker/src/worker_api_client.py](../worker/src/worker_api_client.py):
+  * **Worker Bearer Token (`WORKER_API_TOKEN`):** `POST /api/worker/ai-text/{claim,heartbeat,complete,fail}`, `POST /api/worker/quarantine`, `GET /api/worker/finalization-status`, `POST /api/worker/presence`.
+  * **CEO Cookie Only:** `POST /api/worker/ai-text/enqueue`, `POST /api/studio/quarantine/clear`, `POST /api/studio/ai-text/manual-fallback`, `POST /api/studio/ai-text/manual-fallback/recover`.
+  * HTTP `501` dipetakan secara eksplisit sebagai error non-retryable (`WorkerApiNotImplementedError` di `worker_api_client.py`) agar tidak memicu false quarantine.
 
-#### 12.3.3 Antarmuka Web Studio & Snapshot Konfigurasi Job (`PLANNED DESIGN`)
-* **Lokasi UI (`InspectionPanel.tsx`):** Menambahkan seksi **"Konfigurasi Otak AI"** di dalam [InspectionPanel.tsx](../web/src/components/InspectionPanel.tsx) yang muncul otomatis saat karyawan terpilih (`selectedAgentId`) adalah `nolan`, `tifa`, `rohan`, atau `evelyn` (berfungsi seragam di panel kanan Desktop Command Center dan bottom sheet Mobile PWA). Menampilkan provider & model aktif, dropdown ubah manual, indikator ketersediaan (status Local Worker `Online/Offline` + waktu sinkronisasi `agy models`; status kesiapan 3 tier API), pemberitahuan bahwa Antigravity memerlukan Local Worker aktif, serta catatan eksplisit bahwa fallback ke API 3-Tier bersifat manual.
-* **Snapshot Konfigurasi per Job (`config_snapshot`):** Saat job teks dibuat untuk `worker_jobs` (Milestone `3.3`), server membekukan konfigurasi aktif karyawan menjadi objek *immutable*:
-  `{ schemaVersion: 1, agentId, provider, model, apiTierOrder, capturedAt, sourceConfigUpdatedAt }`.
-  * Job yang sudah `queued` atau `running` **wajib** memakai `config_snapshot` aslinya dan tidak terpengaruh perubahan konfigurasi karyawan berikutnya.
-  * Job baru selalu mengambil konfigurasi terbaru dari database.
-  * Jika fallback manual disetujui untuk 1 job gagal (Milestone `3.8`), perpindahan ke `api_3tier` hanya berlaku untuk job tersebut (terhubung via `fallback_parent_job_id`) tanpa mengubah konfigurasi default karyawan.
-* **Penanganan Kondisi Khusus (`PLANNED DESIGN`):**
-  1. *Konfigurasi belum ada:* gunakan baseline default server dengan indikator di UI.
-  2. *Model tersimpan tidak lagi tersedia di katalog `agy models`:* tandai peringatan di UI dan blokir enqueue job baru sampai pemilik memilih model valid (tanpa penggantian model diam-diam).
-  3. *Antigravity dipilih saat Local Worker offline:* job tetap masuk antrean (`WAIT`), Web Studio tidak mengambil alih otomatis ke API 3-Tier.
-  4. *Gangguan API 3-Tier:* fallback internal `Gemini → Groq → OpenRouter` pada `router.ts` tetap berjalan utuh tanpa perombakan.
-  5. *Ganti provider saat job `queued` / ganti model saat job `running`:* job aktif/antre tetap memakai `config_snapshot` awalnya; konfigurasi baru hanya berlaku untuk job berikutnya.
-* **Batasan yang Belum Terverifikasi (`UNVERIFIED` / `NEEDS CONFIRMATION`):**
-  * Pemilihan model default final untuk masing-masing dari 4 karyawan (`NEEDS CONFIRMATION`).
-  * Apakah `api_3tier` cukup menggunakan mode `"auto"` (mengikuti model env per tier) atau perlu override model spesifik per karyawan di `router.ts` (`NEEDS CONFIRMATION`).
-  * Format tabel/storage katalog sinkronisasi `agy models` & heartbeat status Worker akan dikunci bersama kontrak `worker_jobs` pada Milestone `3.3` (`UNVERIFIED`).
+#### 12.4.2 Heavy Compute Resource Lease, Fencing & Quarantine (`IMPLEMENTED` — Migration 006)
+* Mutual exclusion global antara `ai_text` dan `render` ditegakkan secara persisten melalui tabel **`public.worker_resource_leases`** (`resource_key = 'heavy_compute'`, status `free | leased | quarantined`) dengan **`fencing_token`** monotonik (bukan sekadar advisory lock sementara).
+* Klaim pekerjaan berat hanya melalui `worker_claim_heavy_job`, heartbeat melalui `worker_heartbeat_heavy_job`, kegagalan melalui `worker_fail_heavy_job`, dan finalisasi AI Text melalui `worker_complete_ai_text_job_atomic` (Migration 007) yang mewajibkan `p_process_confirmed_stopped = true`.
+* Apabila terminasi proses anak gagal dikonfirmasi, Worker melaporkan quarantine via `worker_report_quarantine` (tercatat di `worker_quarantine_audit_logs`). Pembersihan quarantine **hanya** dapat dilakukan manual oleh CEO melalui `POST /api/studio/quarantine/clear` → `studio_clear_quarantine` (mencocokkan `expected_quarantine_id`, `expected_epoch`, alasan, konfirmasi proses berhenti, dan `ceo_session_ref` hasil hash SHA-256 server-side).
 
-### 12.4 Desain Antrean Job Teks (`public.worker_jobs` — `PLANNED DESIGN — NOT IMPLEMENTED`, Milestone 3.3 Spec)
-Integrasi memanfaatkan pola pull-based queue `public.worker_jobs` yang sudah berjalan di Supabase & Local Worker (Migrations `001` & `004`), tanpa mengubah skema database pada Milestone `3.3`.
+#### 12.4.3 Worker Presence & Offline Threshold 90 Detik (`IMPLEMENTED` — Migration 007 & Stage 2C Step 2)
+* Local Worker (`poller.py`, `DEFAULT_PRESENCE_INTERVAL_SEC = 30.0`) melaporkan status berkala (`online` / `busy`, dan `offline` saat shutdown bersih jika tidak ada job aktif) ke `POST /api/worker/presence` → `worker_report_presence` pada tabel `public.worker_presence`.
+* `worker_get_presence_status` mengevaluasi `is_online` dan `effective_status` secara **server-authoritative** menggunakan threshold **90 detik** (`now() - last_seen_at <= 90s`).
+* Ketika Worker offline, job `ai_text` tetap menunggu (`queued`) — **tidak ada** Web Studio takeover dan **tidak ada** automatic background Worker start.
 
-#### 12.4.1 Skema & Mekanisme Aktual Terverifikasi (`VERIFIED` — Migrations 001 & 004)
-* **Kolom `public.worker_jobs`:** `id`, `episode_id` (`uuid not null references public.episodes(id)`), `job_type`, `payload_json`, `status` (`queued | running | completed | failed | cancelled`), `logs`, `locked_by`, `locked_at`, `heartbeat_at`, `attempts`, `max_attempts` (`1..10`, default `3`), `last_error`, `created_at`, `updated_at`.
-* **Constraint & Index Eksisting:** `job_type` dibatasi `('yt_dlp', 'audio', 'render')` pada CHECK constraint tabel, RPC `worker_enqueue_job`, dan `ALLOWED_JOB_TYPES` ([worker/src/config.py](../worker/src/config.py)). Partial unique index `worker_jobs_active_episode_type_uniq` pada `(episode_id, job_type) where status in ('queued', 'running')` dan `worker_jobs_running_heartbeat_idx`.
-* **Atomic Claim & Heartbeat Eksisting:** `worker_claim_next_job` sudah memakai transaksi tunggal PostgreSQL dengan `FOR UPDATE SKIP LOCKED` (bounded scan `limit 20`), row lock `episodes`, dan klaim kondisional `agent_states` (`where state in ('idle', 'done', 'error', 'waiting_approval')`). `worker_heartbeat_job` hanya memperpanjang lease jika `status = 'running' and locked_by = v_worker_id` (melempar `CONFLICT_LEASE_LOST` bila lease hilang), digerakkan `HeartbeatRunner` (`30s` interval, maks `3` gagal berturut-turut, lease timeout `300s`), dan `worker_recover_stale_jobs` memulihkan job yang lease-nya kedaluwarsa.
+### 12.5 Manual 3-Tier Fallback, Idempotency, Draining & Stale Recovery (`IMPLEMENTED` — Migration 008 & Stage 2A–2D)
 
-#### 12.4.2 Perluasan Kontrak Job Teks (`PLANNED DESIGN — NOT IMPLEMENTED`)
-* **Pemisahan Jalur Eksekusi:** `public.worker_jobs` untuk `ai_text` **hanya** menampung job teks yang dieksekusi oleh **Local Worker via Antigravity CLI (`agy`)**. Jalur **`api_3tier`** (`Gemini → Groq → OpenRouter`) tetap dieksekusi langsung oleh **backend Web Studio** ([web/src/lib/ai/router.ts](../web/src/lib/ai/router.ts)) — baik untuk permintaan langsung maupun ketika fallback manual disetujui.
-* **Tipe Job (`NEEDS CONFIRMATION`):** Rekomendasi menambah 1 tipe terpadu **`'ai_text'`** (mengunci maksimal 1 job teks aktif per episode melalui partial unique index eksisting) dengan penyelarasan serentak pada CHECK constraint `worker_jobs`, RPC `worker_enqueue_job`, `worker_claim_next_job`, dan `ALLOWED_JOB_TYPES`.
-* **Pemisahan Kolom Khusus vs JSON (tanpa menyimpan API key, OAuth token, atau `service_role` key di payload/result):**
-  * **Kolom Khusus Baru pada `worker_jobs` (`PLANNED DESIGN`):** `result_json jsonb`, `error_code text` (`auth_required | quota_exceeded | timeout | guardrail_violation | validation_failed | invalid_model | cli_error | lease_expired`), `fallback_eligible boolean` *(false untuk `guardrail_violation`)*, dan **`finalization_key text`** *(disimpan persisten pada baris `worker_jobs` dengan partial unique index `where finalization_key is not null`, terikat pada `job_id`)*; sementara jejak keputusan & eksekusi fallback backend dicatat pada tabel terpisah `public.ai_fallback_executions` (lihat `12.4.5`).
-  * **Di dalam `payload_json`:** `employee_id` (`nolan | tifa | rohan | evelyn`), `channel_slug`, `config_snapshot` (`{ schemaVersion: 1, agentId, provider, model, apiTierOrder, capturedAt, sourceConfigUpdatedAt }`), `input_context` (sesuai kontrak input validator), dan `timeout_sec`.
-  * **Di dalam `result_json`:** `schema_version`, `provider_used`, `model_used`, `structured_output`, `stream_audit` (`permission_mode`, `tool_events_count`, `tool_done_count`), `usage`, dan `duration_sec`.
-* **Validasi Provider, Model, & Snapshot per Jalur:**
-  * **Jalur Local Worker (`worker_jobs` `ai_text`):** Memvalidasi `config_snapshot.schemaVersion == 1`, `config_snapshot.provider == "antigravity"`, `agentId` valid (`nolan|tifa|rohan|evelyn`), dan `model` tersedia pada daftar lokal `agy models` (jika tidak → gagal permanen `invalid_model`).
-  * **Jalur Backend Web Studio (`api_3tier` langsung atau fallback manual):** Memvalidasi `provider == "api_3tier"`, urutan tier `Gemini → Groq → OpenRouter` (`apiTierOrder`), kesiapan env (`getAiEnvStatus()`), serta kesesuaian model dengan adapter `gemini`/`groq`/`openrouter` di `web/src/lib/ai/env.ts` (**tidak** menerapkan aturan `provider == "antigravity"`).
-* **Pemisahan Lifecycle Status:** `worker_jobs.status` dipertahankan sederhana (`queued | running | completed | failed | cancelled`) untuk siklus eksekusi Worker; keputusan & eksekusi fallback backend dilacak pada `public.ai_fallback_executions`; sedangkan approval editorial pemilik tetap menggunakan `public.episodes.status` dan `public.agent_states.state` (`waiting_approval`, `done`, `error`).
+Seluruh mekanisme Manual 3-Tier Fallback dijalankan di backend Web Studio ([web/src/lib/ai/manual-fallback-runner.ts](../web/src/lib/ai/manual-fallback-runner.ts)) menggunakan **6 RPC atomik Migration 008** (nol direct table write), dengan kebijakan server-controlled di **`public.worker_fallback_policy`** (`policy_key = 'manual_3tier'`, `service_role` SELECT-only):
 
-#### 12.4.3 Mutual Exclusion Global (`ai_text` ↔ `render`) & Worker Presence (`PLANNED DESIGN — NOT IMPLEMENTED`)
-* **Audit Lock Ordering Aktual (`VERIFIED`):** Migration `003` (`studio_acquire_worker_reset_lock()`) menggunakan `pg_advisory_xact_lock(4301001, 1)` sebelum row lock; Migration `004` (`public.worker_claim_next_job`) saat ini menangani klaim seluruh tipe job termasuk `render` tetapi **belum memiliki advisory lock mutual exclusion global**; Migration `005` (`worker_complete_render_job`) menegakkan urutan lock `worker_jobs → episodes → agent_states`.
-* **Gerbang Tunggal Mutual Exclusion Global Atomik (`PLANNED DESIGN — NOT IMPLEMENTED`):**
-  * **`public.worker_claim_next_job` sebagai satu-satunya gerbang claim bersama** untuk `ai_text` dan `render` (**tidak boleh ada jalur claim alternatif** yang melewati lock ini).
-  * Kedua tipe (`ai_text` dan `render`) **wajib** mengambil transaction-scoped PostgreSQL Advisory Lock dengan key bersama **`(4301001, 2)`** (terpisah dari `(4301001, 1)` milik Migration 003) **sebelum** row lock pada `worker_jobs`, `episodes`, atau `agent_states` agar bebas deadlock.
-  * Di dalam **satu transaksi yang sama**, `worker_claim_next_job` memeriksa `exists (select 1 from public.worker_jobs where job_type in ('ai_text', 'render') and status = 'running')` lintas seluruh episode/channel dan mengubah status kandidat menjadi `running` secara atomik.
-  * **Pelepasan Lock vs Penanda Aktif:** `pg_advisory_xact_lock(4301001, 2)` **dilepaskan otomatis saat transaksi claim commit atau rollback** (tidak ditahan selama CLI/Remotion berjalan); `worker_jobs.status = 'running'` menjadi penanda durabel pekerjaan aktif hingga selesai/gagal/dibatalkan atau dipulihkan `worker_recover_stale_jobs`.
-* **Status Local Worker Online/Offline (`PLANNED DESIGN`):** Tabel ringan `public.worker_presence` (`worker_id` PK, `status`: `online | stopping`, `supported_job_types`, `agy_version`, `last_seen_at`, `active_job_id`, `models_synced_at`) diperbarui via RPC heartbeat setiap `30s` dan `stopping` saat shutdown bersih. Worker dinyatakan **`online` hanya jika** `status = 'online'` dan `now() - last_seen_at <= 90s` (`NEEDS CONFIRMATION`); jika melewati batas (crash/mati) atau `stopping`, Web Studio menampilkan **`Offline`** dan job Antigravity tetap **`WAIT`** (`queued`).
+* **Parameter Policy Aktual (`worker_fallback_policy`):**
+  * Timeout per provider: **`15s`** × **`3`** provider (`Gemini → Groq → OpenRouter`) = nominal HTTP budget **`45s`** *(nominal budget, bukan jaminan hard wall-clock JS/external inference termination)*.
+  * Default lease TTL: **`120s`** (valid `30–300s`); grace period: **`30s`** (valid `10–120s`); batas percobaan: maksimal **2 attempt per job**.
+* **Alur Atomik & Fencing (`manual-fallback-runner.ts` + Migration 008):**
+  1. CEO memicu `POST /api/studio/ai-text/manual-fallback` dengan tepat 4 field (`job_id`, `idempotency_key`, `ceo_fallback_approved: true`, `reason` 1–500 karakter).
+  2. `studio_claim_manual_fallback` memeriksa replay `(job_id, idempotency_key)` terlebih dahulu (replay `completed` dikembalikan tanpa memanggil provider), memverifikasi `worker_jobs.status = 'failed'`, menaikkan `fallback_count` langsung saat claim, menerbitkan `fencing_token` dari `worker_fallback_fencing_seq`, dan mengizinkan fallback berjalan meskipun `heavy_compute` lokal berstatus `quarantined`.
+  3. Setelah validasi immutable snapshot & ketersediaan API key, `studio_mark_manual_fallback_running` mengaktifkan attempt dan runner memulai adaptive sequential lease renewal (`studio_renew_manual_fallback_lease`).
+  4. Runner menjalankan provider secara serial (`Gemini → Groq → OpenRouter`). Jika terjadi error dengan terminasi provider yang tidak terkonfirmasi (`timeout`, `network_error`, `unreadable_response`, `leaseLost`, atau `signal.aborted`), loop **wajib berhenti** tanpa memanggil provider berikutnya dan `studio_fail_manual_fallback_attempt` memindahkan attempt ke status **`draining`** (`provider_termination_state = 'unconfirmed'`) hingga melewati `drain_until`.
+  5. Jika output lolos [validators.ts](../web/src/lib/ai/contracts/validators.ts) dan [domain-payload.ts](../web/src/lib/ai/domain-payload.ts) serta lease masih valid, `studio_complete_manual_fallback_atomic` memfinalisasi attempt, memperbarui `episodes`/`ideas_ledger`/`agent_states` ke `waiting_approval`, dan menyelesaikan job dalam satu transaksi PostgreSQL.
+* **Stale Fallback Recovery (`POST /api/studio/ai-text/manual-fallback/recover`):**
+  * Memanggil `studio_recover_stale_manual_fallbacks()` untuk memulihkan attempt `claimed`/`running` yang melewati `lease_expires_at + grace_period` atau attempt `draining` yang melewati `drain_until`. Recovery **tidak pernah** menjalankan ulang attempt secara otomatis.
 
-#### 12.4.4 Autentikasi & Otorisasi Local Worker (`NEEDS CONFIRMATION`)
-* **Kondisi Aktual (`VERIFIED`):** Local Worker saat ini memakai `SUPABASE_SECRET_KEY` (`service_role`, fallback `SUPABASE_SERVICE_ROLE_KEY`) di `worker/.env` (gitignored, diredaksi di log). **Penggunaan `service_role` lokal untuk integrasi Antigravity belum dianggap disetujui oleh pemilik.**
-* **Perbandingan 3 Opsi:**
-  1. **Opsi 1 — `service_role` di Local Worker:** *Kompleksitas rendah* (sudah dipakai Milestone 2.1–2.3), tetapi memiliki *blast radius* penuh ke seluruh tabel & Storage jika laptop/`worker/.env` dikompromikan, dan rotasi key berdampak ke semua pemakai key yang sama.
-  2. **Opsi 2 — Supabase Auth / Custom JWT + RLS Sempit + `SECURITY DEFINER` RPC:** Least-privilege di level DB, tetapi menambah kompleksitas manajemen sesi/refresh token di Python Worker dan mengharuskan audit ketat `SECURITY DEFINER` (berbeda dari seluruh RPC eksisting yang memakai `SECURITY INVOKER`).
-  3. **Opsi 3 — Web Studio Proxy API (`/api/worker/*`) + `WORKER_API_TOKEN` Khusus (Direkomendasikan untuk Least-Privilege):** Laptop tidak pernah menyimpan `SUPABASE_SECRET_KEY`; rotasi token independen dari Supabase; backend Next.js langsung menegakkan otorisasi job, verifikasi lease, dan validasi final `validators.ts` sebelum menulis ke Supabase. *Trade-off:* menambah hop Vercel serverless dan batas durasi/payload fungsi.
-* **Status:** **`NEEDS CONFIRMATION`** — menunggu keputusan eksplisit pemilik sebelum implementasi; tidak ada kredensial baru yang dibuat.
+### 12.6 Web Studio Governance Visibility, CEO Controls & Idempotency Lifecycle (`IMPLEMENTED` — Stage 2C & Stage 2D)
+* **Snapshot & SSE Projection (`Stage 2C Step 1`):** `fetchStudioSnapshot()` ([studio-repository.ts](../web/src/lib/supabase/studio-repository.ts)) → `/api/studio/state` & `/api/studio/stream` (fingerprint governance lengkap) → `useStudioStream()` → `mapSnapshotToGovernanceView()` ([studio-adapter.ts](../web/src/lib/studio-adapter.ts)).
+* **Komponen UI & Isolasi Tab (`Stage 2D`):**
+  * **Tab Bos (CEO-Only):** [GovernanceOverviewCard.tsx](../web/src/components/GovernanceOverviewCard.tsx) menampilkan Worker Presence, Heavy Compute Lease & Quarantine, form CEO Enqueue AI Text, daftar job gagal untuk Manual 3-Tier Fallback, section **Stale Fallback Recovery (CEO)**, dan ringkasan Fallback Policy, dilengkapi modal [ClearQuarantineModal.tsx](../web/src/components/ClearQuarantineModal.tsx) dan [ManualFallbackModal.tsx](../web/src/components/ManualFallbackModal.tsx).
+  * **Tab 6 Agen (`Nolan`..`Evelyn`):** [InspectionPanel.tsx](../web/src/components/InspectionPanel.tsx) hanya menampilkan [AgentAiTextJobCard.tsx](../web/src/components/AgentAiTextJobCard.tsx) secara **read-only** tanpa tombol mutasi governance/fallback.
+* **Parent Lifecycle & Concurrency Dua Arah ([CurioHouseStudio.tsx](../web/src/components/CurioHouseStudio.tsx) & [studio-governance-actions.ts](../web/src/lib/studio-governance-actions.ts)):**
+  * `idempotency_key` dikelola di parent (`pendingFallbackKeysRef`, slot `${jobId}:${fallbackCount}`), tidak pernah dirender di DOM atau disimpan di `localStorage`/`sessionStorage`, dipertahankan saat timeout/error/attempt non-terminal (`claimed | running | draining`), dan hanya dibersihkan lewat `reconcileFallbackIdempotencyKeys()` berdasarkan snapshot server.
+  * Proteksi concurrency dua arah sinkron (`isRunningManualFallbackRef` ↔ `isRecoveringStaleRef` + UI `disabled` state) melalui pure parent controllers `executeOpenManualFallback`, `executeConfirmManualFallback`, dan `executeRecoverStaleFallbacks` mencegah overlap antara Manual Fallback dan Stale Recovery.
 
-#### 12.4.5 Finalisasi Atomik, Persistensi `finalization_key`, Recovery & Retry Fallback (`PLANNED DESIGN — NOT IMPLEMENTED`)
-* **Alur Finalisasi Atomik 7 Langkah & Persistensi `finalization_key`:**
-  * PostgreSQL **tidak** menjalankan validator TypeScript secara langsung; validasi skema dilakukan di backend Next.js sebelum transaksi finalisasi DB (mengikuti pola Migration `005` `worker_complete_render_job`, urutan lock `worker_jobs → episodes → agent_states`).
-  * **`finalization_key` Persisten di Database:** Disimpan pada kolom `public.worker_jobs.finalization_key` (terikat 1-ke-1 pada `job_id`, mis. `<job_id>:attempt:<n>` atau UUID per percobaan) dengan partial unique index `where finalization_key is not null` untuk menjamin keunikan & mencegah penulisan ganda.
-  1. **Pengiriman Worker:** Local Worker mengirim `job_id`, `worker_id`, `finalization_key`, audit `stream-json`, dan `structured_output` setelah *sanity check* JSON awal *(tidak menggantikan validator TypeScript)*.
-  2. **Verifikasi Lease & Idempotency (Backend):** Backend memeriksa status `worker_jobs`:
-     * `status = 'running'` & `locked_by = worker_id` → lanjut ke langkah 3.
-     * `status = 'completed'` & **`finalization_key` sama** → kembalikan sukses idempoten tanpa menulis ulang `episodes`/approval.
-     * `status = 'completed'` & **`finalization_key` berbeda** → tolak dengan `409 CONFLICT_ALREADY_FINALIZED` (mencegah penulisan/approval ganda dari Worker stale atau pengiriman duplikat).
-     * Lease hilang / `locked_by` tidak cocok → tolak dengan `409 CONFLICT_LEASE_LOST`.
-  3. **Validasi Final TypeScript (Backend):** Backend menjalankan validator resmi di [validators.ts](../web/src/lib/ai/contracts/validators.ts). Output tidak valid ditolak dan tidak menyentuh `episodes` atau approval.
-  4. **Pemanggilan RPC Finalisasi:** Hanya jika lolos `validators.ts`, backend memanggil RPC atomik `worker_complete_text_job(p_job_id, p_worker_id, p_finalization_key, p_validated_output, p_result_json)`.
-  5. **Transaksi Tunggal PostgreSQL:** Dalam satu transaksi, DB mengunci `worker_jobs` (`FOR UPDATE`), memverifikasi ulang lease aktif (atau kondisi idempoten `completed` + `finalization_key` sama; menolak jika `finalization_key` berbeda), menulis `status = 'completed'` & `finalization_key` secara persisten, melepas lease, menyimpan `result_json`, memperbarui `episodes` / `ideas_ledger`, dan memperbarui `agent_states`.
-  6. **Rollback Menyeluruh:** Jika satu saja pengecekan/pembaruan gagal (termasuk *race* lease kedaluwarsa di antara langkah 2 dan 5), seluruh transaksi **rollback** — hasil dari lease hilang mustahil masuk ke `episodes` atau approval.
-  7. **Request Berulang:** Retry jaringan dengan `job_id` + `finalization_key` sama bersifat idempoten penuh tanpa duplikasi output/approval.
-* **Arsitektur, Idempotency, Fencing Token, & Crash Recovery Fallback Manual (`public.ai_fallback_executions`):**
-  * **Tabel Terpisah yang Direkomendasikan:** `public.ai_fallback_executions` (`id`, `source_job_id` FK → `worker_jobs.id`, `attempt_number`, **`execution_token`** `uuid NOT NULL UNIQUE` *[fencing token persisten yang selalu berubah pada setiap percobaan baru]*, `idempotency_key` `UNIQUE`, `decision`: `approved | rejected`, `status`: `running | completed | failed | rejected`, `started_at`, `lease_expires_at`, `provider_used`, `model_used`, `result_json`, `error_message`, `created_at`, `completed_at`, + partial unique index pada `source_job_id where status in ('running', 'completed')`). `worker_jobs` tetap murni milik Local Worker, sedangkan output final tetap ditulis hanya sekali ke `episodes` / `ideas_ledger`.
-  * **Pemisahan Peran `idempotency_key` vs `execution_token`:**
-    * **`idempotency_key`** (dari klien per keputusan pemilik): mengenali permintaan ulang dari klien (klik ganda / retry pasca-timeout HTTP) agar tidak membuat eksekusi baru untuk keputusan yang sama.
-    * **`execution_token`** (dibangkitkan & disimpan persisten oleh DB per baris percobaan): bertindak sebagai **fencing token** yang memverifikasi apakah eksekusi backend masih memegang lease aktif saat hendak memfinalisasi hasil; token aktif tunggal per `source_job_id` ditegakkan oleh `status = 'running'` + partial unique index `where status in ('running', 'completed')`.
-  * **Validasi Fencing Token & Lease Atomik Sebelum Finalisasi:** Setelah memperoleh lock secara berurutan (`public.worker_jobs (id = p_source_job_id) FOR UPDATE` → `public.ai_fallback_executions FOR UPDATE`), RPC finalisasi fallback menerima `(p_source_job_id, p_execution_token, p_validated_output)` dan memverifikasi **seluruh 3 kondisi** dalam **satu transaksi PostgreSQL**:
-    1. `status = 'running'`
-    2. `execution_token = p_execution_token`
-    3. `lease_expires_at > clock_timestamp()`
-    Jika salah satu gagal, finalisasi ditolak dan seluruh transaksi rollback (nol penulisan ke `episodes`, tidak mengubah percobaan baru, tidak menggandakan approval) dengan error yang dapat dibedakan: `409 CONFLICT_STALE_EXECUTION_TOKEN` (jika `status <> 'running'` atau token tidak cocok) atau `409 CONFLICT_EXECUTION_LEASE_EXPIRED` (jika token cocok namun lease sudah kedaluwarsa).
-  * **Mekanisme Lease Renewal (`PLANNED DESIGN`):** Ketika proses backend masih aktif menunggu respons `router.ts`, backend dapat memanggil RPC perpanjangan lease (mis. `studio_renew_fallback_lease(p_source_job_id, p_execution_token)`) yang: (a) mengunci `worker_jobs` lalu `ai_fallback_executions` (`FOR UPDATE`), (b) memverifikasi `status = 'running'`, `execution_token = p_execution_token`, dan `lease_expires_at > clock_timestamp()`, (c) memperpanjang `lease_expires_at = clock_timestamp() + <lease_duration>` dengan tetap tunduk pada batas maksimum total waktu eksekusi, serta (d) menolak renewal (`CONFLICT_STALE_EXECUTION_TOKEN` / `CONFLICT_EXECUTION_LEASE_EXPIRED`) bila token sudah tidak aktif, lease telah kedaluwarsa, atau batas maksimum eksekusi tercapai. **Renewal bukan izin memperpanjang lease tanpa batas**; durasi lease, interval heartbeat/renewal, dan batas maksimum total eksekusi tetap **`NEEDS CONFIRMATION`**.
-  * **Idempotency, Stale Execution, & Race Condition (Acuan Waktu DB Aktual `clock_timestamp()`):**
-    * *Perbedaan `clock_timestamp()` vs `now()` untuk lease:* Di PostgreSQL, `now()` tetap membeku pada waktu awal transaksi meskipun transaksi sempat menunggu antrean lock `FOR UPDATE`, sehingga **tidak boleh** dipakai sebagai satu-satunya acuan keabsahan lease. Seluruh evaluasi dan perpanjangan lease (`lease_expires_at > clock_timestamp()`, `clock_timestamp() >= lease_expires_at`, dan penetapan `lease_expires_at`) **wajib menggunakan `clock_timestamp()`** yang dievaluasi **setelah** lock `FOR UPDATE` diperoleh.
-    * *Timeout HTTP klien:* Klien putus sementara backend mungkin masih `running` atau sudah `completed`. Request ulang dengan `idempotency_key` sama memeriksa status tersimpan terlebih dahulu: jika `completed` kembalikan hasil tanpa generasi ulang; jika masih `running` (`lease_expires_at > clock_timestamp()`) kembalikan status *in-progress* tanpa memicu generasi kedua.
-    * *Stale execution & rotasi token:* Melewati `lease_expires_at` (`clock_timestamp() >= lease_expires_at`, durasi `NEEDS CONFIRMATION`) **tidak** otomatis berarti panggilan provider lama berhenti. Sebelum percobaan baru diizinkan, transaksi recovery menandai baris lama `status = 'failed'` (`backend_execution_stale_or_crashed`) secara atomik setelah memastikan hasil belum tersimpan di `episodes`/`ai_fallback_executions`; persetujuan baru pemilik kemudian membuat baris baru dengan `attempt_number + 1` dan **`execution_token` baru**. Proses lama yang selesai belakangan otomatis ditolak oleh cek `execution_token` / `lease_expires_at`.
-    * *Urutan lock anti-race condition:* Baik finalisasi fallback lama, lease renewal, maupun recovery/pembuatan percobaan baru **wajib mengunci baris induk `public.worker_jobs (id = p_source_job_id)` dengan `FOR UPDATE` terlebih dahulu**, lalu `public.ai_fallback_executions` (`FOR UPDATE`), lalu `public.episodes → public.agent_states` (khusus finalisasi). Hanya satu operasi yang menang: bila finalisasi lama menang dulu (sebelum `lease_expires_at`), recovery/percobaan baru melihat status sudah `completed` dan berhenti; bila recovery menang dulu (atau lease sudah melewati `clock_timestamp()`), token lama hangus dan finalisasi/renewal lama ditolak (`CONFLICT_STALE_EXECUTION_TOKEN` / `CONFLICT_EXECUTION_LEASE_EXPIRED`). Mustahil dua percobaan menyimpan hasil untuk `source_job_id` yang sama.
-    * *Kegagalan provider & batasan jujur crash:* Kegagalan terkonfirmasi `router.ts` (`ALL_PROVIDERS_FAILED`) langsung dicatat `failed` tanpa penulisan parsial ke `episodes`. Jika provider API 3-Tier (`Gemini`/`Groq`/`OpenRouter`) sebenarnya telah menyelesaikan generasi tetapi backend crash sebelum menulis ke DB, **hasil yang hilang tersebut tidak dapat dipulihkan otomatis** karena provider tidak menyediakan pengambilan ulang berbasis idempotency key; status dicatat `failed` dan **memerlukan persetujuan eksplisit pemilik** sebelum eksekusi ulang.
-* **Kebijakan Retry Fallback (`MANUAL` & Terbatas):**
-  * Setelah satu percobaan fallback berstatus `failed` terkonfirmasi, **fallback ulang diperbolehkan tetapi TIDAK PERNAH otomatis**: wajib melalui **persetujuan eksplisit pemilik yang baru** dengan `idempotency_key` baru.
-  * Setiap percobaan fallback dicatat sebagai baris baru dengan `id`, `attempt_number`, `idempotency_key`, dan riwayat sendiri pada `public.ai_fallback_executions`, dibatasi oleh batas percobaan maksimum per `source_job_id` *(mis. maks `2–3×`, `NEEDS CONFIRMATION`)*, sementara partial unique index tetap memastikan maksimal 1 eksekusi `running`/`completed` per job induk.
-* **Pemisahan Tegas Retry Teknis vs Fallback Provider:**
-  * **Retry Teknis Worker** (`attempts < max_attempts`, provider & `config_snapshot` sama): hanya untuk kegagalan sementara (`timeout`, `cli_error` transient, `lease_expired`).
-  * **Output Invalid (`validation_failed`):** Maksimal `0×` atau `1×` retry terbatas (`NEEDS CONFIRMATION`) hanya sebelum penulisan ke `episodes`.
-  * **Larangan Retry Berulang & Larangan Fallback Otomatis:** `auth_required` dan `quota_exceeded` tidak di-retry berulang; `guardrail_violation` tidak di-retry dan tidak dialihkan otomatis ke provider lain (`fallback_eligible = false`, wajib tinjauan pemilik).
-
-### 12.5 Timeout, Retry, Lease, & Cleanup
-* **Timeout Berlapis:** `--print-timeout` pada CLI (catatan benchmark Tahap 2C: timer dimulai setelah cold-start CLI ~`4.3s`, menghasilkan exit code `3` / `DEADLINE_EXCEEDED`), dibungkus **outer timeout Python** di Local Worker dan penghentian pohon proses via `taskkill /PID <pid> /T /F`.
-* **Helper Process (`VERIFIED` dari Benchmark Tahap 2C):** Pengujian menunjukkan cold-start `agy` memunculkan 1 child helper daemon sementara (`agy.exe`, ~`119.45 MB` RSS) yang bertahan >`3` detik setelah proses utama selesai sebelum keluar otomatis saat idle. Oleh karena itu, **cleanup instan 100% terhadap helper process tidak diklaim terjamin**; Worker harus memperhitungkan overhead memori sementara ini dan **melarang** eksekusi paralel bersama render berat Ekko.
-* **Lease & Retry Terbatas:** Lease timeout + heartbeat (`worker_heartbeat_job` & `worker_recover_stale_jobs`) mencegah job terkunci permanen bila laptop mati mendadak. Retry hanya diterapkan secara **terbatas** (`attempts < max_attempts`, tanpa retry tak terbatas) untuk kegagalan sementara (mis. network/transient timeout), dan **tidak** me-retry otomatis untuk `auth_required`, `guardrail_violation`, atau error permanen.
-
-### 12.6 Keputusan Fallback Final (`MANUAL` & `WAIT`)
-Keputusan pemilik berikut bersifat final dan **tidak boleh diubah menjadi fallback otomatis**:
-1. **Fallback Provider: `MANUAL`:**
-   * Saat Antigravity gagal, kuota habis, atau mengalami gangguan: sistem mengklasifikasikan penyebab error dan menampilkannya kepada pemilik di Web Studio.
-   * Pemilik harus memberikan **persetujuan eksplisit** sebelum job dialihkan ke `api_3tier` (`Gemini → Groq → OpenRouter`). Jika ditolak, tidak ada perpindahan provider.
-   * Keputusan persetujuan fallback wajib dicatat dan terhubung dengan ID job awal.
-   * **Batasan Guardrail:** Pelanggaran guardrail (seperti deteksi event `step_type: "tool"` berstatus `state: "DONE"`) **tidak boleh** menawarkan perpindahan provider otomatis; kasus tersebut wajib ditinjau pemilik terlebih dahulu.
-2. **Local Worker Offline: `WAIT`:**
-   * Jika Local Worker tidak aktif, job Antigravity **tetap menunggu (`queued`)**. Web Studio **tidak** mengambil alih job tersebut secara otomatis ke API 3-Tier.
-   * Saat Local Worker kembali aktif, job yang masih valid akan diklaim dan diproses. Web Studio menampilkan status aktif/tidaknya Local Worker.
-3. **Pencegahan Duplikasi Eksekusi:**
-   * Ketika pemilik menyetujui fallback manual ke API 3-Tier, sistem wajib menggunakan **atomic transition / claim guard** di database (mis. membatalkan/mengunci baris job Worker secara atomik sebelum menjalankan jalur API 3-Tier) agar satu job tidak pernah diproses bersamaan oleh Local Worker dan Web Studio.
-
-### 12.7 Validasi Output & Alur Approval (`web/src/lib/ai/contracts/validators.ts`)
-Seluruh output dari Antigravity CLI **wajib** tunduk pada kontrak validator aktual CurioHouse tanpa membuat skema output tandingan:
-1. Output `stream-json` CLI diterima dan diperiksa integritas JSON serta audit zero-tool (`step_type: "tool"` `DONE` = tolak).
-2. Payload `structured_output` (atau ekstraksi JSON sesuai aturan `parseJsonFromModelText()`) divalidasi ulang melalui fungsi validator resmi di [validators.ts](../web/src/lib/ai/contracts/validators.ts):
-   * **Nolan:** `validateNolanOutput()` (3–5 ide, cek duplikat terhadap `ideas_ledger`, aturan `hasProvidedSource`).
-   * **Tifa:** `validateTifaOutput()` (3 hook `A`/`B`/`C`, skor `0–100`, 1 pemenang cocok dengan `selectedHookLabel`, durasi target, `fullScript`).
-   * **Rohan:** `validateRohanOutput()` (3–60 scene, `timeRange` `MM:SS-MM:SS`, `durationSec` 1–3s, `allowedCharacters`, sanitasi opsional `cameraPlan` khusus Distriklol via `sanitizeRohanCameraPlan()`).
-   * **Evelyn:** `validateEvelynOutput()` (4 platform: `youtubeShorts` + `seoTitle`, `tiktok`, `instagramReels`, `facebookReels`) + serialisasi `toSerializedPlatformCaptions()`.
-3. Hanya output yang lolos validasi yang boleh disimpan dan diteruskan ke alur approval pemilik di Web Studio; output tidak valid **wajib ditolak** dan tidak pernah dianggap siap pakai.
-
-### 12.8 Rencana Milestone Integrasi Antigravity CLI Bridge (`PLANNED`)
-Seluruh milestone di bawah berstatus rencana (`PLANNED`) kecuali `3.1` (spesifikasi Blueprint ini):
-* **Milestone `3.1`** — Pembaruan Blueprint dan spesifikasi teknis Antigravity CLI Bridge *(dokumen ini)*.
-* **Milestone `3.2`** — Provider configuration per karyawan (`Nolan`, `Tifa`, `Rohan`, `Evelyn`: default + override manual).
-* **Milestone `3.3`** — Kontrak job teks Web ↔ Local Worker (`worker_jobs`, snapshot konfigurasi, status Worker).
-* **Milestone `3.4`** — Prototype Antigravity CLI Bridge (`agy` v1.5.14 runner + session `--settings` + `stream-json`).
-* **Milestone `3.5`** — Integrasi CLI Bridge dengan Local Worker (`WorkerPoller` & `JobDispatcher`).
-* **Milestone `3.6`** — Timeout berlapis, retry terbatas, fail-closed audit stream, dan process-tree cleanup.
-* **Milestone `3.7`** — Validasi output via `validators.ts` dan alur approval Web Studio.
-* **Milestone `3.8`** — Fallback manual ke API 3-Tier dengan atomic guard anti-duplikasi.
-* **Milestone `3.9`** — Pengujian end-to-end terverifikasi.
+### 12.7 Status Milestone Integrasi Antigravity CLI Bridge & Governance
+| Milestone | Cakupan | Status |
+| :--- | :--- | :--- |
+| **Milestone `3.1`–`3.3`** | Spesifikasi awal Antigravity CLI Bridge & kontrak governance | `COMPLETED` *(diperbarui oleh implementasi M3.4–3.5D)* |
+| **Milestone `3.4`** | Antigravity CLI Bridge (`agy` runner, `--settings`, `stream-json` parser, `ai_text` handler) | `IMPLEMENTED & TESTED (Local)` |
+| **Milestone `3.5A`** | Migration 006 (`worker_resource_leases`, `worker_quarantine_audit_logs`, heavy-compute governance RPCs) | `IMPLEMENTED & PRODUCTION VERIFIED` |
+| **Milestone `3.5B`** | Worker process containment, OS mutex, heavy-compute lease, & quarantine reporting (`poller.py`) | `IMPLEMENTED & TESTED (Local)` |
+| **Milestone `3.5C`** | Worker Auth & Proxy Routes (`/api/worker/*`), Migration 007 (`worker_presence`, `worker_complete_ai_text_job_atomic`), `snapshot-builder.ts`, CEO Enqueue & Clear Quarantine | `IMPLEMENTED & TESTED (Local)` *(Migration 007: `PRODUCTION VERIFIED`)* |
+| **Milestone `3.5D` Stage 1** | Migration 008 (`worker_fallback_policy`, `worker_fallback_attempts`, `worker_fallback_fencing_seq`, 6 RPCs Manual Fallback) | `IMPLEMENTED & PRODUCTION VERIFIED` *(DISPOSABLE PG VERIFIED — PostgreSQL 16: 31 live tests berhasil pada disposable database; PostgreSQL 17: validasi eksekusi SQL deployment Migration 008 berhasil pada disposable database)* |
+| **Milestone `3.5D` Stage 2A** | Shared server helpers (`domain-payload.ts`), Migration 008 P0409 error mapping (`worker-auth.ts`) | `IMPLEMENTED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2B** | `manual-fallback-runner.ts` + CEO endpoints `/api/studio/ai-text/manual-fallback` & `/recover` | `IMPLEMENTED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2C** | Studio Snapshot & SSE governance projection + Worker periodic presence reporting (`30s`) | `IMPLEMENTED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Step 1** | Read-Only Governance Visibility UI (`GovernanceOverviewCard`, `AgentAiTextJobCard`, `TopHud`) | `COMPLETED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Step 2** | CEO Enqueue AI Text & Clear Quarantine UI (`ClearQuarantineModal`, `studio-governance-actions.ts`) | `COMPLETED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Substep 3.1** | Manual Fallback client actions & `ManualFallbackModal.tsx` | `COMPLETED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Substep 3.2** | Manual Fallback UI Integration & Idempotency Lifecycle (`pendingFallbackKeysRef`) | `COMPLETED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Substep 3.3 Step 1** | CEO Stale Fallback Recovery — Parent Integration (`executeRecoverStaleFallbacks`) | `COMPLETED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Substep 3.3 Step 2** | CEO Stale Recovery UI & Bidirectional Concurrency Guard (`executeOpenManualFallback`, `executeConfirmManualFallback`) | `COMPLETED & TESTED (Local)` |
+| **Milestone `3.5D` Stage 2D Substep 3.3 Step 3** | Documentation Sync (`PRD.md` v1.4 & `BLUEPRINT.md` v1.12) | `COMPLETED` |
+| **Future (`DEFERRED`)** | Pemilihan model per karyawan (`agent_ai_configs` / `agy models`), LunaVault Motion Graphics, Fase 3 `n8n`, Fase 4 VPS/`9Router`/`Whisper` | `DEFERRED — NOT IMPLEMENTED` |
 
 ---
 
@@ -498,3 +441,4 @@ Seluruh milestone di bawah berstatus rencana (`PLANNED`) kecuali `3.1` (spesifik
 | `v1.9` | 2026-12-04 (Milestone 3.3 Final) | Penyempurnaan akhir Subbagian 12.4 (`PLANNED DESIGN — NOT IMPLEMENTED`): penegasan `public.worker_claim_next_job` sebagai satu-satunya gerbang mutual exclusion `(4301001, 2)` bagi `ai_text` dan `render` tanpa jalur claim alternatif, mekanisme execution lease (`started_at`/`lease_expires_at`) & recovery crash backend pada `public.ai_fallback_executions` (termasuk batasan jujur kehilangan output saat crash), persistensi `finalization_key` pada `worker_jobs` dengan partial unique index (penanganan key sama vs berbeda), serta kebijakan retry fallback manual terbatas dengan `attempt_number` & `idempotency_key` baru. |
 | `v1.10` | 2026-12-04 (Milestone 3.3 Fencing) | Penambahan mekanisme **fencing token (`execution_token`)** pada `public.ai_fallback_executions` di Subbagian `12.4.5` (`PLANNED DESIGN — NOT IMPLEMENTED`): rotasi token persisten per percobaan, validasi token atomik sebelum finalisasi, acuan waktu database `now()`, urutan lock anti-race condition (`worker_jobs FOR UPDATE → ai_fallback_executions FOR UPDATE → episodes → agent_states`), serta pemisahan tegas peran `idempotency_key` (deduplikasi request klien) vs `execution_token` (fencing lease eksekusi). |
 | `v1.11` | 2026-12-04 (Milestone 3.3 Lease Clock) | Penyempurnaan akhir Subbagian `12.4.5` (`PLANNED DESIGN — NOT IMPLEMENTED`): penggantian acuan evaluasi lease dari `now()` ke `clock_timestamp()` setelah lock `FOR UPDATE` diperoleh, pengetatan 3 syarat validasi finalisasi (`status = 'running'`, `execution_token` cocok, `lease_expires_at > clock_timestamp()`) dengan error terpisah (`CONFLICT_STALE_EXECUTION_TOKEN` vs `CONFLICT_EXECUTION_LEASE_EXPIRED`), serta penambahan desain RPC lease renewal terbatas (`studio_renew_fallback_lease`). |
+| `v1.12` | 2026-12-13 (Milestone 3.5D Stage 2D Doc Sync) | Sinkronisasi menyeluruh `BLUEPRINT.md` dengan implementasi aktual Milestones `3.4`–`3.5D`: pembaruan Bagian 1–3 (jalur default `Web Studio → Worker Proxy API → Local Worker → Antigravity CLI`, Manual 3-Tier Fallback `router.ts` + `manual-fallback-runner.ts`, `/api/ai/*` sebagai `LEGACY — RETAINED, NOT DEFAULT`), Bagian 5 (Migrations 006–008 `PRODUCTION VERIFIED` lengkap dengan seluruh tabel, sequence, dan signature RPC aktual), Bagian 7–8 (`WORKER_API_TOKEN`, pemisahan autentikasi Worker vs CEO, RLS & grants), dan Bagian 12 (penggantian kontrak pra-implementasi dengan kontrak aktual resource governance, Worker presence 90s, Manual 3-Tier Fallback maks 2 attempt + draining, Stale Fallback Recovery, Governance UI, `agent_ai_configs` sebagai `DEFERRED — NOT IMPLEMENTED`, dan status milestone 3.4–3.5D). |
