@@ -926,4 +926,294 @@ await test("11. CurioHouseStudio parent wiring: uses pendingFallbackKeysRef, isR
   assert.doesNotMatch(studioSrc, /delete pendingFallbackKeysRef\.current/);
 });
 
-console.log(`\nALL ${passed}/15 STAGE 2D SUBSTEP 3.1 + 3.2 TESTS PASSED`);
+// ============================================================================
+// Substep 3.3 Step 1 — CEO Stale Fallback Recovery Parent Integration Tests
+// ============================================================================
+
+const studioModule = loadTsxModule(
+  path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
+  {
+    "next/navigation": { useRouter: () => ({ replace: () => {} }) },
+    "@/hooks/use-studio-stream": {
+      useStudioStream: () => ({
+        snapshot: null,
+        isLoading: true,
+        connectionStatus: "loading",
+        error: null,
+        refreshNow: async () => {},
+        applySnapshot: () => {},
+      }),
+    },
+    "@/components/TopHud": { TopHud: () => null },
+    "@/components/IsometricOfficeCanvas": { IsometricOfficeCanvas: () => null },
+    "@/components/BottomHud": { BottomHud: () => null },
+    "@/components/InspectionPanel": { InspectionPanel: () => null },
+    "@/components/ClearQuarantineModal": { ClearQuarantineModal: () => null },
+  }
+);
+
+await test("12. Substep 3.3 Step 1: executeRecoverStaleFallbacks handles recoveredCount > 0 and === 0, calls refreshNow(), and releases lock", async () => {
+  const isRecoveringRef = { current: false };
+  const isRunningManualFallbackRef = { current: false };
+  const loadingStates = [];
+  const feedbacks = [];
+  const toasts = [];
+  let refreshCalls = 0;
+  let recoverCalls = 0;
+
+  const okNonZero = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      recoverCalls += 1;
+      return {
+        ok: true,
+        recoveredCount: 2,
+        recoveredDrainingCount: 1,
+        recoveredExpiredCount: 1,
+        recoveredAttemptIds: [ATTEMPT_ID],
+      };
+    },
+    setIsRecovering: (v) => loadingStates.push(v),
+    setFeedback: (f) => feedbacks.push(f),
+    showToast: (m, t) => toasts.push({ m, t }),
+    onUnauthorized: () => {
+      throw new Error("Should not call onUnauthorized");
+    },
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+
+  assert.equal(okNonZero, true);
+  assert.equal(recoverCalls, 1);
+  assert.equal(refreshCalls, 1);
+  assert.equal(isRecoveringRef.current, false);
+  assert.deepEqual(loadingStates, [true, false]);
+  const lastFeedback = feedbacks.at(-1);
+  assert.equal(lastFeedback.tone, "success");
+  assert.match(lastFeedback.message, /2 attempt stale/);
+  assert.match(lastFeedback.message, /1 draining, 1 expired/);
+  assert.equal(lastFeedback.message.includes(IDEMPOTENCY_KEY), false);
+
+  // recoveredCount === 0
+  const okZero = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => ({
+      ok: true,
+      recoveredCount: 0,
+      recoveredDrainingCount: 0,
+      recoveredExpiredCount: 0,
+      recoveredAttemptIds: [],
+    }),
+    setIsRecovering: () => {},
+    setFeedback: (f) => feedbacks.push(f),
+    showToast: () => {},
+    onUnauthorized: () => {},
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+
+  assert.equal(okZero, true);
+  assert.equal(refreshCalls, 2);
+  assert.match(feedbacks.at(-1).message, /Tidak ada attempt stale/);
+});
+
+await test("13. Substep 3.3 Step 1: double submission rejected synchronously and active manual fallback request is protected", async () => {
+  const isRecoveringRef = { current: false };
+  const isRunningManualFallbackRef = { current: false };
+  let recoverCalls = 0;
+  let releaseFirst;
+  const firstPending = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const p1 = studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      recoverCalls += 1;
+      await firstPending;
+      return {
+        ok: true,
+        recoveredCount: 0,
+        recoveredDrainingCount: 0,
+        recoveredExpiredCount: 0,
+        recoveredAttemptIds: [],
+      };
+    },
+    setIsRecovering: () => {},
+    setFeedback: () => {},
+    showToast: () => {},
+    onUnauthorized: () => {},
+    refreshNow: () => {},
+  });
+
+  // Synchronous second call while first is still pending MUST be rejected immediately
+  const secondResult = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      recoverCalls += 1;
+      return {
+        ok: true,
+        recoveredCount: 0,
+        recoveredDrainingCount: 0,
+        recoveredExpiredCount: 0,
+        recoveredAttemptIds: [],
+      };
+    },
+    setIsRecovering: () => {},
+    setFeedback: () => {},
+    showToast: () => {},
+    onUnauthorized: () => {},
+    refreshNow: () => {},
+  });
+  assert.equal(secondResult, false);
+  assert.equal(recoverCalls, 1);
+
+  releaseFirst();
+  assert.equal(await p1, true);
+  assert.equal(isRecoveringRef.current, false);
+
+  // Active manual fallback request blocks recovery from overlapping
+  isRunningManualFallbackRef.current = true;
+  const feedbacks = [];
+  const blockedByFallback = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      recoverCalls += 1;
+      return {
+        ok: true,
+        recoveredCount: 0,
+        recoveredDrainingCount: 0,
+        recoveredExpiredCount: 0,
+        recoveredAttemptIds: [],
+      };
+    },
+    setIsRecovering: () => {},
+    setFeedback: (f) => feedbacks.push(f),
+    showToast: () => {},
+    onUnauthorized: () => {},
+    refreshNow: () => {},
+  });
+  assert.equal(blockedByFallback, false);
+  assert.equal(recoverCalls, 1);
+  assert.equal(feedbacks.at(-1).tone, "error");
+});
+
+await test("14. Substep 3.3 Step 1: handles HTTP 401 redirect, HTTP 429 rate-limit, and general errors safely with ZERO auto-retry", async () => {
+  const isRecoveringRef = { current: false };
+  const isRunningManualFallbackRef = { current: false };
+  let unauthorizedCalls = 0;
+  let refreshCalls = 0;
+  let calls = 0;
+
+  // HTTP 401
+  const r401 = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      calls += 1;
+      return {
+        ok: false,
+        status: 401,
+        code: "UNAUTHORIZED",
+        error: "Sesi CEO berakhir. Silakan login kembali.",
+        unauthorized: true,
+        rateLimited: false,
+      };
+    },
+    setIsRecovering: () => {},
+    setFeedback: () => {},
+    showToast: () => {},
+    onUnauthorized: () => {
+      unauthorizedCalls += 1;
+    },
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+  assert.equal(r401, false);
+  assert.equal(calls, 1);
+  assert.equal(unauthorizedCalls, 1);
+  assert.equal(refreshCalls, 0);
+  assert.equal(isRecoveringRef.current, false);
+
+  // HTTP 429
+  const feedbacks = [];
+  const r429 = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      calls += 1;
+      return {
+        ok: false,
+        status: 429,
+        code: "RATE_LIMITED",
+        error: "Terlalu banyak permintaan. Coba lagi dalam 10 detik.",
+        unauthorized: false,
+        rateLimited: true,
+      };
+    },
+    setIsRecovering: () => {},
+    setFeedback: (f) => feedbacks.push(f),
+    showToast: () => {},
+    onUnauthorized: () => {},
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+  assert.equal(r429, false);
+  assert.equal(calls, 2);
+  assert.equal(refreshCalls, 0);
+  assert.equal(feedbacks.at(-1).tone, "error");
+  assert.match(feedbacks.at(-1).message, /Terlalu banyak permintaan/);
+
+  // General 500 error
+  const r500 = await studioModule.executeRecoverStaleFallbacks({
+    isRecoveringRef,
+    isRunningManualFallbackRef,
+    recoverFn: async () => {
+      calls += 1;
+      return {
+        ok: false,
+        status: 500,
+        code: "INTERNAL_ERROR",
+        error: "Gagal memulihkan percobaan manual fallback yang kedaluwarsa.",
+        unauthorized: false,
+        rateLimited: false,
+      };
+    },
+    setIsRecovering: () => {},
+    setFeedback: (f) => feedbacks.push(f),
+    showToast: () => {},
+    onUnauthorized: () => {},
+    refreshNow: () => {
+      refreshCalls += 1;
+    },
+  });
+  assert.equal(r500, false);
+  assert.equal(calls, 3);
+  assert.equal(refreshCalls, 0);
+  assert.equal(feedbacks.at(-1).tone, "error");
+  assert.equal(isRecoveringRef.current, false);
+});
+
+await test("15. Substep 3.3 Step 1: CurioHouseStudio wires stale recovery ref/state/handler without touching GovernanceOverviewCard or pendingFallbackKeysRef", async () => {
+  const studioSrc = fs.readFileSync(
+    path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
+    "utf8"
+  );
+  assert.match(studioSrc, /isRecoveringStaleRef/);
+  assert.match(studioSrc, /isRecoveringStaleFallbacks/);
+  assert.match(studioSrc, /recoverStaleFeedback/);
+  assert.match(studioSrc, /handleRecoverStaleFallbacks/);
+  assert.match(studioSrc, /recoverStaleFallbackAttempts\(\)/);
+  assert.doesNotMatch(studioSrc, /delete pendingFallbackKeysRef\.current/);
+});
+
+console.log(`\nALL ${passed}/19 STAGE 2D SUBSTEP 3.1 + 3.2 + 3.3-STEP1 TESTS PASSED`);

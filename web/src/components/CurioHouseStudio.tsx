@@ -18,8 +18,10 @@ import {
   getOrCreateFallbackIdempotencyKey,
   isManualFallbackModalSlotValid,
   reconcileFallbackIdempotencyKeys,
+  recoverStaleFallbackAttempts,
   triggerManualFallback,
   type FallbackIdempotencyKeyStore,
+  type RecoverStaleFallbacksResult,
 } from "@/lib/studio-governance-actions";
 import { useStudioStream } from "@/hooks/use-studio-stream";
 import { TopHud } from "@/components/TopHud";
@@ -45,6 +47,71 @@ interface StudioActionApiResponse {
   message?: string;
   error?: string;
   snapshot?: StudioSnapshotDto;
+}
+
+export interface ExecuteRecoverStaleFallbacksDeps {
+  isRecoveringRef: { current: boolean };
+  isRunningManualFallbackRef: { current: boolean };
+  recoverFn: () => Promise<RecoverStaleFallbacksResult>;
+  setIsRecovering: (value: boolean) => void;
+  setFeedback: (value: CeoGovernanceFeedback | null) => void;
+  showToast: (message: string, tone?: "info" | "error") => void;
+  onUnauthorized: () => void;
+  refreshNow: () => void;
+}
+
+/**
+ * Pure parent controller for CEO manual stale fallback recovery.
+ * Enforces synchronous double-submit lock, avoids overlapping with an active
+ * manual fallback request, never retries automatically, never mutates
+ * `pendingFallbackKeysRef`, and refreshes snapshot on success.
+ */
+export async function executeRecoverStaleFallbacks(
+  deps: ExecuteRecoverStaleFallbacksDeps
+): Promise<boolean> {
+  if (deps.isRecoveringRef.current) return false;
+  if (deps.isRunningManualFallbackRef.current) {
+    const busyMsg =
+      "Manual fallback sedang berjalan. Tunggu hingga selesai sebelum menjalankan pemulihan stale.";
+    deps.setFeedback({ tone: "error", message: busyMsg });
+    deps.showToast(busyMsg, "error");
+    return false;
+  }
+
+  deps.isRecoveringRef.current = true;
+  deps.setIsRecovering(true);
+  deps.setFeedback(null);
+
+  try {
+    const result = await deps.recoverFn();
+
+    if (!result.ok) {
+      if (result.unauthorized) {
+        deps.showToast(result.error, "error");
+        deps.onUnauthorized();
+        return false;
+      }
+
+      const safeError = result.rateLimited
+        ? result.error || "Terlalu banyak permintaan pemulihan. Coba lagi beberapa saat."
+        : result.error || "Gagal memulihkan percobaan manual fallback yang kedaluwarsa.";
+      deps.setFeedback({ tone: "error", message: safeError });
+      deps.showToast(safeError, "error");
+      return false;
+    }
+
+    const summaryMsg =
+      result.recoveredCount > 0
+        ? `Berhasil memulihkan ${result.recoveredCount} attempt stale (${result.recoveredDrainingCount} draining, ${result.recoveredExpiredCount} expired).`
+        : "Tidak ada attempt stale yang melewati batas grace/drain saat ini.";
+    deps.setFeedback({ tone: "success", message: summaryMsg });
+    deps.showToast(summaryMsg, "info");
+    deps.refreshNow();
+    return true;
+  } finally {
+    deps.isRecoveringRef.current = false;
+    deps.setIsRecovering(false);
+  }
 }
 
 export function CurioHouseStudio() {
@@ -97,6 +164,11 @@ export function CurioHouseStudio() {
   const [manualFallbackDrainingInfo, setManualFallbackDrainingInfo] =
     useState<ManualFallbackDrainingInfo | null>(null);
   const [manualFallbackFeedback, setManualFallbackFeedback] =
+    useState<CeoGovernanceFeedback | null>(null);
+  const isRecoveringStaleRef = useRef(false);
+  const [isRecoveringStaleFallbacks, setIsRecoveringStaleFallbacks] =
+    useState(false);
+  const [recoverStaleFeedback, setRecoverStaleFeedback] =
     useState<CeoGovernanceFeedback | null>(null);
   const [toast, setToast] = useState<{
     message: string;
@@ -484,6 +556,24 @@ export function CurioHouseStudio() {
       setIsRunningManualFallback(false);
     }
   }
+
+  async function handleRecoverStaleFallbacks() {
+    await executeRecoverStaleFallbacks({
+      isRecoveringRef: isRecoveringStaleRef,
+      isRunningManualFallbackRef,
+      recoverFn: () => recoverStaleFallbackAttempts(),
+      setIsRecovering: setIsRecoveringStaleFallbacks,
+      setFeedback: setRecoverStaleFeedback,
+      showToast,
+      onUnauthorized: () => router.replace("/login"),
+      refreshNow: () => void refreshNow(),
+    });
+  }
+
+  // Wired to GovernanceOverviewCard in Substep 3.3 Step 2
+  void isRecoveringStaleFallbacks;
+  void recoverStaleFeedback;
+  void handleRecoverStaleFallbacks;
 
   // Initial loading shell — never injects mock data
   if (isLoading && !activeChannel) {
