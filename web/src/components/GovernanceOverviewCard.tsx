@@ -1,18 +1,50 @@
 "use client";
 
+import { useState } from "react";
 import type { StudioGovernanceView } from "@/lib/studio-adapter";
 import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
+import type { StudioAiTextAgentId } from "@/lib/supabase/studio-repository";
 import type {
   WorkerPresenceStatus,
   WorkerResourceLeaseStatus,
 } from "@/lib/supabase/types";
+
+export interface CeoGovernanceFeedback {
+  tone: "success" | "error";
+  message: string;
+}
+
+export interface CeoGovernanceActionProps {
+  activeEpisodeId: string | null;
+  activeEpisodeCode: string;
+  isEnqueueing: boolean;
+  enqueueFeedback: CeoGovernanceFeedback | null;
+  onEnqueueAiText: (payload: {
+    agentId: StudioAiTextAgentId;
+    topic?: string;
+  }) => void;
+  isClearingQuarantine: boolean;
+  clearQuarantineFeedback: CeoGovernanceFeedback | null;
+  onOpenClearQuarantine: () => void;
+}
 
 interface GovernanceOverviewCardProps {
   governance: StudioGovernanceView | null;
   connectionStatus?: StreamConnectionStatus;
   error?: string | null;
   snapshotUpdatedAt?: string | null;
+  ceoActions?: CeoGovernanceActionProps;
 }
+
+const AI_TEXT_AGENT_OPTIONS: Array<{
+  id: StudioAiTextAgentId;
+  label: string;
+}> = [
+  { id: "nolan", label: "Nolan (Riset)" },
+  { id: "tifa", label: "Tifa (Naskah)" },
+  { id: "rohan", label: "Rohan (Storyboard)" },
+  { id: "evelyn", label: "Evelyn (Caption)" },
+];
 
 const PRESENCE_BADGE: Record<
   WorkerPresenceStatus,
@@ -80,7 +112,11 @@ export function GovernanceOverviewCard({
   connectionStatus = "live",
   error = null,
   snapshotUpdatedAt = null,
+  ceoActions,
 }: GovernanceOverviewCardProps) {
+  const [selectedAiAgent, setSelectedAiAgent] =
+    useState<StudioAiTextAgentId>("nolan");
+  const [nolanTopic, setNolanTopic] = useState("");
   if (!governance) {
     if (connectionStatus === "loading") {
       return (
@@ -302,9 +338,137 @@ export function GovernanceOverviewCard({
             <p className="text-[11px] text-[var(--ch-channel-text)] pt-0.5 leading-relaxed break-words">
               Alasan: {heavyComputeLease.quarantineReason ?? "—"}
             </p>
+            {ceoActions && heavyComputeLease.quarantineId ? (
+              <div className="pt-1.5">
+                <button
+                  type="button"
+                  data-testid="ceo-open-clear-quarantine-btn"
+                  disabled={ceoActions.isClearingQuarantine}
+                  onClick={ceoActions.onOpenClearQuarantine}
+                  className="ch-btn min-h-[34px] w-full bg-[var(--ch-error-red)] text-[#F6F1E7] text-[11px] font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
+                >
+                  {ceoActions.isClearingQuarantine
+                    ? "Membersihkan Quarantine..."
+                    : "Clear Quarantine (Konfirmasi CEO)"}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {ceoActions?.clearQuarantineFeedback ? (
+          <div
+            role="status"
+            data-testid="ceo-clear-quarantine-feedback"
+            className={`rounded-[var(--ch-radius-xs)] border px-2.5 py-2 text-[11px] leading-relaxed ${
+              ceoActions.clearQuarantineFeedback.tone === "success"
+                ? "border-[var(--ch-success-green)]/60 bg-[var(--ch-success-green)]/14 text-[var(--ch-channel-text)]"
+                : "border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 text-[var(--ch-channel-text)]"
+            }`}
+          >
+            {ceoActions.clearQuarantineFeedback.message}
           </div>
         ) : null}
       </div>
+
+      {/* CEO Action: Enqueue AI Text Job (Bos tab ONLY) */}
+      {ceoActions ? (
+        <div
+          data-testid="ceo-enqueue-ai-text-card"
+          className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <p className="ch-font-display text-[9px] text-[var(--ch-channel-accent)]">
+              ENQUEUE AI TEXT (CEO)
+            </p>
+            <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]">
+              {ceoActions.activeEpisodeId
+                ? ceoActions.activeEpisodeCode
+                : "Tanpa Episode"}
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="ceo-enqueue-agent-select"
+              className="block text-[11px] font-semibold text-[var(--ch-channel-text-muted)]"
+            >
+              Agen AI Text (Antigravity CLI · DEFAULT)
+            </label>
+            <select
+              id="ceo-enqueue-agent-select"
+              data-testid="ceo-enqueue-agent-select"
+              disabled={ceoActions.isEnqueueing}
+              value={selectedAiAgent}
+              onChange={(e) =>
+                setSelectedAiAgent(e.target.value as StudioAiTextAgentId)
+              }
+              className="w-full rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2.5 py-1.5 text-xs text-[var(--ch-channel-text)] focus:outline-none focus:border-[var(--ch-channel-accent)]"
+            >
+              {AI_TEXT_AGENT_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {selectedAiAgent === "nolan" ? (
+            <div className="space-y-1">
+              <label
+                htmlFor="ceo-enqueue-nolan-topic"
+                className="block text-[11px] font-semibold text-[var(--ch-channel-text-muted)]"
+              >
+                Topik Opsional Nolan (maks 300 karakter)
+              </label>
+              <input
+                id="ceo-enqueue-nolan-topic"
+                data-testid="ceo-enqueue-nolan-topic"
+                type="text"
+                maxLength={300}
+                disabled={ceoActions.isEnqueueing}
+                value={nolanTopic}
+                onChange={(e) => setNolanTopic(e.target.value)}
+                placeholder="Kosongkan untuk riset umum channel"
+                className="w-full rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2.5 py-1.5 text-xs text-[var(--ch-channel-text)] placeholder:text-[var(--ch-channel-text-muted)] focus:outline-none focus:border-[var(--ch-channel-accent)]"
+              />
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            data-testid="ceo-enqueue-ai-text-btn"
+            disabled={!ceoActions.activeEpisodeId || ceoActions.isEnqueueing}
+            onClick={() =>
+              ceoActions.onEnqueueAiText({
+                agentId: selectedAiAgent,
+                ...(selectedAiAgent === "nolan" && nolanTopic.trim()
+                  ? { topic: nolanTopic.trim() }
+                  : {}),
+              })
+            }
+            className="ch-btn min-h-[38px] w-full bg-[var(--ch-accent-blue)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
+          >
+            {ceoActions.isEnqueueing
+              ? "Mengantrekan ke Worker..."
+              : "Antrekan AI Text ke Worker"}
+          </button>
+
+          {ceoActions.enqueueFeedback ? (
+            <div
+              role="status"
+              data-testid="ceo-enqueue-feedback"
+              className={`rounded-[var(--ch-radius-xs)] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                ceoActions.enqueueFeedback.tone === "success"
+                  ? "border-[var(--ch-success-green)]/60 bg-[var(--ch-success-green)]/14 text-[var(--ch-channel-text)]"
+                  : "border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 text-[var(--ch-channel-text)]"
+              }`}
+            >
+              {ceoActions.enqueueFeedback.message}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* E. Fallback Policy (Server-Controlled SSOT) */}
       <div

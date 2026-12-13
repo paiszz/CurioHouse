@@ -3,16 +3,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AgentId, ChannelSlug } from "@/lib/studio-mock";
-import type { StudioSnapshotDto } from "@/lib/supabase/studio-repository";
+import type {
+  StudioAiTextAgentId,
+  StudioSnapshotDto,
+} from "@/lib/supabase/studio-repository";
 import {
   mapSnapshotToGovernanceView,
   mapSnapshotToLiveChannels,
 } from "@/lib/studio-adapter";
+import {
+  clearHeavyComputeQuarantine,
+  enqueueAiTextJob,
+} from "@/lib/studio-governance-actions";
 import { useStudioStream } from "@/hooks/use-studio-stream";
 import { TopHud } from "@/components/TopHud";
 import { IsometricOfficeCanvas } from "@/components/IsometricOfficeCanvas";
 import { BottomHud } from "@/components/BottomHud";
 import { InspectionPanel } from "@/components/InspectionPanel";
+import { ClearQuarantineModal } from "@/components/ClearQuarantineModal";
+import type { CeoGovernanceFeedback } from "@/components/GovernanceOverviewCard";
 
 type StudioActionRequest =
   | { action: "start_mission"; channelSlug: ChannelSlug }
@@ -45,6 +54,18 @@ export function CurioHouseStudio() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [isMutating, setIsMutating] = useState(false);
   const isMutatingRef = useRef(false);
+  const [isEnqueueing, setIsEnqueueing] = useState(false);
+  const isEnqueueingRef = useRef(false);
+  const [enqueueFeedback, setEnqueueFeedback] =
+    useState<CeoGovernanceFeedback | null>(null);
+  const [clearQuarantineOpen, setClearQuarantineOpen] = useState(false);
+  const [isClearingQuarantine, setIsClearingQuarantine] = useState(false);
+  const isClearingQuarantineRef = useRef(false);
+  const [clearQuarantineModalError, setClearQuarantineModalError] = useState<
+    string | null
+  >(null);
+  const [clearQuarantineFeedback, setClearQuarantineFeedback] =
+    useState<CeoGovernanceFeedback | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     tone: "info" | "error";
@@ -184,6 +205,95 @@ export function CurioHouseStudio() {
     await runStudioAction({ action: "reset_agents_idle" });
   }
 
+  async function handleEnqueueAiText(payload: {
+    agentId: StudioAiTextAgentId;
+    topic?: string;
+  }) {
+    if (isEnqueueingRef.current) return;
+    if (!activeChannel?.latestEpisodeId) {
+      const msg = "Tidak ada episode aktif yang dapat diantrekan ke Worker.";
+      setEnqueueFeedback({ tone: "error", message: msg });
+      showToast(msg, "error");
+      return;
+    }
+
+    isEnqueueingRef.current = true;
+    setIsEnqueueing(true);
+    setEnqueueFeedback(null);
+
+    try {
+      const result = await enqueueAiTextJob({
+        episodeId: activeChannel.latestEpisodeId,
+        agentId: payload.agentId,
+        channelSlug: activeChannel.slug,
+        topic: payload.topic,
+      });
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          router.replace("/login");
+          return;
+        }
+        setEnqueueFeedback({ tone: "error", message: result.error });
+        showToast(result.error, "error");
+        if (result.conflict) {
+          void refreshNow();
+        }
+        return;
+      }
+
+      const successMsg = `Job AI Text ${result.agentId} diantrekan (${result.status}, ID: ${result.jobId.slice(0, 8)}…).`;
+      setEnqueueFeedback({ tone: "success", message: successMsg });
+      showToast(successMsg, "info");
+      void refreshNow();
+    } finally {
+      isEnqueueingRef.current = false;
+      setIsEnqueueing(false);
+    }
+  }
+
+  async function handleConfirmClearQuarantine(payload: {
+    expectedQuarantineId: string;
+    expectedEpoch: number;
+    reason: string;
+    confirmedProcessesStopped: boolean;
+  }) {
+    if (isClearingQuarantineRef.current) return;
+    isClearingQuarantineRef.current = true;
+    setIsClearingQuarantine(true);
+    setClearQuarantineModalError(null);
+    setClearQuarantineFeedback(null);
+
+    try {
+      const result = await clearHeavyComputeQuarantine(payload);
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          setClearQuarantineOpen(false);
+          router.replace("/login");
+          return;
+        }
+        setClearQuarantineModalError(result.error);
+        setClearQuarantineFeedback({ tone: "error", message: result.error });
+        showToast(result.error, "error");
+        if (result.conflict) {
+          void refreshNow();
+        }
+        return;
+      }
+
+      const successMsg = `Quarantine dibersihkan oleh CEO (status lease: ${result.resourceStatus}).`;
+      setClearQuarantineOpen(false);
+      setClearQuarantineModalError(null);
+      setClearQuarantineFeedback({ tone: "success", message: successMsg });
+      showToast(successMsg, "info");
+      void refreshNow();
+    } finally {
+      isClearingQuarantineRef.current = false;
+      setIsClearingQuarantine(false);
+    }
+  }
+
   // Initial loading shell — never injects mock data
   if (isLoading && !activeChannel) {
     return (
@@ -314,6 +424,19 @@ export function CurioHouseStudio() {
               connectionStatus={connectionStatus}
               streamError={error}
               snapshotUpdatedAt={snapshot?.updatedAt ?? null}
+              ceoGovernanceActions={{
+                activeEpisodeId: activeChannel.latestEpisodeId,
+                activeEpisodeCode: activeChannel.episodeCode,
+                isEnqueueing,
+                enqueueFeedback,
+                onEnqueueAiText: (payload) => void handleEnqueueAiText(payload),
+                isClearingQuarantine,
+                clearQuarantineFeedback,
+                onOpenClearQuarantine: () => {
+                  setClearQuarantineModalError(null);
+                  setClearQuarantineOpen(true);
+                },
+              }}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
               onApprove={() => void handleApprove()}
@@ -340,6 +463,19 @@ export function CurioHouseStudio() {
               connectionStatus={connectionStatus}
               streamError={error}
               snapshotUpdatedAt={snapshot?.updatedAt ?? null}
+              ceoGovernanceActions={{
+                activeEpisodeId: activeChannel.latestEpisodeId,
+                activeEpisodeCode: activeChannel.episodeCode,
+                isEnqueueing,
+                enqueueFeedback,
+                onEnqueueAiText: (payload) => void handleEnqueueAiText(payload),
+                isClearingQuarantine,
+                clearQuarantineFeedback,
+                onOpenClearQuarantine: () => {
+                  setClearQuarantineModalError(null);
+                  setClearQuarantineOpen(true);
+                },
+              }}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
               onApprove={() => void handleApprove()}
@@ -348,6 +484,20 @@ export function CurioHouseStudio() {
             />
           </div>
         </div>
+      ) : null}
+
+      {/* CLEAR QUARANTINE CEO CONFIRMATION MODAL */}
+      {clearQuarantineOpen && governance?.heavyComputeLease.isQuarantined ? (
+        <ClearQuarantineModal
+          lease={governance.heavyComputeLease}
+          isSubmitting={isClearingQuarantine}
+          errorMessage={clearQuarantineModalError}
+          onConfirm={(payload) => void handleConfirmClearQuarantine(payload)}
+          onClose={() => {
+            setClearQuarantineModalError(null);
+            setClearQuarantineOpen(false);
+          }}
+        />
       ) : null}
 
       {/* STUDIO MENU MODAL */}

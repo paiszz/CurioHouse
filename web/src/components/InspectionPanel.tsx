@@ -7,7 +7,10 @@ import type {
   ChannelSimulationData,
 } from "@/lib/studio-mock";
 import { PixelCharacterSprite } from "@/components/PixelSprites";
-import { GovernanceOverviewCard } from "@/components/GovernanceOverviewCard";
+import {
+  GovernanceOverviewCard,
+  type CeoGovernanceActionProps,
+} from "@/components/GovernanceOverviewCard";
 import { AgentAiTextJobCard } from "@/components/AgentAiTextJobCard";
 import type { StudioGovernanceView } from "@/lib/studio-adapter";
 import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
@@ -21,6 +24,7 @@ interface InspectionPanelProps {
   connectionStatus?: StreamConnectionStatus;
   streamError?: string | null;
   snapshotUpdatedAt?: string | null;
+  ceoGovernanceActions?: CeoGovernanceActionProps;
   isMutating?: boolean;
   onSelectAgent: (id: AgentId) => void;
   onApprove: () => void;
@@ -88,6 +92,7 @@ export function InspectionPanel({
   connectionStatus = "live",
   streamError = null,
   snapshotUpdatedAt = null,
+  ceoGovernanceActions,
   isMutating = false,
   onSelectAgent,
   onApprove,
@@ -284,6 +289,7 @@ export function InspectionPanel({
               connectionStatus={connectionStatus}
               error={streamError}
               snapshotUpdatedAt={snapshotUpdatedAt}
+              ceoActions={ceoGovernanceActions}
             />
           </div>
         ) : null}
