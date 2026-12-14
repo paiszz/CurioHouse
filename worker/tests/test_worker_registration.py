@@ -8,6 +8,7 @@ Verifies:
 
 from __future__ import annotations
 
+import logging
 import tempfile
 import threading
 import unittest
@@ -19,6 +20,7 @@ from worker.src.config import WorkerConfig
 from worker.src.dispatcher import JobDispatcher, JobExecutionContext
 from worker.src.errors import LeaseLostError, PermanentJobError
 from worker.src.supabase_queue import ClaimedJob
+from worker.src.worker_api_client import WorkerApiClient
 
 
 def _make_config(tmp_dir: Path) -> WorkerConfig:
@@ -134,6 +136,196 @@ class WorkerRegistrationTests(unittest.TestCase):
                 worker_root=tmp_path,
             )
             self.assertEqual(cfg_env.render_concurrency, 1)
+
+
+class WorkerMainApiClientWiringTests(unittest.TestCase):
+    def _make_cfg(
+        self,
+        tmp_dir: Path,
+        *,
+        web_studio_url: str | None = None,
+        worker_api_token: str | None = None,
+        job_types: tuple[str, ...] = ("audio", "render", "yt_dlp", "ai_text"),
+    ) -> WorkerConfig:
+        return WorkerConfig(
+            supabase_url="https://example.supabase.co",
+            supabase_secret_key="sb-secret-should-never-appear-in-logs",
+            worker_id="worker-wiring-test",
+            job_types=job_types,
+            temp_root=tmp_dir,
+            web_studio_url=web_studio_url,
+            worker_api_token=worker_api_token,
+        )
+
+    def test_main_wires_exact_worker_api_client_instance_and_closes_after_run(self) -> None:
+        secret_token = "wk-super-secret-token-value-1234567890abcdef"
+        call_order: list[str] = []
+        captured_kwargs: dict[str, object] = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._make_cfg(
+                Path(tmp),
+                web_studio_url="https://curiohouse.ridwanfaiz.web.id/",
+                worker_api_token=secret_token,
+            )
+
+            class _FakePoller:
+                def __init__(self, **kwargs: object) -> None:
+                    captured_kwargs.update(kwargs)
+
+                def install_signal_handlers(self) -> None:
+                    call_order.append("install_signal_handlers")
+
+                def run_forever(self) -> None:
+                    call_order.append("run_forever")
+                    client = captured_kwargs.get("ai_text_api_client")
+                    assert isinstance(client, WorkerApiClient)
+                    # Client must still be open while poller runs
+                    assert client._client.is_closed is False
+
+            with (
+                mock.patch.object(worker_main.WorkerConfig, "from_env", return_value=cfg),
+                mock.patch.object(worker_main, "create_supabase_worker_client", return_value=object()),
+                mock.patch.object(worker_main, "WorkerQueueClient", return_value=object()),
+                mock.patch.object(worker_main, "build_worker_dispatcher", return_value=object()),
+                mock.patch.object(worker_main, "WorkerPoller", side_effect=lambda **kw: _FakePoller(**kw)),
+            ):
+                rc = worker_main.main()
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(call_order, ["install_signal_handlers", "run_forever"])
+
+            client = captured_kwargs.get("ai_text_api_client")
+            self.assertIsInstance(client, WorkerApiClient)
+            assert isinstance(client, WorkerApiClient)
+            self.assertEqual(client.base_url, "https://curiohouse.ridwanfaiz.web.id")
+            self.assertEqual(client._api_token, secret_token)
+            self.assertNotIn(secret_token, repr(client))
+            # Resource closed cleanly after run_forever()
+            self.assertTrue(client._client.is_closed)
+
+    def test_main_missing_web_studio_url_does_not_create_partial_client_or_leak_token(self) -> None:
+        secret_token = "wk-orphan-secret-token-9876543210abcdef"
+        captured_kwargs: dict[str, object] = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._make_cfg(
+                Path(tmp),
+                web_studio_url=None,
+                worker_api_token=secret_token,
+            )
+
+            class _FakePoller:
+                def __init__(self, **kwargs: object) -> None:
+                    captured_kwargs.update(kwargs)
+
+                def install_signal_handlers(self) -> None:
+                    pass
+
+                def run_forever(self) -> None:
+                    pass
+
+            with (
+                mock.patch.object(worker_main.WorkerConfig, "from_env", return_value=cfg),
+                mock.patch.object(worker_main, "create_supabase_worker_client", return_value=object()),
+                mock.patch.object(worker_main, "WorkerQueueClient", return_value=object()),
+                mock.patch.object(worker_main, "build_worker_dispatcher", return_value=object()),
+                mock.patch.object(worker_main, "WorkerPoller", side_effect=lambda **kw: _FakePoller(**kw)),
+                self.assertLogs("curiohouse.worker", level=logging.WARNING) as log_cm,
+            ):
+                rc = worker_main.main()
+
+            self.assertEqual(rc, 0)
+            self.assertIsNone(captured_kwargs.get("ai_text_api_client"))
+            joined_logs = "\n".join(log_cm.output)
+            self.assertNotIn(secret_token, joined_logs)
+            self.assertNotIn(cfg.supabase_secret_key, joined_logs)
+
+    def test_main_missing_worker_api_token_does_not_create_partial_client(self) -> None:
+        captured_kwargs: dict[str, object] = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._make_cfg(
+                Path(tmp),
+                web_studio_url="https://curiohouse.ridwanfaiz.web.id",
+                worker_api_token=None,
+            )
+
+            class _FakePoller:
+                def __init__(self, **kwargs: object) -> None:
+                    captured_kwargs.update(kwargs)
+
+                def install_signal_handlers(self) -> None:
+                    pass
+
+                def run_forever(self) -> None:
+                    pass
+
+            with (
+                mock.patch.object(worker_main.WorkerConfig, "from_env", return_value=cfg),
+                mock.patch.object(worker_main, "create_supabase_worker_client", return_value=object()),
+                mock.patch.object(worker_main, "WorkerQueueClient", return_value=object()),
+                mock.patch.object(worker_main, "build_worker_dispatcher", return_value=object()),
+                mock.patch.object(worker_main, "WorkerPoller", side_effect=lambda **kw: _FakePoller(**kw)),
+                self.assertLogs("curiohouse.worker", level=logging.WARNING) as log_cm,
+            ):
+                rc = worker_main.main()
+
+            self.assertEqual(rc, 0)
+            self.assertIsNone(captured_kwargs.get("ai_text_api_client"))
+            self.assertTrue(any("fail-closed" in line for line in log_cm.output))
+
+    def test_build_worker_api_client_rejects_multiline_token_fail_closed_without_leak(self) -> None:
+        bad_token = "wk-secret-line1\nwk-secret-line2"
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._make_cfg(
+                Path(tmp),
+                web_studio_url="https://curiohouse.ridwanfaiz.web.id",
+                worker_api_token=bad_token,
+            )
+            test_logger = logging.getLogger("curiohouse.worker.test_bad_token")
+            with self.assertLogs(test_logger, level=logging.WARNING) as log_cm:
+                client = worker_main.build_worker_api_client(cfg, logger=test_logger)
+
+            self.assertIsNone(client)
+            joined_logs = "\n".join(log_cm.output)
+            self.assertNotIn("wk-secret-line1", joined_logs)
+            self.assertNotIn("wk-secret-line2", joined_logs)
+
+    def test_main_closes_worker_api_client_even_when_run_forever_raises(self) -> None:
+        captured_kwargs: dict[str, object] = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._make_cfg(
+                Path(tmp),
+                web_studio_url="https://curiohouse.ridwanfaiz.web.id",
+                worker_api_token="wk-test-close-on-error-token-1234567890",
+            )
+
+            class _ExplodingPoller:
+                def __init__(self, **kwargs: object) -> None:
+                    captured_kwargs.update(kwargs)
+
+                def install_signal_handlers(self) -> None:
+                    pass
+
+                def run_forever(self) -> None:
+                    raise RuntimeError("simulated poller failure")
+
+            with (
+                mock.patch.object(worker_main.WorkerConfig, "from_env", return_value=cfg),
+                mock.patch.object(worker_main, "create_supabase_worker_client", return_value=object()),
+                mock.patch.object(worker_main, "WorkerQueueClient", return_value=object()),
+                mock.patch.object(worker_main, "build_worker_dispatcher", return_value=object()),
+                mock.patch.object(worker_main, "WorkerPoller", side_effect=lambda **kw: _ExplodingPoller(**kw)),
+            ):
+                with self.assertRaises(RuntimeError):
+                    worker_main.main()
+
+            client = captured_kwargs.get("ai_text_api_client")
+            self.assertIsInstance(client, WorkerApiClient)
+            assert isinstance(client, WorkerApiClient)
+            self.assertTrue(client._client.is_closed)
 
 
 if __name__ == "__main__":

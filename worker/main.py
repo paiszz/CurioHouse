@@ -6,6 +6,7 @@ Usage (from repository root):
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,36 @@ from worker.src.supabase_queue import (  # noqa: E402
     WorkerQueueClient,
     create_supabase_worker_client,
 )
+from worker.src.worker_api_client import WorkerApiClient  # noqa: E402
+
+
+def build_worker_api_client(
+    config: WorkerConfig,
+    *,
+    logger: logging.Logger | None = None,
+) -> WorkerApiClient | None:
+    """Instantiates `WorkerApiClient` only when both URL and token are valid; fail-closed otherwise."""
+    url = (config.web_studio_url or "").strip()
+    token = (config.worker_api_token or "").strip()
+    if not url or not token:
+        if logger is not None and (url or token or "ai_text" in config.job_types):
+            logger.warning(
+                "WorkerApiClient not initialized (fail-closed): WEB_STUDIO_URL and WORKER_API_TOKEN are both required."
+            )
+        return None
+
+    try:
+        return WorkerApiClient(
+            base_url=url,
+            worker_api_token=token,
+            logger=logger,
+        )
+    except ValueError:
+        if logger is not None:
+            logger.warning(
+                "WorkerApiClient not initialized (fail-closed): invalid WEB_STUDIO_URL or WORKER_API_TOKEN format."
+            )
+        return None
 
 
 def build_worker_dispatcher(
@@ -72,15 +103,21 @@ def main() -> int:
     )
     queue = WorkerQueueClient(supabase_client)
     dispatcher = build_worker_dispatcher(supabase_client, config)
+    ai_text_api_client = build_worker_api_client(config, logger=logger)
 
     poller = WorkerPoller(
         config=config,
         queue=queue,
         dispatcher=dispatcher,
         logger=logger,
+        ai_text_api_client=ai_text_api_client,
     )
-    poller.install_signal_handlers()
-    poller.run_forever()
+    try:
+        poller.install_signal_handlers()
+        poller.run_forever()
+    finally:
+        if ai_text_api_client is not None:
+            ai_text_api_client.close()
     return 0
 
 
