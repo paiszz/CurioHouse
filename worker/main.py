@@ -74,7 +74,7 @@ def build_worker_dispatcher(
     dispatcher.register("render", create_ekko_render_handler(supabase_client, config))
     ai_text_handler = AiTextHandler(
         bridge=ai_text_bridge,
-        temp_base_dir=config.temp_root,
+        temp_base_dir=None,
     )
     dispatcher.register("ai_text", ai_text_handler.handle)
     return dispatcher

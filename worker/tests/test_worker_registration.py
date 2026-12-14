@@ -9,6 +9,7 @@ Verifies:
 from __future__ import annotations
 
 import logging
+import shutil
 import tempfile
 import threading
 import unittest
@@ -16,6 +17,11 @@ from pathlib import Path
 from unittest import mock
 
 import worker.main as worker_main
+from worker.src.antigravity.process_runner import (
+    _is_within_directory,
+    create_isolated_run_dir,
+    get_repository_root,
+)
 from worker.src.config import WorkerConfig
 from worker.src.dispatcher import JobDispatcher, JobExecutionContext
 from worker.src.errors import LeaseLostError, PermanentJobError
@@ -136,6 +142,37 @@ class WorkerRegistrationTests(unittest.TestCase):
                 worker_root=tmp_path,
             )
             self.assertEqual(cfg_env.render_concurrency, 1)
+
+    def test_build_worker_dispatcher_uses_os_temp_dir_for_ai_text_even_when_temp_root_inside_repo(
+        self,
+    ) -> None:
+        repo_root = get_repository_root()
+        in_repo_temp_root = (repo_root / "worker" / "tmp").resolve()
+        self.assertTrue(_is_within_directory(in_repo_temp_root, repo_root))
+
+        cfg = _make_config(in_repo_temp_root)
+        fake_supabase = object()
+
+        with mock.patch.object(
+            worker_main, "AiTextHandler", wraps=worker_main.AiTextHandler
+        ) as spy_handler:
+            dispatcher = worker_main.build_worker_dispatcher(fake_supabase, cfg)
+
+        spy_handler.assert_called_once_with(bridge=None, temp_base_dir=None)
+        ai_text_bound = dispatcher._handlers.get("ai_text")
+        self.assertIsNotNone(ai_text_bound)
+        handler_instance = getattr(ai_text_bound, "__self__", None)
+        self.assertIsNotNone(handler_instance)
+        self.assertIsNone(handler_instance._temp_base_dir)
+
+        run_dir = create_isolated_run_dir(temp_base_dir=handler_instance._temp_base_dir)
+        try:
+            self.assertTrue(run_dir.is_dir())
+            self.assertFalse(_is_within_directory(run_dir, repo_root))
+            self.assertFalse(_is_within_directory(run_dir, (Path.home() / ".gemini").resolve()))
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=False)
+        self.assertFalse(run_dir.exists())
 
 
 class WorkerMainApiClientWiringTests(unittest.TestCase):
