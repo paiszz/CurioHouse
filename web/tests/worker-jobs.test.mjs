@@ -143,9 +143,18 @@ async function run() {
         episodeId: EPISODE_ID,
         jobType: "audio",
         channelSlug: "distriklol",
-        maxAttempts: 3,
+        maxAttempts: 1,
       }).valid,
       true
+    );
+    assert.equal(
+      parseEnqueueWorkerJobPayload({
+        episodeId: EPISODE_ID,
+        jobType: "audio",
+        channelSlug: "distriklol",
+        maxAttempts: 3,
+      }).valid,
+      false
     );
     assert.equal(isAllowedYtDlpUrl("https://youtu.be/abc123"), true);
     assert.equal(isAllowedYtDlpUrl("file:///etc/passwd"), false);
@@ -185,7 +194,7 @@ async function run() {
             job_type: "audio",
             status: "queued",
             attempts: 0,
-            max_attempts: 3,
+            max_attempts: 1,
             created_at: "2026-11-28T00:00:00.000Z",
           },
           error: null,
@@ -202,8 +211,10 @@ async function run() {
     assert.equal(capturedRpc.fnName, "worker_enqueue_job");
     assert.equal(capturedRpc.params.p_episode_id, EPISODE_ID);
     assert.equal(capturedRpc.params.p_job_type, "audio");
+    assert.equal(capturedRpc.params.p_max_attempts, 1);
     assert.equal(res.job.id, JOB_ID);
     assert.equal(res.job.status, "queued");
+    assert.equal(res.job.maxAttempts, 1);
   });
 
   await test("4. Pemetaan error RPC: duplicate job (409), invalid status (409), not found (404), & DB error aman (500)", async () => {
@@ -453,6 +464,265 @@ async function run() {
     assert.equal(resMalformed.status, 400);
     const malformedBody = await resMalformed.json();
     assert.equal(malformedBody.ok, false);
+  });
+
+  await test("7. Stage 3H.3.1 Server-authoritative audio retry policy: audio terkunci maxAttempts=1, render/yt_dlp tetap default 3 & rentang 1..10", async () => {
+    // 1. Payload validation for audio
+    assert.equal(
+      parseEnqueueWorkerJobPayload({
+        episodeId: EPISODE_ID,
+        jobType: "audio",
+        channelSlug: "distriklol",
+      }).valid,
+      true
+    );
+    assert.equal(
+      parseEnqueueWorkerJobPayload({
+        episodeId: EPISODE_ID,
+        jobType: "audio",
+        channelSlug: "distriklol",
+        maxAttempts: 1,
+      }).valid,
+      true
+    );
+
+    for (const invalidAudioAttempts of [0, -1, 1.5, 2, 3, 10, 11]) {
+      const parsed = parseEnqueueWorkerJobPayload({
+        episodeId: EPISODE_ID,
+        jobType: "audio",
+        channelSlug: "distriklol",
+        maxAttempts: invalidAudioAttempts,
+      });
+      assert.equal(
+        parsed.valid,
+        false,
+        `audio maxAttempts=${invalidAudioAttempts} must be rejected`
+      );
+    }
+
+    // 2. Payload validation for render & yt_dlp retains 1..10
+    for (const allowedAttempts of [1, 2, 3, 5, 10]) {
+      assert.equal(
+        parseEnqueueWorkerJobPayload({
+          episodeId: EPISODE_ID,
+          jobType: "render",
+          maxAttempts: allowedAttempts,
+        }).valid,
+        true
+      );
+      assert.equal(
+        parseEnqueueWorkerJobPayload({
+          episodeId: EPISODE_ID,
+          jobType: "yt_dlp",
+          sourceUrl: "https://youtu.be/dQw4w9WgXcQ",
+          maxAttempts: allowedAttempts,
+        }).valid,
+        true
+      );
+    }
+    assert.equal(
+      parseEnqueueWorkerJobPayload({
+        episodeId: EPISODE_ID,
+        jobType: "render",
+        maxAttempts: 11,
+      }).valid,
+      false
+    );
+    assert.equal(
+      parseEnqueueWorkerJobPayload({
+        episodeId: EPISODE_ID,
+        jobType: "yt_dlp",
+        maxAttempts: 0,
+      }).valid,
+      false
+    );
+
+    // 3. Route POST /api/worker/jobs rejects audio maxAttempts 2, 3, 10 with HTTP 400 before RPC
+    moduleCache.clear();
+    let rpcCalledCount = 0;
+    const nextMock = {
+      NextResponse: {
+        json(body, init = {}) {
+          return {
+            status: init.status ?? 200,
+            headers: new Headers(init.headers ?? {}),
+            json: async () => body,
+          };
+        },
+      },
+    };
+    const route = loadTsModule(
+      path.join(SRC_ROOT, "app/api/worker/jobs/route.ts"),
+      {
+        "next/server": nextMock,
+        "@/lib/auth": {
+          SESSION_COOKIE_NAME: "curiohouse_session",
+          verifySessionToken: async () => true,
+        },
+        "@/lib/ai/rate-limit": {
+          deriveAiRateLimitKey: () => "ceo-worker:audio-policy",
+          consumeAiRateLimit: () => ({
+            allowed: true,
+            limit: 20,
+            remaining: 19,
+            retryAfterSeconds: 0,
+            resetAt: 0,
+          }),
+        },
+        "@/lib/supabase/server": {
+          getSupabaseEnvStatus: () => ({
+            hasUrl: true,
+            hasServerSecretKey: true,
+          }),
+        },
+        "@/lib/supabase/worker-jobs": {
+          parseEnqueueWorkerJobPayload,
+          enqueueWorkerJob: async () => {
+            rpcCalledCount += 1;
+            return {
+              ok: false,
+              status: 500,
+              error: "RPC must not be called for invalid audio maxAttempts",
+            };
+          },
+        },
+      }
+    );
+
+    for (const rejectedAttempts of [2, 3, 10]) {
+      const res = await route.POST({
+        cookies: {
+          get: (n) =>
+            n === "curiohouse_session" ? { value: "valid-tok" } : undefined,
+        },
+        json: async () => ({
+          episodeId: EPISODE_ID,
+          jobType: "audio",
+          channelSlug: "distriklol",
+          maxAttempts: rejectedAttempts,
+        }),
+      });
+      assert.equal(res.status, 400);
+      const body = await res.json();
+      assert.equal(body.ok, false);
+    }
+    assert.equal(rpcCalledCount, 0);
+
+    // 4. RPC p_max_attempts per job type & preservation of all other RPC parameters
+    const rpcCalls = [];
+    const mockSupabase = {
+      rpc: async (fnName, params) => {
+        rpcCalls.push({ fnName, params });
+        return {
+          data: {
+            job_id: JOB_ID,
+            episode_id: params.p_episode_id,
+            channel_slug: params.p_channel_slug ?? "distriklol",
+            job_type: params.p_job_type,
+            status: "queued",
+            attempts: 0,
+            max_attempts: params.p_max_attempts,
+            created_at: "2026-12-15T16:20:00.000Z",
+          },
+          error: null,
+        };
+      },
+    };
+
+    // audio without maxAttempts -> p_max_attempts: 1
+    const audioDefaultRes = await enqueueWorkerJob(
+      { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+      { supabase: mockSupabase }
+    );
+    assert.equal(audioDefaultRes.ok, true);
+    assert.equal(audioDefaultRes.job.maxAttempts, 1);
+    assert.deepEqual(rpcCalls[0], {
+      fnName: "worker_enqueue_job",
+      params: {
+        p_episode_id: EPISODE_ID,
+        p_job_type: "audio",
+        p_payload_json: {},
+        p_channel_slug: "distriklol",
+        p_max_attempts: 1,
+      },
+    });
+
+    // audio defense-in-depth even if direct internal caller passes maxAttempts: 3 -> still p_max_attempts: 1
+    const audioDirectRes = await enqueueWorkerJob(
+      {
+        episodeId: EPISODE_ID,
+        jobType: "audio",
+        channelSlug: "distriklol",
+        maxAttempts: 3,
+      },
+      { supabase: mockSupabase }
+    );
+    assert.equal(audioDirectRes.ok, true);
+    assert.equal(rpcCalls[1].params.p_max_attempts, 1);
+
+    // render without maxAttempts -> default 3
+    const renderDefaultRes = await enqueueWorkerJob(
+      { episodeId: EPISODE_ID, jobType: "render", channelSlug: "distriklol" },
+      { supabase: mockSupabase }
+    );
+    assert.equal(renderDefaultRes.ok, true);
+    assert.deepEqual(rpcCalls[2], {
+      fnName: "worker_enqueue_job",
+      params: {
+        p_episode_id: EPISODE_ID,
+        p_job_type: "render",
+        p_payload_json: {},
+        p_channel_slug: "distriklol",
+        p_max_attempts: 3,
+      },
+    });
+
+    // render explicit maxAttempts: 5
+    const renderExplicitRes = await enqueueWorkerJob(
+      {
+        episodeId: EPISODE_ID,
+        jobType: "render",
+        channelSlug: "lunavault",
+        maxAttempts: 5,
+      },
+      { supabase: mockSupabase }
+    );
+    assert.equal(renderExplicitRes.ok, true);
+    assert.equal(rpcCalls[3].params.p_max_attempts, 5);
+    assert.equal(rpcCalls[3].params.p_channel_slug, "lunavault");
+
+    // yt_dlp without maxAttempts -> default 3 & preserves sourceUrl
+    const ytdlpDefaultRes = await enqueueWorkerJob(
+      {
+        episodeId: EPISODE_ID,
+        jobType: "yt_dlp",
+        sourceUrl: "https://youtu.be/dQw4w9WgXcQ",
+      },
+      { supabase: mockSupabase }
+    );
+    assert.equal(ytdlpDefaultRes.ok, true);
+    assert.deepEqual(rpcCalls[4], {
+      fnName: "worker_enqueue_job",
+      params: {
+        p_episode_id: EPISODE_ID,
+        p_job_type: "yt_dlp",
+        p_payload_json: { sourceUrl: "https://youtu.be/dQw4w9WgXcQ" },
+        p_channel_slug: null,
+        p_max_attempts: 3,
+      },
+    });
+
+    // yt_dlp explicit maxAttempts: 10
+    const ytdlpExplicitRes = await enqueueWorkerJob(
+      {
+        episodeId: EPISODE_ID,
+        jobType: "yt_dlp",
+        maxAttempts: 10,
+      },
+      { supabase: mockSupabase }
+    );
+    assert.equal(ytdlpExplicitRes.ok, true);
+    assert.equal(rpcCalls[5].params.p_max_attempts, 10);
   });
 
   const passed = results.filter((r) => r.ok).length;
