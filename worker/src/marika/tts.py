@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
@@ -12,6 +13,41 @@ from worker.src.marika.voice_profiles import DEFAULT_VOICE_ID, validate_rate_pit
 
 TICKS_PER_SECOND = 10_000_000  # Edge-TTS emits 100-nanosecond ticks
 MAX_SCRIPT_LENGTH = 20_000
+
+_LEADING_TIMESTAMP_RE = re.compile(
+    r"^[ \t]*\[[ \t]*\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]*[-–—][ \t]*\d{1,2}:\d{2}(?::\d{2})?)?[ \t]*\][ \t]*",
+    re.MULTILINE,
+)
+_LEADING_EDITORIAL_CUE_RE = re.compile(
+    r"^[ \t]*(?:hard[ \t-]?cut|jump[ \t-]?cut|smash[ \t-]?cut|punch[ \t-]?cut)[ \t]*[!:.–—-]*[ \t]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+_EXCESS_BLANK_LINES_RE = re.compile(r"\n{3,}")
+
+
+def preprocess_script_for_tts(raw_script: str) -> str:
+    """Strips leading bracket timecodes and editorial cut cues for TTS only.
+
+    Pure in-memory helper: never mutates stored `episodes.selected_script`.
+    Fails closed with `PermanentJobError` if input is empty or becomes empty
+    after removing non-spoken markers.
+    """
+    if not isinstance(raw_script, str):
+        raise PermanentJobError("Episode selected_script must be a string.")
+    if not raw_script.strip():
+        raise PermanentJobError("Episode selected_script is empty; cannot run TTS.")
+
+    normalized = raw_script.replace("\r\n", "\n").replace("\r", "\n")
+    without_timestamps = _LEADING_TIMESTAMP_RE.sub("", normalized)
+    without_cues = _LEADING_EDITORIAL_CUE_RE.sub("", without_timestamps)
+    lines = [line.strip() for line in without_cues.split("\n")]
+    collapsed = _EXCESS_BLANK_LINES_RE.sub("\n\n", "\n".join(lines)).strip()
+
+    if not collapsed:
+        raise PermanentJobError(
+            "Episode selected_script contains no speakable text after TTS preprocessing."
+        )
+    return collapsed
 
 
 @dataclass(frozen=True)

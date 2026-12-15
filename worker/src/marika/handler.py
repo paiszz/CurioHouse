@@ -34,7 +34,7 @@ from worker.src.marika.storage_repo import (
     update_episode_audio_url,
     upload_private_media_file,
 )
-from worker.src.marika.tts import CommunicateFactory
+from worker.src.marika.tts import CommunicateFactory, preprocess_script_for_tts
 from worker.src.marika.voice_direction import build_voice_direction_plan
 from worker.src.marika.voice_profiles import (
     CHANNEL_DEFAULT_PROVIDERS,
@@ -126,6 +126,7 @@ def create_marika_audio_handler(
         )
 
         extra_result_fields: dict[str, Any] = {}
+        tts_script = preprocess_script_for_tts(ep_input.selected_script)
 
         if use_voice_direction:
             # --- JALUR MULTI-SEGMENT (Step 2B + Step 2C, feature-flagged) ---
@@ -135,7 +136,7 @@ def create_marika_audio_handler(
                 f"via {adapter.name} ({voice_identity.voice_id})..."
             )
             directed_segments = build_voice_direction_plan(
-                script_text=ep_input.selected_script,
+                script_text=tts_script,
                 channel_slug=ep_input.channel_slug,
                 base_identity=voice_identity,
                 capabilities=adapter.capabilities,
@@ -219,7 +220,7 @@ def create_marika_audio_handler(
             )
             tts_res = adapter.synthesize(
                 TtsSynthesisRequest(
-                    script_text=ep_input.selected_script,
+                    script_text=tts_script,
                     output_path=voiceover_path,
                     voice_identity=voice_identity,
                     timeout_sec=min(120.0, config.job_timeout_sec * 0.5),

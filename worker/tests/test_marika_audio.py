@@ -52,6 +52,7 @@ from worker.src.marika.tts import (
     DEFAULT_VOICE_ID,
     WordTimestamp,
     convert_word_boundary_event,
+    preprocess_script_for_tts,
     synthesize_voiceover_edge_tts,
 )
 from worker.src.marika.voice_profiles import (
@@ -1180,6 +1181,160 @@ class MarikaAudioEngineTests(unittest.TestCase):
                 self.assertGreater(len(res.timestamps), 0)
 
         self.assertEqual(len(recorded), len(plan))
+
+    def test_17_stage3f_preprocess_script_for_tts_strips_markers_and_preserves_dialogue(self) -> None:
+        raw_script = (
+            "\n\n\n"
+            "[00:00 - 00:03]\n"
+            "[00:03 - 00:06]\n"
+            "Di distrik ini, mau beli galon harus lulus sidang!\n\n"
+            "[00:12-00:22]\n"
+            "Kiko bilang: \"Jangan cut antrean dong, Pak!\"\n"
+            "Hard work itu penting buat masa depan.\n\n"
+            "[00:22 - 00:36] Hard-cut! Dia tunjukin grafik 'Masa Depan Gue 2026'!\n"
+            "[0:45]\n"
+            "Jump-cut! Kiko langsung panik!\n"
+            "Smash-cut! Pak Kumis coret papan nilai!\n"
+            "Punch-cut! Bara melenggang santai.\n\n"
+            "[00:01:05 - 00:01:12]\n"
+            "Bara cuma jawab: \"Gue jalan kaki.\""
+        )
+        original_copy = str(raw_script)
+        cleaned = preprocess_script_for_tts(raw_script)
+
+        # Original string untouched
+        self.assertEqual(raw_script, original_copy)
+        # Timestamps removed (including blank lines before & consecutive timestamps)
+        self.assertNotIn("[00:00 - 00:03]", cleaned)
+        self.assertNotIn("[00:03 - 00:06]", cleaned)
+        self.assertNotIn("[00:12-00:22]", cleaned)
+        self.assertNotIn("[00:22 - 00:36]", cleaned)
+        self.assertNotIn("[0:45]", cleaned)
+        self.assertNotIn("[00:01:05 - 00:01:12]", cleaned)
+        # Editorial cut cues removed (same-line after timestamp & standalone line)
+        self.assertNotIn("Hard-cut!", cleaned)
+        self.assertNotIn("Jump-cut!", cleaned)
+        self.assertNotIn("Smash-cut!", cleaned)
+        self.assertNotIn("Punch-cut!", cleaned)
+        # Dialogue starting with ordinary words, containing 'cut', and year '2026' preserved intact
+        self.assertIn("Di distrik ini, mau beli galon harus lulus sidang!", cleaned)
+        self.assertIn("Jangan cut antrean dong, Pak!", cleaned)
+        self.assertIn("Hard work itu penting buat masa depan.", cleaned)
+        self.assertIn("Dia tunjukin grafik 'Masa Depan Gue 2026'!", cleaned)
+        self.assertIn("Gue jalan kaki.", cleaned)
+        # Multiple dialogue paragraphs preserved without excess blank lines
+        self.assertGreaterEqual(cleaned.count("\n\n"), 3)
+        self.assertNotIn("\n\n\n", cleaned)
+
+        # Fail-closed on empty, timestamp-only, or editorial-cue-only inputs
+        for invalid in (
+            "",
+            "   \n\t ",
+            "[00:00 - 00:03]\n[00:03 - 00:06]",
+            "Hard-cut!\nPunch-cut!",
+            "[00:00 - 00:03]\nHard-cut!\n[0:45]",
+        ):
+            with self.assertRaises(PermanentJobError):
+                preprocess_script_for_tts(invalid)
+
+    def test_18_stage3f_handler_passes_preprocessed_script_for_both_voice_direction_modes(self) -> None:
+        raw_script = (
+            "[00:00 - 00:03]\n"
+            "Di distrik ini, mau beli galon harus lulus sidang!\n\n"
+            "[00:22 - 00:36]\n"
+            "Hard-cut! Dia tunjukin grafik 'Masa Depan Gue 2026'!"
+        )
+
+        # Path 1: WORKER_VOICE_DIRECTION_ENABLED=false (default single-shot)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FullFakeSupabaseClient()
+            fake.episodes[EPISODE_ID]["selected_script"] = raw_script
+            fake.rpc(
+                "worker_enqueue_job",
+                {"p_episode_id": EPISODE_ID, "p_job_type": "audio"},
+            ).execute()
+            cfg = WorkerConfig(
+                supabase_url="https://example.supabase.co",
+                supabase_secret_key="sb_secret_dummy_test_key_123456",
+                worker_id="worker-marika-stage3f-1",
+                poll_interval_sec=0.05,
+                heartbeat_interval_sec=0.05,
+                temp_root=Path(tmp) / "work",
+            )
+            captured_texts: list[str] = []
+
+            def fake_factory(**kwargs: Any) -> _FakeEdgeCommunicate:
+                captured_texts.append(kwargs["text"])
+                return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+            dispatcher = JobDispatcher(register_default_stubs=True)
+            dispatcher.register(
+                "audio",
+                create_marika_audio_handler(
+                    fake,
+                    cfg,
+                    communicate_factory=fake_factory,
+                    subprocess_runner=_make_fake_subprocess_runner(),
+                    voice_direction_enabled=False,
+                ),
+            )
+            poller = WorkerPoller(cfg, WorkerQueueClient(fake), dispatcher)
+            self.assertTrue(poller.poll_once())
+            self.assertEqual(fake.jobs[0]["status"], "completed")
+            self.assertEqual(len(captured_texts), 1)
+            self.assertNotIn("[00:00 - 00:03]", captured_texts[0])
+            self.assertNotIn("[00:22 - 00:36]", captured_texts[0])
+            self.assertNotIn("Hard-cut!", captured_texts[0])
+            self.assertIn("Masa Depan Gue 2026", captured_texts[0])
+            # Stored DB selected_script remains untouched
+            self.assertEqual(fake.episodes[EPISODE_ID]["selected_script"], raw_script)
+
+        # Path 2: WORKER_VOICE_DIRECTION_ENABLED=true (multi-segment)
+        from worker.tests.test_audio_assembly import _make_fake_ffmpeg_runner
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FullFakeSupabaseClient()
+            fake.episodes[EPISODE_ID]["selected_script"] = raw_script
+            fake.rpc(
+                "worker_enqueue_job",
+                {"p_episode_id": EPISODE_ID, "p_job_type": "audio"},
+            ).execute()
+            cfg = WorkerConfig(
+                supabase_url="https://example.supabase.co",
+                supabase_secret_key="sb_secret_dummy_test_key_123456",
+                worker_id="worker-marika-stage3f-2",
+                poll_interval_sec=0.05,
+                heartbeat_interval_sec=0.05,
+                temp_root=Path(tmp) / "work",
+            )
+            captured_segments: list[str] = []
+
+            def fake_factory_vd(**kwargs: Any) -> _FakeEdgeCommunicate:
+                captured_segments.append(kwargs["text"])
+                return _FakeEdgeCommunicate(_valid_tts_chunks())
+
+            dispatcher = JobDispatcher(register_default_stubs=True)
+            dispatcher.register(
+                "audio",
+                create_marika_audio_handler(
+                    fake,
+                    cfg,
+                    communicate_factory=fake_factory_vd,
+                    subprocess_runner=_make_fake_ffmpeg_runner(),
+                    voice_direction_enabled=True,
+                ),
+            )
+            poller = WorkerPoller(cfg, WorkerQueueClient(fake), dispatcher)
+            self.assertTrue(poller.poll_once())
+            self.assertEqual(fake.jobs[0]["status"], "completed")
+            self.assertGreaterEqual(len(captured_segments), 1)
+            joined = "".join(captured_segments)
+            self.assertNotIn("[00:00 - 00:03]", joined)
+            self.assertNotIn("[00:22 - 00:36]", joined)
+            self.assertNotIn("Hard-cut!", joined)
+            self.assertIn("Masa Depan Gue 2026", joined)
+            # Stored DB selected_script remains untouched
+            self.assertEqual(fake.episodes[EPISODE_ID]["selected_script"], raw_script)
 
 
 if __name__ == "__main__":

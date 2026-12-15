@@ -230,6 +230,34 @@ test("locationMatcher: disambiguates multi-keyword locations deterministically",
   assert.equal(sameEnv.isFallback, false);
 });
 
+test("locationMatcher: maps portal variations consistently to guard_post without regressing other locations", () => {
+  for (const portalLoc of [
+    "Depan Portal Gang Distrik",
+    "Celah Samping Portal Gang",
+    "Sisi Luar Portal Gang",
+    "Portal",
+  ]) {
+    const match = matchDistriklolLocation(portalLoc);
+    assert.equal(
+      match.environmentId,
+      "guard_post",
+      `Expected '${portalLoc}' to map to guard_post`
+    );
+    assert.equal(match.isFallback, false);
+  }
+
+  // Non-regression: street/gang without portal stays sidewalk_street
+  const street = matchDistriklolLocation("Jalan Gang di Belakang Motor Kiko");
+  assert.equal(street.environmentId, "sidewalk_street");
+  assert.equal(street.isFallback, false);
+
+  // Non-regression: existing environments unchanged
+  assert.equal(matchDistriklolLocation("Warung Pak Kumis").environmentId, "shop_warung");
+  assert.equal(matchDistriklolLocation("Rumah Kiko").environmentId, "living_room");
+  assert.equal(matchDistriklolLocation("Ruang Tamu").environmentId, "living_room");
+  assert.equal(matchDistriklolLocation("Halaman depan").environmentId, "house_yard");
+});
+
 test("locationMatcher: truly ambiguous equal-priority ties fall back safely instead of alphabetical tie-break", () => {
   // Tier 1 tie: 'teras' (house_yard, len 5) vs 'dapur' (living_room, len 5)
   const tie1 = matchDistriklolLocation("Teras atau dapur");

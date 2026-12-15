@@ -91,9 +91,11 @@ const LOCATION_RULES: readonly LocationRule[] = [
       "pos satpam",
       "pos ronda",
       "gerbang komplek",
+      "portal gang",
       "gerbang",
       "parkiran",
       "satpam",
+      "portal",
     ],
   },
   {
