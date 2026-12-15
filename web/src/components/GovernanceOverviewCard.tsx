@@ -28,6 +28,9 @@ export interface CeoGovernanceActionProps {
     topic?: string;
     ideaId?: string;
   }) => void;
+  isEnqueueingAudio?: boolean;
+  enqueueAudioFeedback?: CeoGovernanceFeedback | null;
+  onEnqueueMarikaAudio?: () => void;
   isClearingQuarantine: boolean;
   clearQuarantineFeedback: CeoGovernanceFeedback | null;
   onOpenClearQuarantine: () => void;
@@ -583,6 +586,73 @@ export function GovernanceOverviewCard({
               {ceoActions.enqueueFeedback.message}
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {/* CEO Action: Media Pipeline Enqueue (Marika Audio + Ekko Render Placeholder, Bos tab ONLY) */}
+      {ceoActions ? (
+        <div
+          data-testid="ceo-media-pipeline-card"
+          className="ch-card bg-[var(--ch-channel-card,var(--ch-surface-card))] border border-[var(--ch-channel-border)] shadow-[var(--ch-shadow-card)] rounded-[var(--ch-radius-sm)] p-3 text-xs space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <p className="ch-font-display text-[9px] text-[var(--ch-channel-accent)]">
+              PRODUKSI MEDIA (CEO)
+            </p>
+            <span className="ch-font-meta text-[10px] px-1.5 py-0.5 rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] text-[var(--ch-channel-text-muted)]">
+              {ceoActions.activeEpisodeId
+                ? ceoActions.activeEpisodeCode
+                : "Tanpa Episode"}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-testid="ceo-enqueue-marika-audio-btn"
+            disabled={
+              !ceoActions.activeEpisodeId ||
+              Boolean(ceoActions.isEnqueueingAudio) ||
+              !ceoActions.onEnqueueMarikaAudio
+            }
+            onClick={() => ceoActions.onEnqueueMarikaAudio?.()}
+            className="ch-btn min-h-[38px] w-full bg-[var(--ch-accent-blue)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
+          >
+            {ceoActions.isEnqueueingAudio
+              ? "Mengantrekan Audio Marika..."
+              : "Produksi Audio (Marika)"}
+          </button>
+
+          {ceoActions.enqueueAudioFeedback ? (
+            <div
+              role="status"
+              data-testid="ceo-enqueue-audio-feedback"
+              className={`rounded-[var(--ch-radius-xs)] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                ceoActions.enqueueAudioFeedback.tone === "success"
+                  ? "border-[var(--ch-success-green)]/60 bg-[var(--ch-success-green)]/14 text-[var(--ch-channel-text)]"
+                  : "border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 text-[var(--ch-channel-text)]"
+              }`}
+            >
+              {ceoActions.enqueueAudioFeedback.message}
+            </div>
+          ) : null}
+
+          <div className="pt-2 border-t border-[var(--ch-channel-border)] space-y-1.5">
+            <button
+              type="button"
+              data-testid="ceo-enqueue-ekko-render-btn"
+              disabled={true}
+              aria-disabled="true"
+              className="ch-btn min-h-[36px] w-full bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border border-[var(--ch-channel-border)] text-xs font-semibold opacity-50 cursor-not-allowed"
+            >
+              Render Video (Ekko)
+            </button>
+            <p
+              data-testid="ceo-ekko-disabled-note"
+              className="text-[10px] text-[var(--ch-channel-text-muted)] leading-relaxed"
+            >
+              Menunggu otorisasi CEO sebelum produksi render Ekko diaktifkan.
+            </p>
+          </div>
         </div>
       ) : null}
 

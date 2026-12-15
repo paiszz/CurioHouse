@@ -19,6 +19,7 @@ import {
   buildFallbackAttemptSlotKey,
   clearHeavyComputeQuarantine,
   enqueueAiTextJob,
+  enqueueWorkerMediaJob,
   getOrCreateFallbackIdempotencyKey,
   isManualFallbackModalSlotValid,
   reconcileFallbackIdempotencyKeys,
@@ -400,6 +401,10 @@ export function CurioHouseStudio() {
     useState(false);
   const [recoverStaleFeedback, setRecoverStaleFeedback] =
     useState<CeoGovernanceFeedback | null>(null);
+  const isEnqueueingAudioRef = useRef(false);
+  const [isEnqueueingAudio, setIsEnqueueingAudio] = useState(false);
+  const [enqueueAudioFeedback, setEnqueueAudioFeedback] =
+    useState<CeoGovernanceFeedback | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     tone: "info" | "error";
@@ -615,6 +620,49 @@ export function CurioHouseStudio() {
     }
   }
 
+  async function handleEnqueueMarikaAudio() {
+    if (isEnqueueingAudioRef.current) return;
+    if (!activeChannel?.latestEpisodeId) {
+      const msg = "Tidak ada episode aktif yang dapat diantrekan ke Marika.";
+      setEnqueueAudioFeedback({ tone: "error", message: msg });
+      showToast(msg, "error");
+      return;
+    }
+
+    isEnqueueingAudioRef.current = true;
+    setIsEnqueueingAudio(true);
+    setEnqueueAudioFeedback(null);
+
+    try {
+      const result = await enqueueWorkerMediaJob({
+        episodeId: activeChannel.latestEpisodeId,
+        jobType: "audio",
+        channelSlug: activeChannel.slug,
+      });
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          router.replace("/login");
+          return;
+        }
+        setEnqueueAudioFeedback({ tone: "error", message: result.error });
+        showToast(result.error, "error");
+        if (result.conflict) {
+          void refreshNow();
+        }
+        return;
+      }
+
+      const successMsg = `Job audio Marika diantrekan (${result.status}, ID: ${result.jobId.slice(0, 8)}…).`;
+      setEnqueueAudioFeedback({ tone: "success", message: successMsg });
+      showToast(successMsg, "info");
+      void refreshNow();
+    } finally {
+      isEnqueueingAudioRef.current = false;
+      setIsEnqueueingAudio(false);
+    }
+  }
+
   async function handleConfirmClearQuarantine(payload: {
     expectedQuarantineId: string;
     expectedEpoch: number;
@@ -792,6 +840,9 @@ export function CurioHouseStudio() {
       topic?: string;
       ideaId?: string;
     }) => void handleEnqueueAiText(payload),
+    isEnqueueingAudio,
+    enqueueAudioFeedback,
+    onEnqueueMarikaAudio: () => void handleEnqueueMarikaAudio(),
     isClearingQuarantine,
     clearQuarantineFeedback,
     onOpenClearQuarantine: () => {

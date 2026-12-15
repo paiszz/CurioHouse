@@ -2,6 +2,7 @@ import type { ChannelSlug } from "@/lib/studio-mock";
 import type { StudioAiTextAgentId } from "@/lib/supabase/studio-repository";
 
 export const ENQUEUE_AI_TEXT_ENDPOINT = "/api/worker/ai-text/enqueue";
+export const WORKER_JOBS_ENDPOINT = "/api/worker/jobs";
 export const CLEAR_QUARANTINE_ENDPOINT = "/api/studio/quarantine/clear";
 export const MANUAL_FALLBACK_ENDPOINT = "/api/studio/ai-text/manual-fallback";
 export const RECOVER_STALE_FALLBACKS_ENDPOINT =
@@ -23,6 +24,31 @@ export type EnqueueAiTextResult =
       agentId: StudioAiTextAgentId;
       channelSlug: ChannelSlug;
       model: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      error: string;
+      unauthorized: boolean;
+      conflict: boolean;
+      rateLimited: boolean;
+    };
+
+export interface EnqueueWorkerMediaJobInput {
+  episodeId: string;
+  jobType: "audio";
+  channelSlug: ChannelSlug;
+}
+
+export type EnqueueWorkerMediaJobResult =
+  | {
+      ok: true;
+      jobId: string;
+      status: string;
+      jobType: "audio";
+      channelSlug: ChannelSlug;
+      message: string;
     }
   | {
       ok: false;
@@ -207,6 +233,139 @@ export async function enqueueAiTextJob(
       status: 0,
       code: "NETWORK_ERROR",
       error: "Koneksi ke server terputus saat mengantrekan AI Text.",
+      unauthorized: false,
+      conflict: false,
+      rateLimited: false,
+    };
+  }
+}
+
+/**
+ * CEO-only client action calling `POST /api/worker/jobs` for Marika audio production.
+ * Strictly allows `jobType: "audio"` only (Ekko render remains disabled/unauthorized).
+ * Never performs direct Supabase mutations and never retries automatically.
+ */
+export async function enqueueWorkerMediaJob(
+  input: EnqueueWorkerMediaJobInput,
+  fetchImpl: FetchLike = fetch
+): Promise<EnqueueWorkerMediaJobResult> {
+  const episodeId = input.episodeId.trim();
+  if (!episodeId) {
+    return {
+      ok: false,
+      status: 400,
+      code: "BAD_REQUEST",
+      error: "Episode aktif tidak ditemukan untuk mengantrekan produksi audio.",
+      unauthorized: false,
+      conflict: false,
+      rateLimited: false,
+    };
+  }
+
+  if (input.jobType !== "audio") {
+    return {
+      ok: false,
+      status: 403,
+      code: "FORBIDDEN",
+      error: "Jenis pekerjaan worker ini belum mendapat otorisasi CEO.",
+      unauthorized: false,
+      conflict: false,
+      rateLimited: false,
+    };
+  }
+
+  try {
+    const res = await fetchImpl(WORKER_JOBS_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      cache: "no-store",
+      body: JSON.stringify({
+        episodeId,
+        jobType: "audio",
+        channelSlug: input.channelSlug,
+      }),
+    });
+
+    const data = await res.json().catch(() => null);
+
+    if (res.status === 401) {
+      return {
+        ok: false,
+        status: 401,
+        code: "UNAUTHORIZED",
+        error: "Sesi CEO berakhir. Silakan login kembali.",
+        unauthorized: true,
+        conflict: false,
+        rateLimited: false,
+      };
+    }
+
+    if (!res.ok || !isPlainRecord(data) || data.ok !== true) {
+      const code =
+        isPlainRecord(data) && typeof data.code === "string"
+          ? data.code
+          : res.status === 409
+            ? "CONFLICT"
+            : res.status === 429
+              ? "RATE_LIMITED"
+              : "REQUEST_FAILED";
+      const error =
+        isPlainRecord(data) &&
+        typeof data.error === "string" &&
+        data.error.trim()
+          ? data.error.trim()
+          : "Server menolak permintaan enqueue produksi audio Marika.";
+      return {
+        ok: false,
+        status: res.status,
+        code,
+        error,
+        unauthorized: false,
+        conflict: res.status === 409,
+        rateLimited: res.status === 429,
+      };
+    }
+
+    const job = isPlainRecord(data.job) ? data.job : null;
+    const jobId =
+      job && typeof job.id === "string" && job.id.trim() ? job.id.trim() : null;
+    const jobStatus =
+      job && typeof job.status === "string" && job.status.trim()
+        ? job.status.trim()
+        : null;
+    const message =
+      typeof data.message === "string" && data.message.trim()
+        ? data.message.trim()
+        : `Job audio Marika diantrekan (${jobStatus ?? "queued"}).`;
+
+    if (!jobId || !jobStatus) {
+      return {
+        ok: false,
+        status: 500,
+        code: "INVALID_SERVER_RESPONSE",
+        error: "Respons server enqueue produksi audio tidak lengkap.",
+        unauthorized: false,
+        conflict: false,
+        rateLimited: false,
+      };
+    }
+
+    return {
+      ok: true,
+      jobId,
+      status: jobStatus,
+      jobType: "audio",
+      channelSlug: input.channelSlug,
+      message,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      code: "NETWORK_ERROR",
+      error: "Koneksi ke server terputus saat mengantrekan audio Marika.",
       unauthorized: false,
       conflict: false,
       rateLimited: false,

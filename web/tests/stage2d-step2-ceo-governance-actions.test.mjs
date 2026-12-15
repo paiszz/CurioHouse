@@ -859,4 +859,227 @@ await test("11. GovernanceOverviewCard Tifa selector UI: Tifa-only, status label
   );
 });
 
-console.log(`\nALL ${passed}/11 STAGE 2D STEP 2 CEO GOVERNANCE ACTION TESTS PASSED`);
+await test("12. Stage 3H.1 enqueueWorkerMediaJob: sends exact POST /api/worker/jobs contract for audio, blocks render, handles 401/409/429/network", async () => {
+  const calls = [];
+  const okFetch = async (url, init) => {
+    calls.push({ url, method: init.method, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({
+        ok: true,
+        message: "Job audio diantrekan.",
+        job: {
+          id: JOB_ID,
+          episodeId: EPISODE_ID,
+          channelSlug: "distriklol",
+          jobType: "audio",
+          status: "queued",
+          attempts: 0,
+          maxAttempts: 3,
+          createdAt: "2026-12-15T16:00:00.000Z",
+        },
+      }),
+    };
+  };
+
+  // Valid audio enqueue
+  const okRes = await actions.enqueueWorkerMediaJob(
+    {
+      episodeId: EPISODE_ID,
+      jobType: "audio",
+      channelSlug: "distriklol",
+    },
+    okFetch
+  );
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.jobId, JOB_ID);
+  assert.equal(okRes.status, "queued");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/api/worker/jobs");
+  assert.equal(calls[0].method, "POST");
+  assert.deepEqual(calls[0].body, {
+    episodeId: EPISODE_ID,
+    jobType: "audio",
+    channelSlug: "distriklol",
+  });
+
+  // Ekko render is strictly blocked before calling fetch
+  const renderBlocked = await actions.enqueueWorkerMediaJob(
+    {
+      episodeId: EPISODE_ID,
+      jobType: "render",
+      channelSlug: "distriklol",
+    },
+    okFetch
+  );
+  assert.equal(renderBlocked.ok, false);
+  assert.equal(renderBlocked.status, 403);
+  assert.equal(renderBlocked.code, "FORBIDDEN");
+  assert.equal(calls.length, 1);
+
+  // Empty episodeId rejected before fetch
+  const emptyEp = await actions.enqueueWorkerMediaJob(
+    { episodeId: "  ", jobType: "audio", channelSlug: "distriklol" },
+    okFetch
+  );
+  assert.equal(emptyEp.ok, false);
+  assert.equal(emptyEp.status, 400);
+  assert.equal(calls.length, 1);
+
+  // 401 unauthorized
+  const unauthRes = await actions.enqueueWorkerMediaJob(
+    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    async () => ({ ok: false, status: 401, json: async () => ({ ok: false, error: "Unauthorized" }) })
+  );
+  assert.equal(unauthRes.ok, false);
+  assert.equal(unauthRes.unauthorized, true);
+
+  // 409 conflict
+  const conflictRes = await actions.enqueueWorkerMediaJob(
+    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    async () => ({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        ok: false,
+        error: "Job audio hanya dapat diantrekan pada episode berstatus script_approved.",
+      }),
+    })
+  );
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.conflict, true);
+
+  // 429 rate-limited
+  const rateRes = await actions.enqueueWorkerMediaJob(
+    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    async () => ({ ok: false, status: 429, json: async () => ({ ok: false, error: "Rate limited" }) })
+  );
+  assert.equal(rateRes.ok, false);
+  assert.equal(rateRes.rateLimited, true);
+
+  // Malformed response
+  const malformedRes = await actions.enqueueWorkerMediaJob(
+    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    async () => ({ ok: true, status: 201, json: async () => ({ ok: true, job: {} }) })
+  );
+  assert.equal(malformedRes.ok, false);
+  assert.equal(malformedRes.code, "INVALID_SERVER_RESPONSE");
+
+  // Network error
+  const netRes = await actions.enqueueWorkerMediaJob(
+    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    async () => {
+      throw new Error("socket hang up");
+    }
+  );
+  assert.equal(netRes.ok, false);
+  assert.equal(netRes.code, "NETWORK_ERROR");
+});
+
+await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanently disabled Ekko render; read-only & agent tabs hide controls; double-click guard wired", async () => {
+  const snap = makeSnapshot("free");
+  const governance = adapter.mapSnapshotToGovernanceView(snap);
+  const channel = adapter.mapSnapshotToLiveChannels(snap).distriklol;
+
+  const ceoActions = {
+    activeEpisodeId: EPISODE_ID,
+    activeEpisodeCode: "EP #9002",
+    isEnqueueing: false,
+    enqueueFeedback: null,
+    onEnqueueAiText: () => {},
+    isEnqueueingAudio: false,
+    enqueueAudioFeedback: null,
+    onEnqueueMarikaAudio: () => {},
+    isClearingQuarantine: false,
+    clearQuarantineFeedback: null,
+    onOpenClearQuarantine: () => {},
+  };
+
+  // Bos tab shows Marika enabled + Ekko permanently disabled with CEO authorization note
+  const readyHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, { governance, ceoActions })
+  );
+  assert.match(readyHtml, /data-testid="ceo-media-pipeline-card"/);
+  assert.match(readyHtml, /Produksi Audio \(Marika\)/);
+  assert.doesNotMatch(
+    readyHtml,
+    /data-testid="ceo-enqueue-marika-audio-btn"[^>]*\sdisabled=""/
+  );
+  assert.match(readyHtml, /Render Video \(Ekko\)/);
+  assert.match(
+    readyHtml,
+    /data-testid="ceo-enqueue-ekko-render-btn"[^>]*\sdisabled=""/
+  );
+  assert.match(readyHtml, /data-testid="ceo-ekko-disabled-note"/);
+  assert.match(readyHtml, /Menunggu otorisasi CEO/);
+
+  // Loading & feedback states for Marika
+  const loadingHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: {
+        ...ceoActions,
+        isEnqueueingAudio: true,
+        enqueueAudioFeedback: {
+          tone: "error",
+          message: "Episode belum berstatus script_approved.",
+        },
+      },
+    })
+  );
+  assert.match(loadingHtml, /Mengantrekan Audio Marika\.\.\./);
+  assert.match(
+    loadingHtml,
+    /data-testid="ceo-enqueue-marika-audio-btn"[^>]*\sdisabled=""/
+  );
+  assert.match(loadingHtml, /data-testid="ceo-enqueue-audio-feedback"/);
+  assert.match(loadingHtml, /Episode belum berstatus script_approved\./);
+
+  // Read-only GovernanceOverviewCard (no ceoActions) & all 6 non-boss agent tabs hide media controls
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, { governance })
+  );
+  assert.doesNotMatch(readOnlyHtml, /ceo-media-pipeline-card/);
+  assert.doesNotMatch(readOnlyHtml, /ceo-enqueue-marika-audio-btn/);
+  assert.doesNotMatch(readOnlyHtml, /ceo-enqueue-ekko-render-btn/);
+
+  for (const agentId of ["nolan", "tifa", "rohan", "marika", "ekko", "evelyn"]) {
+    const agentHtml = renderToStaticMarkup(
+      React.createElement(InspectionPanel, {
+        channel,
+        selectedAgentId: agentId,
+        activeEpisodeId: EPISODE_ID,
+        governance,
+        ceoGovernanceActions: ceoActions,
+        onSelectAgent: () => {},
+        onApprove: () => {},
+        onRequestRevision: () => {},
+      })
+    );
+    assert.doesNotMatch(agentHtml, /ceo-media-pipeline-card/);
+    assert.doesNotMatch(agentHtml, /ceo-enqueue-marika-audio-btn/);
+    assert.doesNotMatch(agentHtml, /ceo-enqueue-ekko-render-btn/);
+  }
+
+  // Static verification: Ekko button is hardcoded disabled={true} with no onClick, and CurioHouseStudio guards double-click
+  const cardSrc = fs.readFileSync(
+    path.join(SRC_ROOT, "components", "GovernanceOverviewCard.tsx"),
+    "utf8"
+  );
+  const ekkoBtnMatch = cardSrc.match(
+    /data-testid="ceo-enqueue-ekko-render-btn"[\s\S]*?<\/button>/
+  );
+  assert.ok(ekkoBtnMatch, "Ekko button markup must exist");
+  assert.match(ekkoBtnMatch[0], /disabled=\{true\}/);
+  assert.doesNotMatch(ekkoBtnMatch[0], /onClick=/);
+
+  const studioSrc = fs.readFileSync(
+    path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
+    "utf8"
+  );
+  assert.match(studioSrc, /isEnqueueingAudioRef\.current/);
+  assert.match(studioSrc, /onEnqueueMarikaAudio:\s*\(\)\s*=>\s*void handleEnqueueMarikaAudio\(\)/);
+});
+
+console.log(`\nALL ${passed}/13 STAGE 2D STEP 2 CEO GOVERNANCE ACTION TESTS PASSED`);
