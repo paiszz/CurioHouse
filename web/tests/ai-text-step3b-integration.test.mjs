@@ -524,7 +524,7 @@ async function run() {
 
   await test("B4. enqueue (F-3B-05): Tifa valid/not-found/cross-channel idea, Rohan empty script & props_or_locations sanitization, Evelyn valid, 429 rate-limit, 415 missing Content-Type, 500 non-object RPC", async () => {
     await withEnv({ CEO_SESSION_SECRET: CEO_SECRET }, async () => {
-      // Tifa valid idea_id
+      // Tifa valid idea_id (status: new)
       const hTifaOk = makeStep3bHarness({
         episode: {
           id: EPISODE_ID,
@@ -534,7 +534,16 @@ async function run() {
           selected_script: "",
           storyboard_json: null,
         },
-        ideas: [{ id: IDEA_ID, title: "Sandal Hilang", summary: "Premis komedi", source_url: null }],
+        ideas: [
+          {
+            id: IDEA_ID,
+            channel_id: CHANNEL_ID,
+            title: "Sandal Hilang",
+            summary: "Premis komedi",
+            source_url: null,
+            status: "new",
+          },
+        ],
         rpcImpl: async (_fn, params) => ({
           data: { job_id: JOB_ID, episode_id: params.p_episode_id, status: "queued" },
           error: null,
@@ -553,6 +562,83 @@ async function run() {
         hTifaOk.rpcCalls[0].params.p_payload_json.config_snapshot.domain_context.idea_id,
         IDEA_ID
       );
+
+      // Tifa valid idea_id (status: selected) -> 201
+      const hTifaSelected = makeStep3bHarness({
+        episode: {
+          id: EPISODE_ID,
+          channel_id: CHANNEL_ID,
+          episode_number: 42,
+          status: "revision_requested",
+          selected_script: "",
+          storyboard_json: null,
+        },
+        ideas: [
+          {
+            id: IDEA_ID,
+            channel_id: CHANNEL_ID,
+            title: "Sandal Hilang",
+            summary: "Premis komedi revisi",
+            source_url: null,
+            status: "selected",
+          },
+        ],
+        rpcImpl: async (_fn, params) => ({
+          data: { job_id: JOB_ID, episode_id: params.p_episode_id, status: "queued" },
+          error: null,
+        }),
+      });
+      const resTifaSelected = await hTifaSelected.enqueueRoute.POST(
+        makeRequest(
+          "/api/worker/ai-text/enqueue",
+          { episode_id: EPISODE_ID, agent_id: "tifa", idea_id: IDEA_ID },
+          { sessionCookie: ceoCookie }
+        )
+      );
+      assert.equal(resTifaSelected.status, 201);
+      assert.equal(
+        hTifaSelected.rpcCalls[0].params.p_payload_json.config_snapshot.domain_context.idea_id,
+        IDEA_ID
+      );
+
+      // Tifa ineligible idea_id (status: used & rejected) -> 409 CONFLICT_INVALID_IDEA_STATUS
+      for (const ineligibleStatus of ["used", "rejected"]) {
+        const hTifaIneligible = makeStep3bHarness({
+          episode: {
+            id: EPISODE_ID,
+            channel_id: CHANNEL_ID,
+            episode_number: 42,
+            status: "researching",
+            selected_script: "",
+            storyboard_json: null,
+          },
+          ideas: [
+            {
+              id: IDEA_ID,
+              channel_id: CHANNEL_ID,
+              title: "Ide Lama",
+              summary: "Sudah tidak eligible",
+              source_url: null,
+              status: ineligibleStatus,
+            },
+          ],
+        });
+        const resTifaIneligible = await hTifaIneligible.enqueueRoute.POST(
+          makeRequest(
+            "/api/worker/ai-text/enqueue",
+            { episode_id: EPISODE_ID, agent_id: "tifa", idea_id: IDEA_ID },
+            { sessionCookie: ceoCookie }
+          )
+        );
+        assert.equal(
+          resTifaIneligible.status,
+          409,
+          `Tifa idea with status '${ineligibleStatus}' must be rejected with 409`
+        );
+        const ineligibleBody = await resTifaIneligible.json();
+        assert.equal(ineligibleBody.code, "CONFLICT");
+        assert.equal(hTifaIneligible.rpcCalls.length, 0);
+      }
 
       // Tifa idea not found & cross-channel idea (filtered out by .eq("channel_id", channel.id)) -> 404
       const hTifaMissing = makeStep3bHarness({

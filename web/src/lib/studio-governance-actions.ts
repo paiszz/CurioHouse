@@ -12,6 +12,7 @@ export interface EnqueueAiTextRequestInput {
   agentId: StudioAiTextAgentId;
   channelSlug: ChannelSlug;
   topic?: string;
+  ideaId?: string;
 }
 
 export type EnqueueAiTextResult =
@@ -100,6 +101,22 @@ export async function enqueueAiTextJob(
   const trimmedTopic = input.topic?.trim();
   if (input.agentId === "nolan" && trimmedTopic) {
     body.topic = trimmedTopic.slice(0, 300);
+  }
+
+  const trimmedIdeaId = input.ideaId?.trim();
+  if (input.agentId === "tifa") {
+    if (!trimmedIdeaId) {
+      return {
+        ok: false,
+        status: 400,
+        code: "BAD_REQUEST",
+        error: "Pilih ide eligible terlebih dahulu sebelum mengantrekan Tifa.",
+        unauthorized: false,
+        conflict: false,
+        rateLimited: false,
+      };
+    }
+    body.idea_id = trimmedIdeaId;
   }
 
   try {

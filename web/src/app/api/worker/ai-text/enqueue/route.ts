@@ -410,7 +410,7 @@ export async function POST(request: NextRequest) {
       if (requestedIdeaId) {
         const { data: ideaRow, error: ideaErr } = await supabase
           .from("ideas_ledger")
-          .select("id, title, summary, source_url")
+          .select("id, channel_id, title, summary, source_url, status")
           .eq("id", requestedIdeaId)
           .eq("channel_id", channel.id)
           .maybeSingle();
@@ -427,6 +427,13 @@ export async function POST(request: NextRequest) {
             404,
             "NOT_FOUND",
             "Ide terpilih tidak ditemukan pada channel episode."
+          );
+        }
+        if (ideaRow.status !== "new" && ideaRow.status !== "selected") {
+          return workerJsonErrorResponse(
+            409,
+            "CONFLICT",
+            `Status ide '${ideaRow.status}' tidak memenuhi syarat untuk Tifa (hanya status 'new' atau 'selected' yang diizinkan).`
           );
         }
         selectedIdeaRow = ideaRow;

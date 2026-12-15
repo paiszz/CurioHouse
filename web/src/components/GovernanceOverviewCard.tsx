@@ -3,7 +3,10 @@
 import { useState } from "react";
 import type { StudioGovernanceView } from "@/lib/studio-adapter";
 import type { StreamConnectionStatus } from "@/hooks/use-studio-stream";
-import type { StudioAiTextAgentId } from "@/lib/supabase/studio-repository";
+import type {
+  StudioAiTextAgentId,
+  StudioIdeaDto,
+} from "@/lib/supabase/studio-repository";
 import type {
   WorkerPresenceStatus,
   WorkerResourceLeaseStatus,
@@ -17,11 +20,13 @@ export interface CeoGovernanceFeedback {
 export interface CeoGovernanceActionProps {
   activeEpisodeId: string | null;
   activeEpisodeCode: string;
+  availableIdeas?: StudioIdeaDto[];
   isEnqueueing: boolean;
   enqueueFeedback: CeoGovernanceFeedback | null;
   onEnqueueAiText: (payload: {
     agentId: StudioAiTextAgentId;
     topic?: string;
+    ideaId?: string;
   }) => void;
   isClearingQuarantine: boolean;
   clearQuarantineFeedback: CeoGovernanceFeedback | null;
@@ -41,6 +46,37 @@ interface GovernanceOverviewCardProps {
   error?: string | null;
   snapshotUpdatedAt?: string | null;
   ceoActions?: CeoGovernanceActionProps;
+  defaultAiAgent?: StudioAiTextAgentId;
+}
+
+export function filterEligibleTifaIdeas(
+  ideas: readonly StudioIdeaDto[] | undefined
+): StudioIdeaDto[] {
+  if (!ideas || ideas.length === 0) return [];
+  return ideas.filter(
+    (idea) => idea.status === "new" || idea.status === "selected"
+  );
+}
+
+export function resolveEffectiveTifaIdeaId(
+  selectedIdeaId: string,
+  eligibleIdeas: readonly StudioIdeaDto[]
+): string {
+  if (eligibleIdeas.length === 0) return "";
+  if (
+    selectedIdeaId &&
+    eligibleIdeas.some((idea) => idea.id === selectedIdeaId)
+  ) {
+    return selectedIdeaId;
+  }
+  return eligibleIdeas[0].id;
+}
+
+export function formatTifaIdeaOptionLabel(
+  idea: Pick<StudioIdeaDto, "status" | "title">
+): string {
+  const statusTag = idea.status === "selected" ? "[DIPILIH]" : "[BARU]";
+  return `${statusTag} ${idea.title}`;
 }
 
 const AI_TEXT_AGENT_OPTIONS: Array<{
@@ -120,10 +156,22 @@ export function GovernanceOverviewCard({
   error = null,
   snapshotUpdatedAt = null,
   ceoActions,
+  defaultAiAgent = "nolan",
 }: GovernanceOverviewCardProps) {
   const [selectedAiAgent, setSelectedAiAgent] =
-    useState<StudioAiTextAgentId>("nolan");
+    useState<StudioAiTextAgentId>(defaultAiAgent);
   const [nolanTopic, setNolanTopic] = useState("");
+  const [selectedIdeaId, setSelectedIdeaId] = useState("");
+
+  const eligibleTifaIdeas = filterEligibleTifaIdeas(ceoActions?.availableIdeas);
+  const effectiveSelectedIdeaId = resolveEffectiveTifaIdeaId(
+    selectedIdeaId,
+    eligibleTifaIdeas
+  );
+  const selectedTifaIdea =
+    eligibleTifaIdeas.find((idea) => idea.id === effectiveSelectedIdeaId) ?? null;
+  const isTifaMissingEligibleIdea =
+    selectedAiAgent === "tifa" && !effectiveSelectedIdeaId;
   if (!governance) {
     if (connectionStatus === "loading") {
       return (
@@ -442,15 +490,76 @@ export function GovernanceOverviewCard({
             </div>
           ) : null}
 
+          {selectedAiAgent === "tifa" ? (
+            <div className="space-y-1.5" data-testid="ceo-enqueue-tifa-idea-section">
+              <label
+                htmlFor="ceo-enqueue-tifa-idea-select"
+                className="block text-[11px] font-semibold text-[var(--ch-channel-text-muted)]"
+              >
+                Pilih Ide Channel untuk Tifa{" "}
+                <span className="ch-font-meta font-normal">
+                  (konteks:{" "}
+                  {ceoActions.activeEpisodeId
+                    ? ceoActions.activeEpisodeCode
+                    : "Tanpa Episode"}
+                  )
+                </span>
+              </label>
+
+              {eligibleTifaIdeas.length === 0 ? (
+                <p
+                  data-testid="ceo-enqueue-tifa-idea-empty"
+                  className="rounded-[var(--ch-radius-xs)] border border-[var(--ch-approval-yellow)]/50 bg-[var(--ch-approval-yellow)]/10 px-2.5 py-2 text-[11px] text-[var(--ch-channel-text)] leading-relaxed"
+                >
+                  Belum ada ide eligible (status baru/dipilih) untuk channel ini. Jalankan Nolan terlebih dahulu.
+                </p>
+              ) : (
+                <>
+                  <select
+                    id="ceo-enqueue-tifa-idea-select"
+                    data-testid="ceo-enqueue-tifa-idea-select"
+                    disabled={ceoActions.isEnqueueing}
+                    value={effectiveSelectedIdeaId}
+                    onChange={(e) => setSelectedIdeaId(e.target.value)}
+                    className="w-full rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2.5 py-1.5 text-xs text-[var(--ch-channel-text)] focus:outline-none focus:border-[var(--ch-channel-accent)]"
+                  >
+                    {eligibleTifaIdeas.map((idea) => (
+                      <option key={idea.id} value={idea.id}>
+                        {formatTifaIdeaOptionLabel(idea)}
+                      </option>
+                    ))}
+                  </select>
+
+                  {selectedTifaIdea ? (
+                    <p
+                      data-testid="ceo-enqueue-tifa-idea-summary"
+                      className="rounded-[var(--ch-radius-xs)] bg-[var(--ch-channel-surface-alt)] border border-[var(--ch-channel-border)] px-2.5 py-1.5 text-[11px] text-[var(--ch-channel-text-muted)] leading-relaxed"
+                    >
+                      {selectedTifaIdea.summary?.trim() ||
+                        "Belum ada ringkasan ide."}
+                    </p>
+                  ) : null}
+                </>
+              )}
+            </div>
+          ) : null}
+
           <button
             type="button"
             data-testid="ceo-enqueue-ai-text-btn"
-            disabled={!ceoActions.activeEpisodeId || ceoActions.isEnqueueing}
+            disabled={
+              !ceoActions.activeEpisodeId ||
+              ceoActions.isEnqueueing ||
+              isTifaMissingEligibleIdea
+            }
             onClick={() =>
               ceoActions.onEnqueueAiText({
                 agentId: selectedAiAgent,
                 ...(selectedAiAgent === "nolan" && nolanTopic.trim()
                   ? { topic: nolanTopic.trim() }
+                  : {}),
+                ...(selectedAiAgent === "tifa" && effectiveSelectedIdeaId
+                  ? { ideaId: effectiveSelectedIdeaId }
                   : {}),
               })
             }

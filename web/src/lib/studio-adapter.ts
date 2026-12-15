@@ -13,6 +13,7 @@ import type {
   StudioFallbackAttemptDto,
   StudioFallbackPolicyDto,
   StudioHeavyComputeLeaseDto,
+  StudioIdeaDto,
   StudioSnapshotDto,
   StudioWorkerPresenceDto,
 } from "@/lib/supabase/studio-repository";
@@ -44,6 +45,7 @@ export interface LiveChannelView extends ChannelSimulationData {
   blockedActionHint: string;
   hasAudioAsset: boolean;
   hasRenderAsset: boolean;
+  recentIdeas: StudioIdeaDto[];
 }
 
 const CHANNEL_STYLE_METADATA: Record<
@@ -489,6 +491,7 @@ export function mapSnapshotToLiveChannels(
       blockedActionHint: statusMeta.blockedActionHint,
       hasAudioAsset: Boolean(ep?.audioUrl),
       hasRenderAsset: Boolean(ep?.videoUrl),
+      recentIdeas: ch.recentIdeas.map((idea) => ({ ...idea })),
       episodeCode: ch.episodeCode,
       episodeTitle: ch.episodeTitle,
       progressPercent: ch.progressPercent,

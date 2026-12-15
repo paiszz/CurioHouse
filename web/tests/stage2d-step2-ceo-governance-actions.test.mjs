@@ -102,7 +102,12 @@ const { ClearQuarantineModal } = loadTsxModule(
   path.join(SRC_ROOT, "components", "ClearQuarantineModal.tsx"),
   baseOverrides
 );
-const { GovernanceOverviewCard } = loadTsxModule(
+const {
+  GovernanceOverviewCard,
+  filterEligibleTifaIdeas,
+  resolveEffectiveTifaIdeaId,
+  formatTifaIdeaOptionLabel,
+} = loadTsxModule(
   path.join(SRC_ROOT, "components", "GovernanceOverviewCard.tsx"),
   baseOverrides
 );
@@ -560,4 +565,298 @@ await test("8. Static security boundary: zero direct Supabase mutations, isolate
   assert.doesNotMatch(studioSrc, /setInterval\(/);
 });
 
-console.log(`\nALL ${passed}/8 STAGE 2D STEP 2 CEO GOVERNANCE ACTION TESTS PASSED`);
+await test("9. Client action enqueueAiTextJob: Tifa requires ideaId & sends idea_id; Nolan/Rohan/Evelyn never send idea_id", async () => {
+  const IDEA_UUID = "60000000-0000-4000-8000-000000000001";
+  const calls = [];
+  const okFetch = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({
+        ok: true,
+        job_id: JOB_ID,
+        status: "queued",
+        model: "DEFAULT",
+      }),
+    };
+  };
+
+  // Tifa with valid ideaId sends idea_id
+  const tifaOk = await actions.enqueueAiTextJob(
+    {
+      episodeId: EPISODE_ID,
+      agentId: "tifa",
+      channelSlug: "distriklol",
+      ideaId: `  ${IDEA_UUID}  `,
+    },
+    okFetch
+  );
+  assert.equal(tifaOk.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.agent_id, "tifa");
+  assert.equal(calls[0].body.idea_id, IDEA_UUID);
+
+  // Tifa without ideaId (missing or blank) is rejected before calling fetch
+  const fetchCountBefore = calls.length;
+  const tifaMissing = await actions.enqueueAiTextJob(
+    {
+      episodeId: EPISODE_ID,
+      agentId: "tifa",
+      channelSlug: "distriklol",
+    },
+    okFetch
+  );
+  assert.equal(tifaMissing.ok, false);
+  assert.equal(tifaMissing.status, 400);
+  assert.equal(tifaMissing.code, "BAD_REQUEST");
+
+  const tifaBlank = await actions.enqueueAiTextJob(
+    {
+      episodeId: EPISODE_ID,
+      agentId: "tifa",
+      channelSlug: "distriklol",
+      ideaId: "   ",
+    },
+    okFetch
+  );
+  assert.equal(tifaBlank.ok, false);
+  assert.equal(tifaBlank.status, 400);
+  assert.equal(calls.length, fetchCountBefore);
+
+  // Nolan, Rohan, Evelyn NEVER send idea_id even if passed
+  for (const otherAgent of ["nolan", "rohan", "evelyn"]) {
+    const res = await actions.enqueueAiTextJob(
+      {
+        episodeId: EPISODE_ID,
+        agentId: otherAgent,
+        channelSlug: "distriklol",
+        ideaId: IDEA_UUID,
+      },
+      okFetch
+    );
+    assert.equal(res.ok, true);
+    const lastBody = calls[calls.length - 1].body;
+    assert.equal(lastBody.agent_id, otherAgent);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(lastBody, "idea_id"),
+      false,
+      `${otherAgent} must never send idea_id`
+    );
+  }
+});
+
+await test("10. Adapter & Tifa idea helpers preserve id/status, filter new|selected only, and prevent stale cross-channel/ineligible selection", async () => {
+  const IDEA_NEW = "61000000-0000-4000-8000-000000000001";
+  const IDEA_SELECTED = "61000000-0000-4000-8000-000000000002";
+  const IDEA_USED = "61000000-0000-4000-8000-000000000003";
+  const IDEA_REJECTED = "61000000-0000-4000-8000-000000000004";
+  const OTHER_CHANNEL_IDEA = "62000000-0000-4000-8000-000000000001";
+
+  const snap = makeSnapshot("free");
+  snap.channels[0].recentIdeas = [
+    {
+      id: IDEA_NEW,
+      title: "Satpam Nanya Alasan Hidup",
+      summary: "Premis absurd di gerbang komplek.",
+      sourceUrl: null,
+      status: "new",
+      createdAt: "2026-12-15T13:05:41.000Z",
+    },
+    {
+      id: IDEA_SELECTED,
+      title: "Kiko vs AC Rusak",
+      summary: "Revisi naskah komedi.",
+      sourceUrl: null,
+      status: "selected",
+      createdAt: "2026-12-14T10:00:00.000Z",
+    },
+    {
+      id: IDEA_USED,
+      title: "Ide Sudah Dipakai",
+      summary: "Tidak boleh muncul.",
+      sourceUrl: null,
+      status: "used",
+      createdAt: "2026-12-13T10:00:00.000Z",
+    },
+    {
+      id: IDEA_REJECTED,
+      title: "Ide Ditolak",
+      summary: "Tidak boleh muncul.",
+      sourceUrl: null,
+      status: "rejected",
+      createdAt: "2026-12-12T10:00:00.000Z",
+    },
+  ];
+
+  const liveChannel = adapter.mapSnapshotToLiveChannels(snap).distriklol;
+  assert.equal(liveChannel.recentIdeas.length, 4);
+  assert.equal(liveChannel.recentIdeas[0].id, IDEA_NEW);
+  assert.equal(liveChannel.recentIdeas[0].status, "new");
+  assert.equal(liveChannel.recentIdeas[2].status, "used");
+
+  const eligible = filterEligibleTifaIdeas(liveChannel.recentIdeas);
+  assert.deepEqual(
+    eligible.map((i) => i.id),
+    [IDEA_NEW, IDEA_SELECTED]
+  );
+  assert.equal(
+    formatTifaIdeaOptionLabel(eligible[0]),
+    "[BARU] Satpam Nanya Alasan Hidup"
+  );
+  assert.equal(
+    formatTifaIdeaOptionLabel(eligible[1]),
+    "[DIPILIH] Kiko vs AC Rusak"
+  );
+
+  // Valid selection preserved
+  assert.equal(resolveEffectiveTifaIdeaId(IDEA_SELECTED, eligible), IDEA_SELECTED);
+  // Stale selection from another channel falls back to first eligible idea
+  assert.equal(resolveEffectiveTifaIdeaId(OTHER_CHANNEL_IDEA, eligible), IDEA_NEW);
+  // Stale selection that became ineligible (`used`) falls back to first eligible idea
+  assert.equal(resolveEffectiveTifaIdeaId(IDEA_USED, eligible), IDEA_NEW);
+  // Empty eligible list returns empty string
+  assert.equal(resolveEffectiveTifaIdeaId(IDEA_NEW, []), "");
+});
+
+await test("11. GovernanceOverviewCard Tifa selector UI: Tifa-only, status labels, summary, empty state disabled, read-only hidden, Desktop/Mobile wiring consistent", async () => {
+  const IDEA_NEW = "61000000-0000-4000-8000-000000000001";
+  const IDEA_SELECTED = "61000000-0000-4000-8000-000000000002";
+  const IDEA_USED = "61000000-0000-4000-8000-000000000003";
+  const IDEA_REJECTED = "61000000-0000-4000-8000-000000000004";
+
+  const snap = makeSnapshot("free");
+  const governance = adapter.mapSnapshotToGovernanceView(snap);
+  const mixedIdeas = [
+    {
+      id: IDEA_NEW,
+      title: "Satpam Nanya Alasan Hidup",
+      summary: "Kiko ditanya alasan hidup di portal komplek.",
+      sourceUrl: null,
+      status: "new",
+      createdAt: "2026-12-15T13:05:41.000Z",
+    },
+    {
+      id: IDEA_SELECTED,
+      title: "Kiko vs AC Rusak",
+      summary: "Ringkasan ide terpilih.",
+      sourceUrl: null,
+      status: "selected",
+      createdAt: "2026-12-14T10:00:00.000Z",
+    },
+    {
+      id: IDEA_USED,
+      title: "Ide Used Rahasia",
+      summary: "Tidak boleh tampil.",
+      sourceUrl: null,
+      status: "used",
+      createdAt: "2026-12-13T10:00:00.000Z",
+    },
+    {
+      id: IDEA_REJECTED,
+      title: "Ide Rejected Rahasia",
+      summary: "Tidak boleh tampil.",
+      sourceUrl: null,
+      status: "rejected",
+      createdAt: "2026-12-12T10:00:00.000Z",
+    },
+  ];
+
+  const baseCeoActions = {
+    activeEpisodeId: EPISODE_ID,
+    activeEpisodeCode: "EP #9002",
+    availableIdeas: mixedIdeas,
+    isEnqueueing: false,
+    enqueueFeedback: null,
+    onEnqueueAiText: () => {},
+    isClearingQuarantine: false,
+    clearQuarantineFeedback: null,
+    onOpenClearQuarantine: () => {},
+  };
+
+  // Non-Tifa agents do NOT show Tifa selector
+  for (const agent of ["nolan", "rohan", "evelyn"]) {
+    const html = renderToStaticMarkup(
+      React.createElement(GovernanceOverviewCard, {
+        governance,
+        ceoActions: baseCeoActions,
+        defaultAiAgent: agent,
+      })
+    );
+    assert.doesNotMatch(html, /ceo-enqueue-tifa-idea-select/);
+    assert.doesNotMatch(html, /ceo-enqueue-tifa-idea-empty/);
+  }
+
+  // Tifa with eligible ideas shows selector, [BARU]/[DIPILIH] labels, summary, episode context, and excludes used/rejected
+  const tifaHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: baseCeoActions,
+      defaultAiAgent: "tifa",
+    })
+  );
+  assert.match(tifaHtml, /data-testid="ceo-enqueue-tifa-idea-select"/);
+  assert.match(tifaHtml, /\[BARU\] Satpam Nanya Alasan Hidup/);
+  assert.match(tifaHtml, /\[DIPILIH\] Kiko vs AC Rusak/);
+  assert.doesNotMatch(tifaHtml, /Ide Used Rahasia/);
+  assert.doesNotMatch(tifaHtml, /Ide Rejected Rahasia/);
+  assert.match(tifaHtml, /data-testid="ceo-enqueue-tifa-idea-summary"/);
+  assert.match(tifaHtml, /Kiko ditanya alasan hidup di portal komplek\./);
+  assert.match(tifaHtml, /EP #9002/);
+  assert.doesNotMatch(
+    tifaHtml,
+    /data-testid="ceo-enqueue-ai-text-btn"[^>]*\sdisabled=""/
+  );
+
+  // Tifa with only ineligible (used/rejected) ideas shows empty state & disables submit button
+  const emptyTifaHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      ceoActions: {
+        ...baseCeoActions,
+        availableIdeas: mixedIdeas.filter(
+          (i) => i.status === "used" || i.status === "rejected"
+        ),
+      },
+      defaultAiAgent: "tifa",
+    })
+  );
+  assert.doesNotMatch(emptyTifaHtml, /data-testid="ceo-enqueue-tifa-idea-select"/);
+  assert.match(emptyTifaHtml, /data-testid="ceo-enqueue-tifa-idea-empty"/);
+  assert.match(
+    emptyTifaHtml,
+    /Belum ada ide eligible \(status baru\/dipilih\) untuk channel ini\. Jalankan Nolan terlebih dahulu\./
+  );
+  assert.match(
+    emptyTifaHtml,
+    /data-testid="ceo-enqueue-ai-text-btn"[^>]*\sdisabled=""/
+  );
+
+  // Read-only mode (no ceoActions) never renders Tifa selector
+  const readOnlyHtml = renderToStaticMarkup(
+    React.createElement(GovernanceOverviewCard, {
+      governance,
+      defaultAiAgent: "tifa",
+    })
+  );
+  assert.doesNotMatch(readOnlyHtml, /ceo-enqueue-tifa-idea-select/);
+  assert.doesNotMatch(readOnlyHtml, /ceo-enqueue-tifa-idea-empty/);
+
+  // Desktop & Mobile Sheet wiring consistency in CurioHouseStudio.tsx
+  const studioSrc = fs.readFileSync(
+    path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
+    "utf8"
+  );
+  assert.match(studioSrc, /availableIdeas:\s*activeChannel\.recentIdeas/);
+  assert.match(studioSrc, /ideaId:\s*payload\.ideaId/);
+  const sharedWiringMatches = studioSrc.match(
+    /ceoGovernanceActions=\{ceoGovernanceActions\}/g
+  );
+  assert.equal(
+    sharedWiringMatches?.length,
+    2,
+    "Desktop and Mobile InspectionPanel must both receive the shared ceoGovernanceActions"
+  );
+});
+
+console.log(`\nALL ${passed}/11 STAGE 2D STEP 2 CEO GOVERNANCE ACTION TESTS PASSED`);

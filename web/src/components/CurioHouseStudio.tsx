@@ -569,6 +569,7 @@ export function CurioHouseStudio() {
   async function handleEnqueueAiText(payload: {
     agentId: StudioAiTextAgentId;
     topic?: string;
+    ideaId?: string;
   }) {
     if (isEnqueueingRef.current) return;
     if (!activeChannel?.latestEpisodeId) {
@@ -588,6 +589,7 @@ export function CurioHouseStudio() {
         agentId: payload.agentId,
         channelSlug: activeChannel.slug,
         topic: payload.topic,
+        ideaId: payload.ideaId,
       });
 
       if (!result.ok) {
@@ -779,6 +781,32 @@ export function CurioHouseStudio() {
     );
   }
 
+  const ceoGovernanceActions = {
+    activeEpisodeId: activeChannel.latestEpisodeId,
+    activeEpisodeCode: activeChannel.episodeCode,
+    availableIdeas: activeChannel.recentIdeas,
+    isEnqueueing,
+    enqueueFeedback,
+    onEnqueueAiText: (payload: {
+      agentId: StudioAiTextAgentId;
+      topic?: string;
+      ideaId?: string;
+    }) => void handleEnqueueAiText(payload),
+    isClearingQuarantine,
+    clearQuarantineFeedback,
+    onOpenClearQuarantine: () => {
+      setClearQuarantineModalError(null);
+      setClearQuarantineOpen(true);
+    },
+    isRunningManualFallback,
+    runningManualFallbackJobId: manualFallbackJobId,
+    manualFallbackFeedback,
+    onOpenManualFallback: handleOpenManualFallback,
+    isRecoveringStaleFallbacks,
+    recoverStaleFeedback,
+    onRecoverStaleFallbacks: () => void handleRecoverStaleFallbacks(),
+  };
+
   return (
     <div
       data-channel={activeSlug}
@@ -856,26 +884,7 @@ export function CurioHouseStudio() {
               connectionStatus={connectionStatus}
               streamError={error}
               snapshotUpdatedAt={snapshot?.updatedAt ?? null}
-              ceoGovernanceActions={{
-                activeEpisodeId: activeChannel.latestEpisodeId,
-                activeEpisodeCode: activeChannel.episodeCode,
-                isEnqueueing,
-                enqueueFeedback,
-                onEnqueueAiText: (payload) => void handleEnqueueAiText(payload),
-                isClearingQuarantine,
-                clearQuarantineFeedback,
-                onOpenClearQuarantine: () => {
-                  setClearQuarantineModalError(null);
-                  setClearQuarantineOpen(true);
-                },
-                isRunningManualFallback,
-                runningManualFallbackJobId: manualFallbackJobId,
-                manualFallbackFeedback,
-                onOpenManualFallback: handleOpenManualFallback,
-                isRecoveringStaleFallbacks,
-                recoverStaleFeedback,
-                onRecoverStaleFallbacks: () => void handleRecoverStaleFallbacks(),
-              }}
+              ceoGovernanceActions={ceoGovernanceActions}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
               onApprove={() => void handleApprove()}
@@ -902,26 +911,7 @@ export function CurioHouseStudio() {
               connectionStatus={connectionStatus}
               streamError={error}
               snapshotUpdatedAt={snapshot?.updatedAt ?? null}
-              ceoGovernanceActions={{
-                activeEpisodeId: activeChannel.latestEpisodeId,
-                activeEpisodeCode: activeChannel.episodeCode,
-                isEnqueueing,
-                enqueueFeedback,
-                onEnqueueAiText: (payload) => void handleEnqueueAiText(payload),
-                isClearingQuarantine,
-                clearQuarantineFeedback,
-                onOpenClearQuarantine: () => {
-                  setClearQuarantineModalError(null);
-                  setClearQuarantineOpen(true);
-                },
-                isRunningManualFallback,
-                runningManualFallbackJobId: manualFallbackJobId,
-                manualFallbackFeedback,
-                onOpenManualFallback: handleOpenManualFallback,
-                isRecoveringStaleFallbacks,
-                recoverStaleFeedback,
-                onRecoverStaleFallbacks: () => void handleRecoverStaleFallbacks(),
-              }}
+              ceoGovernanceActions={ceoGovernanceActions}
               isMutating={isMutating}
               onSelectAgent={setSelectedAgentId}
               onApprove={() => void handleApprove()}
