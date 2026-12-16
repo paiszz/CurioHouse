@@ -36,7 +36,6 @@ import {
 } from "../../shared/timeline";
 import { matchDistriklolLocation } from "../locationMatcher";
 import {
-  HYBRID3D_GROUND_Y,
   HYBRID3D_SHADOW_Y,
   HYBRID3D_SVG_HEIGHT,
   HYBRID3D_SVG_WIDTH,
@@ -49,12 +48,18 @@ import {
 import type { RigFaceState, RigPoseState } from "../prototype/types";
 import { formatDistriklolEpisodeTag } from "../viewModel";
 import { mapProductionCameraToHybrid3D } from "./cameraMapping";
+import {
+  resolveHybrid25DEnvironment,
+  type Hybrid25DEnvironmentActorAnchor,
+} from "./environmentRegistry";
+import { resolvePakKumisAccessoryVariant } from "./pakKumisVariants";
 import { evaluateHybrid25DSpeakerGating } from "./speakerGating";
 import type {
   Hybrid25DActorId,
   Hybrid25DActorSlotState,
   Hybrid25DFrameOptions,
   Hybrid25DFrameState,
+  PakKumisAccessoryVariant,
 } from "./types";
 
 const SUBTITLE_GROUPING_OPTIONS = {
@@ -62,14 +67,6 @@ const SUBTITLE_GROUPING_OPTIONS = {
   maxWordsPerLine: 4,
   maxPauseGapSec: 0.55,
 } as const;
-
-const BASELINE_ACTOR_ANCHORS: Readonly<
-  Record<Hybrid25DActorId, Readonly<{ groundPos: Vec3; height: number }>>
-> = {
-  kiko: { groundPos: [-0.88, HYBRID3D_GROUND_Y, 1.35], height: 2.46 },
-  pak_kumis: { groundPos: [0.98, HYBRID3D_GROUND_Y, -0.35], height: 2.54 },
-  bara: { groundPos: [0.14, HYBRID3D_GROUND_Y, -2.05], height: 2.46 },
-};
 
 function round4(value: number): number {
   if (!Number.isFinite(value)) {
@@ -120,15 +117,14 @@ function resolveSafeChannelSlug(raw: unknown): ChannelSlug {
 }
 
 function buildBaselineActorTransform(
-  groundPos: Vec3,
-  worldHeight: number,
+  anchor: Hybrid25DEnvironmentActorAnchor,
   cameraPosition: Vec3
 ): Hybrid3DActorWorldTransform {
-  const planeHeight = round4(worldHeight);
+  const planeHeight = round4(anchor.worldHeight);
   const planeWidth = round4(
-    (worldHeight * HYBRID3D_SVG_WIDTH) / HYBRID3D_SVG_HEIGHT
+    (anchor.worldHeight * HYBRID3D_SVG_WIDTH) / HYBRID3D_SVG_HEIGHT
   );
-  const groundY = round4(groundPos[1]);
+  const groundY = round4(anchor.groundY);
   const centerY = round4(
     computeGroundedPlaneCenterY({
       groundY,
@@ -137,22 +133,22 @@ function buildBaselineActorTransform(
       svgHeight: HYBRID3D_SVG_HEIGHT,
     })
   );
-  const yaw = round4(computeBillboardYawRad(cameraPosition, groundPos));
+  const yaw = round4(computeBillboardYawRad(cameraPosition, anchor.groundPos));
 
   return {
-    groundAnchor: [round4(groundPos[0]), groundY, round4(groundPos[2])],
-    planeCenter: [round4(groundPos[0]), centerY, round4(groundPos[2])],
+    groundAnchor: [round4(anchor.groundPos[0]), groundY, round4(anchor.groundPos[2])],
+    planeCenter: [round4(anchor.groundPos[0]), centerY, round4(anchor.groundPos[2])],
     planeWidth,
     planeHeight,
     shoeSoleWorldY: groundY,
     billboardYawRad: yaw,
     shadowCenter: [
-      round4(groundPos[0]),
+      round4(anchor.groundPos[0]),
       round4(groundY + HYBRID3D_SHADOW_Y),
-      round4(groundPos[2]),
+      round4(anchor.groundPos[2]),
     ],
-    shadowRadiusX: 0.44,
-    shadowRadiusZ: 0.22,
+    shadowRadiusX: round4(anchor.shadowRadiusX),
+    shadowRadiusZ: round4(anchor.shadowRadiusZ),
   };
 }
 
@@ -199,7 +195,9 @@ function cloneSubtitleLine(line: SubtitleLine | null): SubtitleLine | null {
 
 function buildBaselineActorSlot(
   actorId: Hybrid25DActorId,
+  anchor: Hybrid25DEnvironmentActorAnchor,
   cameraPosition: Vec3,
+  accessoryVariant: PakKumisAccessoryVariant,
   gating: {
     role: Hybrid25DActorSlotState["role"];
     isSpeaking: boolean;
@@ -208,22 +206,17 @@ function buildBaselineActorSlot(
     face: RigFaceState;
   }
 ): Hybrid25DActorSlotState {
-  const anchor = BASELINE_ACTOR_ANCHORS[actorId];
   return {
     actorId,
     visible: actorId === "kiko" || gating.isSpeaking || gating.role === "listener",
     isSpeaking: gating.isSpeaking,
     role: gating.role,
-    accessoryVariant: "none",
+    accessoryVariant,
     expression: gating.face.expression,
     gesture: gating.gesture,
     pose: gating.pose,
     face: gating.face,
-    transform: buildBaselineActorTransform(
-      anchor.groundPos,
-      anchor.height,
-      cameraPosition
-    ),
+    transform: buildBaselineActorTransform(anchor, cameraPosition),
   };
 }
 
@@ -292,6 +285,18 @@ export function buildHybrid25DFrameState(
   const hasActiveScene = activeScene !== null;
 
   const locationMatch = matchDistriklolLocation(activeScene?.location);
+  const envResolution = resolveHybrid25DEnvironment(locationMatch.environmentId);
+  const envConfig = envResolution.config;
+
+  const rawVerifiedAccessory =
+    options?.pakKumisAccessoryVariant !== undefined
+      ? options.pakKumisAccessoryVariant
+      : activeScene?.assets?.characterId === "pak_kumis" &&
+          typeof activeScene.assets.accessoryId === "string" &&
+          activeScene.assets.accessoryId.trim().length > 0
+        ? activeScene.assets.accessoryId
+        : null;
+  const pakKumisVariantRes = resolvePakKumisAccessoryVariant(rawVerifiedAccessory);
 
   const wordsArray = Array.isArray(safeProps.words) ? safeProps.words : [];
   const subtitleLines = groupWordsIntoSubtitleLines(
@@ -346,7 +351,7 @@ export function buildHybrid25DFrameState(
     return {
       actorId,
       visible: actorId === "kiko" || gating.isSpeaking || gating.role === "listener",
-      groundPos: BASELINE_ACTOR_ANCHORS[actorId].groundPos,
+      groundPos: envConfig.actors[actorId].groundPos,
     };
   });
 
@@ -358,7 +363,7 @@ export function buildHybrid25DFrameState(
     sceneProgress: timelineState.sceneProgress,
     legacyCamera: activeScene?.camera,
     cameraPlan: activeScene?.cameraPlan ?? null,
-    environmentId: locationMatch.environmentId,
+    environmentId: envConfig.id,
     actors: actorCameraAnchors,
     activeSpeaker: speakerEval.activeSpeaker,
   });
@@ -366,13 +371,27 @@ export function buildHybrid25DFrameState(
   const camera = cameraResult.camera;
 
   const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
-    kiko: buildBaselineActorSlot("kiko", camera.position, speakerEval.actors.kiko),
+    kiko: buildBaselineActorSlot(
+      "kiko",
+      envConfig.actors.kiko,
+      camera.position,
+      "none",
+      speakerEval.actors.kiko
+    ),
     pak_kumis: buildBaselineActorSlot(
       "pak_kumis",
+      envConfig.actors.pak_kumis,
       camera.position,
+      pakKumisVariantRes.variant,
       speakerEval.actors.pak_kumis
     ),
-    bara: buildBaselineActorSlot("bara", camera.position, speakerEval.actors.bara),
+    bara: buildBaselineActorSlot(
+      "bara",
+      envConfig.actors.bara,
+      camera.position,
+      "none",
+      speakerEval.actors.bara
+    ),
   };
 
   const rawSceneCharacter =
@@ -391,6 +410,8 @@ export function buildHybrid25DFrameState(
     !hasValidPropsObject ||
     !hasActiveScene ||
     locationMatch.isFallback ||
+    envResolution.usedEnvironmentFallback ||
+    pakKumisVariantRes.usedVariantFallback ||
     fpsFallback ||
     cameraResult.usedCameraFallback;
 
@@ -416,7 +437,8 @@ export function buildHybrid25DFrameState(
       audioStartFrame: 0,
       hasSafeAudio: audioFileName !== null,
     },
-    environmentId: locationMatch.environmentId,
+    environmentId: envConfig.id,
+    environment: envConfig,
     locationMatch,
     sceneIndex: timelineState.sceneIndex,
     totalScenes: timelineArray.length,

@@ -32,6 +32,7 @@ import type {
   RigFaceState,
   RigPoseState,
 } from "../prototype/types";
+import type { Hybrid25DEnvironmentConfig } from "./environmentRegistry";
 
 export type Hybrid25DActorId = "kiko" | "pak_kumis" | "bara";
 
@@ -105,6 +106,8 @@ export type Hybrid25DSpeakerSegment = {
 
 export type Hybrid25DFrameOptions = {
   speakerTimeline?: readonly Hybrid25DSpeakerSegment[] | null;
+  /** Optional verified Pak Kumis accessory override (`satpam | pak_rt | pedagang | bos`). */
+  pakKumisAccessoryVariant?: string | null;
 };
 
 export type Hybrid25DSpeakerState = {
@@ -146,6 +149,7 @@ export type Hybrid25DFrameState = {
   timing: Hybrid25DTimingState;
   audio: Hybrid25DAudioState;
   environmentId: DistriklolEnvironmentId;
+  environment: Hybrid25DEnvironmentConfig;
   locationMatch: DistriklolLocationMatch;
   sceneIndex: number;
   totalScenes: number;

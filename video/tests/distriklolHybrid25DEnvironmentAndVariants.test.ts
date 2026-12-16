@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { RenderProps } from "../src/contracts";
+import { buildHybrid25DFrameState } from "../src/distriklol/hybrid25d/adapter";
+import {
+  HYBRID25D_ENVIRONMENT_IDS,
+  listHybrid25DEnvironments,
+  resolveHybrid25DEnvironment,
+} from "../src/distriklol/hybrid25d/environmentRegistry";
+import {
+  DEFAULT_PAK_KUMIS_VARIANT,
+  PAK_KUMIS_EYE_SAFE_ZONE,
+  PAK_KUMIS_MOUTH_SAFE_ZONE,
+  PAK_KUMIS_SUPPORTED_VARIANTS,
+  PakKumisHybridRigSvg,
+  getPakKumisVariantSpec,
+  rectsOverlap,
+  resolvePakKumisAccessoryVariant,
+} from "../src/distriklol/hybrid25d/pakKumisVariants";
+import { HYBRID25D_ACTOR_IDS } from "../src/distriklol/hybrid25d/types";
+import { ALL_VISEME_IDS, type RigPoseState } from "../src/distriklol/prototype/types";
+
+const NEUTRAL_POSE: RigPoseState = {
+  torsoTiltDeg: 0,
+  torsoTranslateY: 0,
+  squashX: 1,
+  stretchY: 1,
+  headTiltDeg: 0,
+  headTranslateY: 0,
+  leftUpperArmDeg: 0,
+  leftForearmDeg: 0,
+  rightUpperArmDeg: 0,
+  rightForearmDeg: 0,
+  leftThighDeg: 0,
+  leftShinDeg: 0,
+  rightThighDeg: 0,
+  rightShinDeg: 0,
+  drawstringSwayDeg: 0,
+};
+
+function createProductionPropsForLocation(
+  location: string,
+  accessoryId?: string | null
+): RenderProps {
+  return {
+    schemaVersion: 1,
+    episode: {
+      id: "1d8388e2-d86d-4a77-9f7e-f9c4cae6e778",
+      channelSlug: "distriklol",
+      episodeNumber: 9002,
+      styleType: "hybrid_25d",
+    },
+    video: {
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      durationSec: 3.0,
+      totalFrames: 90,
+    },
+    audio: {
+      localPath: "C:\\work\\ep9002\\final_audio.mp3",
+      timestampsPath: "C:\\work\\ep9002\\timestamps.json",
+      durationSec: 3.0,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 2,
+    },
+    storyboard: [
+      {
+        index: 0,
+        timeRange: "00:00-00:03",
+        durationSec: 3.0,
+        location,
+        character: "Pak Kumis",
+        expressionOrPose: "tegas",
+        camera: "medium_shot",
+        highlightText: "HALO WARGA",
+      },
+    ],
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 3,
+        durationSec: 3,
+        originalDurationSec: 3,
+        timeRange: "00:00-00:03",
+        location,
+        character: "Pak Kumis",
+        expressionOrPose: "tegas",
+        camera: "medium_shot",
+        highlightText: "HALO WARGA",
+        ...(accessoryId !== undefined
+          ? {
+              assets: {
+                characterId: "pak_kumis",
+                characterName: "Pak Kumis",
+                variantId: "base",
+                characterAsset: {
+                  assetId: "pak_kumis_base",
+                  publicPath: "assets/distriklol/characters/pak_kumis/base.svg",
+                  format: "svg",
+                  width: 512,
+                  height: 768,
+                  hasAlpha: true,
+                },
+                accessoryId,
+                accessoryAsset: null,
+                usedCharacterFallback: false,
+                usedVariantFallback: false,
+                fallbackReasons: [],
+              },
+            }
+          : {}),
+      },
+    ],
+    words: [
+      { word: "Halo", offsetTicks: 2000000, durationTicks: 8000000, startSec: 0.2, endSec: 1.0, durationSec: 0.8 },
+      { word: "warga", offsetTicks: 11000000, durationTicks: 9000000, startSec: 1.1, endSec: 2.0, durationSec: 0.9 },
+    ],
+  };
+}
+
+function assertAllNumbersFinite(value: unknown, path = "root"): void {
+  if (typeof value === "number") {
+    assert.ok(Number.isFinite(value), `Non-finite number (${String(value)}) at ${path}`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertAllNumbersFinite(value[i], `${path}[${i}]`);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value)) {
+      assertAllNumbersFinite(v, `${path}.${k}`);
+    }
+  }
+}
+
+test("3.6D [1-10]: all 5 environments exist with valid anchors, finite lighting, safe fallback, and immutability", () => {
+  const all = listHybrid25DEnvironments();
+  assert.equal(all.length, 5);
+  assert.deepEqual(
+    all.map((e) => e.id),
+    [...HYBRID25D_ENVIRONMENT_IDS]
+  );
+
+  for (const env of all) {
+    assert.ok(env.label.length > 0);
+    assert.ok(env.description.length > 0);
+    assert.ok(env.props.length >= 3);
+
+    // 3-6. Every environment has valid finite anchors for Kiko, Pak Kumis, and Bara
+    for (const actorId of HYBRID25D_ACTOR_IDS) {
+      const anchor = env.actors[actorId];
+      assert.equal(anchor.actorId, actorId);
+      assert.equal(anchor.groundPos[1], anchor.groundY);
+      assert.ok(anchor.worldHeight > 2.0 && anchor.worldHeight < 3.0);
+      assert.ok(anchor.shadowRadiusX > 0 && anchor.shadowRadiusZ > 0);
+    }
+
+    // Actors must not overlap each other on X/Z
+    assert.ok(env.actors.kiko.groundPos[0] < env.actors.bara.groundPos[0]);
+    assert.ok(env.actors.bara.groundPos[0] < env.actors.pak_kumis.groundPos[0]);
+
+    // 7. Balanced, finite lighting intensities
+    assert.ok(env.lighting.ambientIntensity >= 0.2 && env.lighting.ambientIntensity <= 0.6);
+    assert.ok(env.lighting.directionalIntensity >= 0.7 && env.lighting.directionalIntensity <= 1.4);
+    assert.ok(env.lighting.hemisphereIntensity >= 0.5 && env.lighting.hemisphereIntensity <= 1.1);
+    assertAllNumbersFinite(env, `env_${env.id}`);
+  }
+
+  // 8-9. Fallback on unknown or invalid environmentId
+  const unknownEnv = resolveHybrid25DEnvironment("planet_mars_99");
+  assert.equal(unknownEnv.config.id, "sidewalk_street");
+  assert.equal(unknownEnv.usedEnvironmentFallback, true);
+
+  const nullEnv = resolveHybrid25DEnvironment(null);
+  assert.equal(nullEnv.config.id, "sidewalk_street");
+  assert.equal(nullEnv.usedEnvironmentFallback, true);
+
+  // 10. Registry cannot be mutated through output adapter or returned config
+  const props = createProductionPropsForLocation("Pos Satpam Portal Komplek");
+  const state = buildHybrid25DFrameState(props, 15, 30);
+  state.environment.actors.kiko.groundPos[0] = 9999;
+  state.environment.lighting.ambientIntensity = 9999;
+  const fresh = resolveHybrid25DEnvironment("guard_post");
+  assert.notEqual(fresh.config.actors.kiko.groundPos[0], 9999);
+  assert.notEqual(fresh.config.lighting.ambientIntensity, 9999);
+});
+
+test("3.6D [11-17]: staging anchors support 1/2/3 actors, grounding, billboard yaw, and speaker priority", () => {
+  const locations = [
+    ["Pos Satpam", "guard_post"],
+    ["Halaman Rumah", "house_yard"],
+    ["Ruang Tamu", "living_room"],
+    ["Warung Kopi", "shop_warung"],
+    ["Trotoar Distrik", "sidewalk_street"],
+  ] as const;
+
+  for (const [loc, expectedEnv] of locations) {
+    const props = createProductionPropsForLocation(loc);
+
+    // 11. Solo Kiko (no verified speaker -> only Kiko visible)
+    const solo = buildHybrid25DFrameState(props, 15, 30);
+    assert.equal(solo.environmentId, expectedEnv);
+    assert.equal(solo.actors.kiko.visible, true);
+    assert.equal(solo.actors.pak_kumis.visible, false);
+    assert.equal(solo.actors.bara.visible, false);
+
+    // 12-17. Multi-character with verified Pak Kumis speaker -> grounding, yaw, and speaker priority intact
+    const multi = buildHybrid25DFrameState(props, 15, 30, {
+      speakerTimeline: [{ speaker: "pak_kumis", startSec: 0, endSec: 3 }],
+    });
+    assert.equal(multi.speaker.activeSpeaker, "pak_kumis");
+    assert.equal(multi.actors.pak_kumis.isSpeaking, true);
+    assert.equal(multi.actors.kiko.isSpeaking, false);
+    assert.equal(multi.actors.bara.isSpeaking, false);
+
+    for (const id of HYBRID25D_ACTOR_IDS) {
+      const slot = multi.actors[id];
+      const expectedGroundY = multi.environment.actors[id].groundY;
+      assert.equal(slot.transform.shoeSoleWorldY, expectedGroundY);
+      assert.ok(Number.isFinite(slot.transform.billboardYawRad));
+      assert.ok(Math.abs(slot.transform.billboardYawRad) < Math.PI / 2);
+    }
+  }
+});
+
+test("3.6D [18-26]: all 4 Pak Kumis variants resolve, fallback to satpam, clear eye/mouth zones, and preserve visemes & identity", () => {
+  assert.deepEqual([...PAK_KUMIS_SUPPORTED_VARIANTS], ["satpam", "pak_rt", "pedagang", "bos"]);
+  assert.equal(DEFAULT_PAK_KUMIS_VARIANT, "satpam");
+
+  // 18-21. All 4 variants resolve cleanly
+  for (const variant of PAK_KUMIS_SUPPORTED_VARIANTS) {
+    const res = resolvePakKumisAccessoryVariant(variant);
+    assert.equal(res.variant, variant);
+    assert.equal(res.usedVariantFallback, false);
+
+    // 23-24. Accessories NEVER overlap eyes or mouth safe zones
+    const spec = getPakKumisVariantSpec(variant);
+    if (spec.headwearBounds) {
+      assert.equal(
+        rectsOverlap(spec.headwearBounds, PAK_KUMIS_EYE_SAFE_ZONE),
+        false,
+        `${variant} headwear overlaps eyes`
+      );
+      assert.equal(
+        rectsOverlap(spec.headwearBounds, PAK_KUMIS_MOUTH_SAFE_ZONE),
+        false,
+        `${variant} headwear overlaps mouth`
+      );
+    }
+    if (spec.chestBounds) {
+      assert.equal(
+        rectsOverlap(spec.chestBounds, PAK_KUMIS_EYE_SAFE_ZONE),
+        false,
+        `${variant} chest accessory overlaps eyes`
+      );
+      assert.equal(
+        rectsOverlap(spec.chestBounds, PAK_KUMIS_MOUTH_SAFE_ZONE),
+        false,
+        `${variant} chest accessory overlaps mouth`
+      );
+    }
+
+    // 25-26. All 8 visemes render cleanly and preserve Pak Kumis base identity (mustache + head)
+    for (const viseme of ALL_VISEME_IDS) {
+      const markup = renderToStaticMarkup(
+        React.createElement(PakKumisHybridRigSvg, {
+          accessoryVariant: variant,
+          pose: NEUTRAL_POSE,
+          face: {
+            expression: "tegas",
+            viseme,
+            jawOpen: viseme === "REST" ? 0 : 0.6,
+            blinkProgress: 0,
+            gaze: { x: 0, y: 0 },
+          },
+        })
+      );
+      assert.ok(markup.includes(`data-pak-kumis-variant="${variant}"`));
+      // Base signature mustache path from PakKumisRigSvg.tsx preserved
+      assert.ok(markup.includes("M192 298 C206 272 238 272 256 286"));
+    }
+  }
+
+  // 22. Unknown variant falls back deterministically to satpam
+  const unknownVar = resolvePakKumisAccessoryVariant("astronot_tidak_dikenal");
+  assert.equal(unknownVar.variant, "satpam");
+  assert.equal(unknownVar.usedVariantFallback, true);
+});
+
+test("3.6D [27-32]: adapter integration, unknown variant fallback, determinism, zero mutation, and 3.6A-3.6C compatibility", () => {
+  const warungProps = createProductionPropsForLocation("Warung Kopi Distrik", "pedagang");
+  const snapshot = JSON.stringify(warungProps);
+
+  const a = buildHybrid25DFrameState(warungProps, 15, 30, {
+    speakerTimeline: [{ speaker: "pak_kumis", startSec: 0, endSec: 3 }],
+  });
+  const b = buildHybrid25DFrameState(warungProps, 15, 30, {
+    speakerTimeline: [{ speaker: "pak_kumis", startSec: 0, endSec: 3 }],
+  });
+
+  // 27-28. Environment & accessory variant propagate into frame state
+  assert.equal(a.environmentId, "shop_warung");
+  assert.equal(a.environment.id, "shop_warung");
+  assert.equal(a.actors.pak_kumis.accessoryVariant, "pedagang");
+  assert.equal(a.actors.kiko.accessoryVariant, "none");
+  assert.equal(a.actors.bara.accessoryVariant, "none");
+  assert.equal(a.usedFallback, false);
+
+  // Unknown accessory variant propagates usedFallback = true and defaults to satpam
+  const badVarState = buildHybrid25DFrameState(warungProps, 15, 30, {
+    pakKumisAccessoryVariant: "profesi_tidak_valid",
+  });
+  assert.equal(badVarState.actors.pak_kumis.accessoryVariant, "satpam");
+  assert.equal(badVarState.usedFallback, true);
+
+  // 29-31. Finite numbers, determinism, and zero input mutation
+  assertAllNumbersFinite(a);
+  assertAllNumbersFinite(badVarState);
+  assert.deepEqual(a, b);
+  assert.equal(JSON.stringify(warungProps), snapshot);
+
+  // 32. 3.6B speaker gating & 3.6C camera mapping remain intact
+  assert.equal(a.speaker.activeSpeaker, "pak_kumis");
+  assert.equal(a.cameraPreset, "medium_shot");
+});
