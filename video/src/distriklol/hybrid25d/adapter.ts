@@ -49,9 +49,11 @@ import {
 } from "../prototype/hybrid3d/hybrid3dMath";
 import type { RigFaceState, RigPoseState } from "../prototype/types";
 import { formatDistriklolEpisodeTag } from "../viewModel";
+import { evaluateHybrid25DSpeakerGating } from "./speakerGating";
 import type {
   Hybrid25DActorId,
   Hybrid25DActorSlotState,
+  Hybrid25DFrameOptions,
   Hybrid25DFrameState,
 } from "./types";
 
@@ -127,38 +129,6 @@ function resolveSafeChannelSlug(raw: unknown): ChannelSlug {
     return "lunavault";
   }
   return "distriklol";
-}
-
-function createIdlePose(): RigPoseState {
-  return {
-    torsoTiltDeg: 0,
-    torsoTranslateY: 0,
-    squashX: 1,
-    stretchY: 1,
-    headTiltDeg: 0,
-    headTranslateY: 0,
-    leftUpperArmDeg: 0,
-    leftForearmDeg: 0,
-    rightUpperArmDeg: 0,
-    rightForearmDeg: 0,
-    leftThighDeg: 0,
-    leftShinDeg: 0,
-    rightThighDeg: 0,
-    rightShinDeg: 0,
-    drawstringSwayDeg: 0,
-  };
-}
-
-function createIdleFace(): RigFaceState {
-  return {
-    expression: "datar",
-    viseme: "REST",
-    jawOpen: 0,
-    blinkProgress: 0,
-    gaze: { x: 0, y: 0 },
-    showSweat: false,
-    showShockLines: false,
-  };
 }
 
 function buildBaselineActorTransform(
@@ -241,19 +211,26 @@ function cloneSubtitleLine(line: SubtitleLine | null): SubtitleLine | null {
 
 function buildBaselineActorSlot(
   actorId: Hybrid25DActorId,
-  cameraPosition: Vec3
+  cameraPosition: Vec3,
+  gating: {
+    role: Hybrid25DActorSlotState["role"];
+    isSpeaking: boolean;
+    gesture: string;
+    pose: RigPoseState;
+    face: RigFaceState;
+  }
 ): Hybrid25DActorSlotState {
   const anchor = BASELINE_ACTOR_ANCHORS[actorId];
   return {
     actorId,
-    visible: actorId === "kiko",
-    isSpeaking: false,
-    role: "idle",
+    visible: actorId === "kiko" || gating.isSpeaking || gating.role === "listener",
+    isSpeaking: gating.isSpeaking,
+    role: gating.role,
     accessoryVariant: "none",
-    expression: "datar",
-    gesture: "idle_breathe",
-    pose: createIdlePose(),
-    face: createIdleFace(),
+    expression: gating.face.expression,
+    gesture: gating.gesture,
+    pose: gating.pose,
+    face: gating.face,
     transform: buildBaselineActorTransform(
       anchor.groundPos,
       anchor.height,
@@ -264,12 +241,13 @@ function buildBaselineActorSlot(
 
 /**
  * Pure foundation adapter converting Production `RenderProps` (`schemaVersion: 1`)
- * into a deterministic `Hybrid25DFrameState`.
+ * into a deterministic `Hybrid25DFrameState`, with fail-closed speaker gating (3.6B).
  */
 export function buildHybrid25DFrameState(
   props: RenderProps | null | undefined,
   frame: number,
-  fpsOverride?: number
+  fpsOverride?: number,
+  options?: Hybrid25DFrameOptions
 ): Hybrid25DFrameState {
   const hasValidPropsObject = Boolean(
     props && typeof props === "object" && !Array.isArray(props)
@@ -380,10 +358,22 @@ export function buildHybrid25DFrameState(
     phaseLabel: FALLBACK_CAMERA_BASE.phaseLabel,
   };
 
+  const speakerEval = evaluateHybrid25DSpeakerGating({
+    frame: safeFrame,
+    fps,
+    currentSec,
+    words: wordsArray,
+    speakerTimeline: options?.speakerTimeline,
+  });
+
   const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
-    kiko: buildBaselineActorSlot("kiko", camera.position),
-    pak_kumis: buildBaselineActorSlot("pak_kumis", camera.position),
-    bara: buildBaselineActorSlot("bara", camera.position),
+    kiko: buildBaselineActorSlot("kiko", camera.position, speakerEval.actors.kiko),
+    pak_kumis: buildBaselineActorSlot(
+      "pak_kumis",
+      camera.position,
+      speakerEval.actors.pak_kumis
+    ),
+    bara: buildBaselineActorSlot("bara", camera.position, speakerEval.actors.bara),
   };
 
   const rawSceneCharacter =
@@ -432,7 +422,8 @@ export function buildHybrid25DFrameState(
     totalScenes: timelineArray.length,
     timelineState,
     speaker: {
-      activeSpeaker: "none",
+      activeSpeaker: speakerEval.activeSpeaker,
+      resolutionReason: speakerEval.reason,
       rawSceneCharacter,
       hasActiveWord: clonedWord !== null,
     },

@@ -71,9 +71,43 @@ export type Hybrid25DAudioState = {
   hasSafeAudio: boolean;
 };
 
+export type Hybrid25DSpeakerResolutionReason =
+  | "verified_actor"
+  | "no_verified_source"
+  | "no_speaker_segment"
+  | "narrator_or_voiceover"
+  | "unknown_speaker"
+  | "ambiguous_speaker"
+  | "conflicting_speakers"
+  | "unverified_segment"
+  | "no_active_word";
+
+/**
+ * Verified speaker attribution segment in composition time (`seconds`).
+ *
+ * NOTE: Production `RenderProps` (`schemaVersion: 1`) does NOT contain speaker
+ * diarization (`timeline[].character` is visual cast; `scene.assets.characterId`
+ * is visual asset ID with default fallback to `kiko`; `words[]` has word
+ * boundaries only). Speaker gating only activates lip-sync when an explicit,
+ * verified speaker source is supplied here; otherwise it fails closed to `"none"`.
+ */
+export type Hybrid25DSpeakerSegment = {
+  speaker: string;
+  startSec: number;
+  endSec: number;
+  /** Defaults to `true` when omitted; explicitly setting `false` fails closed. */
+  verified?: boolean;
+};
+
+export type Hybrid25DFrameOptions = {
+  speakerTimeline?: readonly Hybrid25DSpeakerSegment[] | null;
+};
+
 export type Hybrid25DSpeakerState = {
-  /** Safe baseline speaker ID (`"none"` in 3.6A; full automatic gating lands in 3.6B). */
+  /** Verified active speaker (`"kiko" | "pak_kumis" | "bara"`), or `"none"` (fail-closed). */
   activeSpeaker: PrototypeSpeakerId;
+  /** Traceable reason why `activeSpeaker` was resolved or failed closed. */
+  resolutionReason: Hybrid25DSpeakerResolutionReason;
   rawSceneCharacter: string | null;
   hasActiveWord: boolean;
 };
