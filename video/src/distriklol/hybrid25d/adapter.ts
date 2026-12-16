@@ -44,11 +44,11 @@ import {
   computeBillboardYawRad,
   computeGroundedPlaneCenterY,
   type Hybrid3DActorWorldTransform,
-  type Hybrid3DCameraState,
   type Vec3,
 } from "../prototype/hybrid3d/hybrid3dMath";
 import type { RigFaceState, RigPoseState } from "../prototype/types";
 import { formatDistriklolEpisodeTag } from "../viewModel";
+import { mapProductionCameraToHybrid3D } from "./cameraMapping";
 import { evaluateHybrid25DSpeakerGating } from "./speakerGating";
 import type {
   Hybrid25DActorId,
@@ -62,18 +62,6 @@ const SUBTITLE_GROUPING_OPTIONS = {
   maxWordsPerLine: 4,
   maxPauseGapSec: 0.55,
 } as const;
-
-const FALLBACK_CAMERA_BASE: Readonly<{
-  position: Vec3;
-  lookAt: Vec3;
-  fov: number;
-  phaseLabel: string;
-}> = {
-  position: [0.0, 2.25, 9.4],
-  lookAt: [0.0, 0.74, 0.0],
-  fov: 40,
-  phaseLabel: "hybrid25d-static-baseline",
-};
 
 const BASELINE_ACTOR_ANCHORS: Readonly<
   Record<Hybrid25DActorId, Readonly<{ groundPos: Vec3; height: number }>>
@@ -343,21 +331,6 @@ export function buildHybrid25DFrameState(
 
   const audioFileName = extractSafeAudioFileName(safeProps.audio?.localPath);
 
-  const camera: Hybrid3DCameraState = {
-    position: [
-      FALLBACK_CAMERA_BASE.position[0],
-      FALLBACK_CAMERA_BASE.position[1],
-      FALLBACK_CAMERA_BASE.position[2],
-    ],
-    lookAt: [
-      FALLBACK_CAMERA_BASE.lookAt[0],
-      FALLBACK_CAMERA_BASE.lookAt[1],
-      FALLBACK_CAMERA_BASE.lookAt[2],
-    ],
-    fov: FALLBACK_CAMERA_BASE.fov,
-    phaseLabel: FALLBACK_CAMERA_BASE.phaseLabel,
-  };
-
   const speakerEval = evaluateHybrid25DSpeakerGating({
     frame: safeFrame,
     fps,
@@ -365,6 +338,32 @@ export function buildHybrid25DFrameState(
     words: wordsArray,
     speakerTimeline: options?.speakerTimeline,
   });
+
+  const actorCameraAnchors = (
+    ["kiko", "pak_kumis", "bara"] as const
+  ).map((actorId) => {
+    const gating = speakerEval.actors[actorId];
+    return {
+      actorId,
+      visible: actorId === "kiko" || gating.isSpeaking || gating.role === "listener",
+      groundPos: BASELINE_ACTOR_ANCHORS[actorId].groundPos,
+    };
+  });
+
+  const cameraResult = mapProductionCameraToHybrid3D({
+    frame: safeFrame,
+    fps,
+    sceneDurationSec: activeScene?.durationSec ?? 0,
+    sceneStartSec: activeScene?.startSec ?? 0,
+    sceneProgress: timelineState.sceneProgress,
+    legacyCamera: activeScene?.camera,
+    cameraPlan: activeScene?.cameraPlan ?? null,
+    environmentId: locationMatch.environmentId,
+    actors: actorCameraAnchors,
+    activeSpeaker: speakerEval.activeSpeaker,
+  });
+
+  const camera = cameraResult.camera;
 
   const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
     kiko: buildBaselineActorSlot("kiko", camera.position, speakerEval.actors.kiko),
@@ -392,7 +391,8 @@ export function buildHybrid25DFrameState(
     !hasValidPropsObject ||
     !hasActiveScene ||
     locationMatch.isFallback ||
-    fpsFallback;
+    fpsFallback ||
+    cameraResult.usedCameraFallback;
 
   return {
     episode: {
@@ -429,6 +429,8 @@ export function buildHybrid25DFrameState(
     },
     actors,
     camera,
+    cameraPreset: cameraResult.activePreset,
+    productionCameraState: cameraResult.productionCameraState,
     subtitle: {
       line: clonedLine,
       activeWord: clonedWord,

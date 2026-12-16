@@ -16,6 +16,10 @@ import type {
 } from "../../shared/subtitles";
 import type { ResolvedTimelineFrame } from "../../shared/timeline";
 import type {
+  DistriklolCameraPreset,
+  DistriklolCameraState,
+} from "../camera/types";
+import type {
   DistriklolEnvironmentId,
   DistriklolLocationMatch,
 } from "../locationMatcher";
@@ -149,6 +153,8 @@ export type Hybrid25DFrameState = {
   speaker: Hybrid25DSpeakerState;
   actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState>;
   camera: Hybrid3DCameraState;
+  cameraPreset: DistriklolCameraPreset;
+  productionCameraState: DistriklolCameraState;
   subtitle: Hybrid25DSubtitleState;
   usedFallback: boolean;
 };
