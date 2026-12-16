@@ -11,6 +11,13 @@ import {
 import { AssetSmokeComposition } from "./compositions/AssetSmokeComposition";
 import { BaseSmokeComposition } from "./compositions/BaseSmokeComposition";
 import { DistriklolComposition } from "./distriklol/DistriklolComposition";
+import {
+  DEFAULT_KIKO_PROTOTYPE_PROPS,
+  KikoPrototypeComposition,
+  PROTOTYPE_DEFAULT_FPS,
+  PROTOTYPE_DEFAULT_FRAMES,
+} from "./distriklol/prototype/KikoPrototypeComposition";
+import type { KikoPrototypeProps } from "./distriklol/prototype/types";
 import { LunaVaultComposition } from "./lunavault/LunaVaultComposition";
 
 const calculateSmokeMetadata: CalculateMetadataFunction<RenderProps> = ({
@@ -47,6 +54,27 @@ const calculateSmokeMetadata: CalculateMetadataFunction<RenderProps> = ({
   return {
     width,
     height,
+    fps,
+    durationInFrames,
+  };
+};
+
+const calculatePrototypeMetadata: CalculateMetadataFunction<
+  KikoPrototypeProps
+> = ({ props }) => {
+  const fps =
+    typeof props.fps === "number" && Number.isInteger(props.fps) && props.fps > 0
+      ? props.fps
+      : PROTOTYPE_DEFAULT_FPS;
+  const durationInFrames =
+    typeof props.totalFrames === "number" &&
+    Number.isInteger(props.totalFrames) &&
+    props.totalFrames > 0
+      ? props.totalFrames
+      : PROTOTYPE_DEFAULT_FRAMES;
+  return {
+    width: DEFAULT_COMPOSITION_WIDTH,
+    height: DEFAULT_COMPOSITION_HEIGHT,
     fps,
     durationInFrames,
   };
@@ -94,6 +122,16 @@ export const RemotionRoot: React.FC = () => {
         durationInFrames={DEFAULT_COMPOSITION_FRAMES}
         defaultProps={DEFAULT_SMOKE_RENDER_PROPS}
         calculateMetadata={calculateSmokeMetadata}
+      />
+      <Composition
+        id="DistriklolRigPrototype"
+        component={KikoPrototypeComposition}
+        width={DEFAULT_COMPOSITION_WIDTH}
+        height={DEFAULT_COMPOSITION_HEIGHT}
+        fps={PROTOTYPE_DEFAULT_FPS}
+        durationInFrames={PROTOTYPE_DEFAULT_FRAMES}
+        defaultProps={DEFAULT_KIKO_PROTOTYPE_PROPS}
+        calculateMetadata={calculatePrototypeMetadata}
       />
     </>
   );
