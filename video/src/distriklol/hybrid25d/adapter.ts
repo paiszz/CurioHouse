@@ -1,0 +1,454 @@
+/**
+ * Pure, deterministic Production `RenderProps` (`schemaVersion: 1`) -> `Hybrid25DFrameState`
+ * foundation adapter (Increment 3.6A).
+ *
+ * Scope guarantees:
+ * - Zero React hooks, DOM, Three.js runtime, `Date.now()`, or `Math.random()`.
+ * - Never mutates input `RenderProps` and returns defensive clones for word references.
+ * - Handles `null`/`undefined` props, empty timeline, invalid frame/fps, unknown locations,
+ *   empty words, and unsafe audio paths without throwing or emitting `NaN`/`Infinity`.
+ * - Placeholder safe speaker (`"none"`), idle/REST actors, and static fallback camera only;
+ *   full automatic speaker gating (3.6B), 12-preset camera mapping (3.6C), and 5-environment
+ *   registry (3.6D) plug into this contract in subsequent increments.
+ */
+
+import {
+  DEFAULT_COMPOSITION_FPS,
+  DEFAULT_COMPOSITION_FRAMES,
+  DEFAULT_COMPOSITION_HEIGHT,
+  DEFAULT_COMPOSITION_WIDTH,
+  extractSafeAudioFileName,
+  type ChannelSlug,
+  type RenderProps,
+  type RenderWordTimestamp,
+} from "../../contracts";
+import {
+  groupWordsIntoSubtitleLines,
+  resolveActiveSubtitleLineAtFrame,
+  resolveActiveWordAtFrame,
+  type ActiveSubtitleLineResolution,
+  type ActiveWordResolution,
+  type SubtitleLine,
+} from "../../shared/subtitles";
+import {
+  frameToSeconds,
+  resolveTimelineAtFrame,
+} from "../../shared/timeline";
+import { matchDistriklolLocation } from "../locationMatcher";
+import {
+  HYBRID3D_GROUND_Y,
+  HYBRID3D_SHADOW_Y,
+  HYBRID3D_SVG_HEIGHT,
+  HYBRID3D_SVG_WIDTH,
+  KIKO_SHOE_BOTTOM_SVG_Y,
+  computeBillboardYawRad,
+  computeGroundedPlaneCenterY,
+  type Hybrid3DActorWorldTransform,
+  type Hybrid3DCameraState,
+  type Vec3,
+} from "../prototype/hybrid3d/hybrid3dMath";
+import type { RigFaceState, RigPoseState } from "../prototype/types";
+import { formatDistriklolEpisodeTag } from "../viewModel";
+import type {
+  Hybrid25DActorId,
+  Hybrid25DActorSlotState,
+  Hybrid25DFrameState,
+} from "./types";
+
+const SUBTITLE_GROUPING_OPTIONS = {
+  minWordsPerLine: 2,
+  maxWordsPerLine: 4,
+  maxPauseGapSec: 0.55,
+} as const;
+
+const FALLBACK_CAMERA_BASE: Readonly<{
+  position: Vec3;
+  lookAt: Vec3;
+  fov: number;
+  phaseLabel: string;
+}> = {
+  position: [0.0, 2.25, 9.4],
+  lookAt: [0.0, 0.74, 0.0],
+  fov: 40,
+  phaseLabel: "hybrid25d-static-baseline",
+};
+
+const BASELINE_ACTOR_ANCHORS: Readonly<
+  Record<Hybrid25DActorId, Readonly<{ groundPos: Vec3; height: number }>>
+> = {
+  kiko: { groundPos: [-0.88, HYBRID3D_GROUND_Y, 1.35], height: 2.46 },
+  pak_kumis: { groundPos: [0.98, HYBRID3D_GROUND_Y, -0.35], height: 2.54 },
+  bara: { groundPos: [0.14, HYBRID3D_GROUND_Y, -2.05], height: 2.46 },
+};
+
+function round4(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const rounded = Math.round(value * 10_000) / 10_000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function resolveSafeFrame(frame: unknown): number {
+  if (typeof frame !== "number" || !Number.isFinite(frame) || frame < 0) {
+    return 0;
+  }
+  return Math.floor(frame);
+}
+
+function resolveSafeFps(
+  fpsOverride: unknown,
+  videoFps: unknown
+): { fps: number; usedFallback: boolean } {
+  if (typeof fpsOverride === "number" && Number.isFinite(fpsOverride) && fpsOverride > 0) {
+    return { fps: fpsOverride, usedFallback: false };
+  }
+  if (typeof videoFps === "number" && Number.isFinite(videoFps) && videoFps > 0) {
+    return {
+      fps: videoFps,
+      usedFallback: fpsOverride !== undefined,
+    };
+  }
+  return {
+    fps: DEFAULT_COMPOSITION_FPS,
+    usedFallback: true,
+  };
+}
+
+function resolvePositiveInt(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  return fallback;
+}
+
+function resolveSafeChannelSlug(raw: unknown): ChannelSlug {
+  if (raw === "lunavault") {
+    return "lunavault";
+  }
+  return "distriklol";
+}
+
+function createIdlePose(): RigPoseState {
+  return {
+    torsoTiltDeg: 0,
+    torsoTranslateY: 0,
+    squashX: 1,
+    stretchY: 1,
+    headTiltDeg: 0,
+    headTranslateY: 0,
+    leftUpperArmDeg: 0,
+    leftForearmDeg: 0,
+    rightUpperArmDeg: 0,
+    rightForearmDeg: 0,
+    leftThighDeg: 0,
+    leftShinDeg: 0,
+    rightThighDeg: 0,
+    rightShinDeg: 0,
+    drawstringSwayDeg: 0,
+  };
+}
+
+function createIdleFace(): RigFaceState {
+  return {
+    expression: "datar",
+    viseme: "REST",
+    jawOpen: 0,
+    blinkProgress: 0,
+    gaze: { x: 0, y: 0 },
+    showSweat: false,
+    showShockLines: false,
+  };
+}
+
+function buildBaselineActorTransform(
+  groundPos: Vec3,
+  worldHeight: number,
+  cameraPosition: Vec3
+): Hybrid3DActorWorldTransform {
+  const planeHeight = round4(worldHeight);
+  const planeWidth = round4(
+    (worldHeight * HYBRID3D_SVG_WIDTH) / HYBRID3D_SVG_HEIGHT
+  );
+  const groundY = round4(groundPos[1]);
+  const centerY = round4(
+    computeGroundedPlaneCenterY({
+      groundY,
+      planeHeight,
+      shoeBottomSvgY: KIKO_SHOE_BOTTOM_SVG_Y,
+      svgHeight: HYBRID3D_SVG_HEIGHT,
+    })
+  );
+  const yaw = round4(computeBillboardYawRad(cameraPosition, groundPos));
+
+  return {
+    groundAnchor: [round4(groundPos[0]), groundY, round4(groundPos[2])],
+    planeCenter: [round4(groundPos[0]), centerY, round4(groundPos[2])],
+    planeWidth,
+    planeHeight,
+    shoeSoleWorldY: groundY,
+    billboardYawRad: yaw,
+    shadowCenter: [
+      round4(groundPos[0]),
+      round4(groundY + HYBRID3D_SHADOW_Y),
+      round4(groundPos[2]),
+    ],
+    shadowRadiusX: 0.44,
+    shadowRadiusZ: 0.22,
+  };
+}
+
+function cloneWordTimestamp(
+  word: RenderWordTimestamp | null
+): RenderWordTimestamp | null {
+  if (!word) {
+    return null;
+  }
+  return {
+    word: word.word,
+    offsetTicks: word.offsetTicks,
+    durationTicks: word.durationTicks,
+    startSec: word.startSec,
+    endSec: word.endSec,
+    durationSec: word.durationSec,
+  };
+}
+
+function cloneSubtitleLine(line: SubtitleLine | null): SubtitleLine | null {
+  if (!line) {
+    return null;
+  }
+  return {
+    lineIndex: line.lineIndex,
+    startSec: line.startSec,
+    endSec: line.endSec,
+    text: line.text,
+    words: line.words.map((entry) => ({
+      word: {
+        word: entry.word.word,
+        offsetTicks: entry.word.offsetTicks,
+        durationTicks: entry.word.durationTicks,
+        startSec: entry.word.startSec,
+        endSec: entry.word.endSec,
+        durationSec: entry.word.durationSec,
+      },
+      sanitizedIndex: entry.sanitizedIndex,
+      effectiveStartSec: entry.effectiveStartSec,
+      effectiveEndSec: entry.effectiveEndSec,
+    })),
+  };
+}
+
+function buildBaselineActorSlot(
+  actorId: Hybrid25DActorId,
+  cameraPosition: Vec3
+): Hybrid25DActorSlotState {
+  const anchor = BASELINE_ACTOR_ANCHORS[actorId];
+  return {
+    actorId,
+    visible: actorId === "kiko",
+    isSpeaking: false,
+    role: "idle",
+    accessoryVariant: "none",
+    expression: "datar",
+    gesture: "idle_breathe",
+    pose: createIdlePose(),
+    face: createIdleFace(),
+    transform: buildBaselineActorTransform(
+      anchor.groundPos,
+      anchor.height,
+      cameraPosition
+    ),
+  };
+}
+
+/**
+ * Pure foundation adapter converting Production `RenderProps` (`schemaVersion: 1`)
+ * into a deterministic `Hybrid25DFrameState`.
+ */
+export function buildHybrid25DFrameState(
+  props: RenderProps | null | undefined,
+  frame: number,
+  fpsOverride?: number
+): Hybrid25DFrameState {
+  const hasValidPropsObject = Boolean(
+    props && typeof props === "object" && !Array.isArray(props)
+  );
+  const safeProps = hasValidPropsObject
+    ? (props as Partial<RenderProps>)
+    : ({} as Partial<RenderProps>);
+
+  const safeFrame = resolveSafeFrame(frame);
+  const { fps, usedFallback: fpsFallback } = resolveSafeFps(
+    fpsOverride,
+    safeProps.video?.fps
+  );
+  const width = resolvePositiveInt(
+    safeProps.video?.width,
+    DEFAULT_COMPOSITION_WIDTH
+  );
+  const height = resolvePositiveInt(
+    safeProps.video?.height,
+    DEFAULT_COMPOSITION_HEIGHT
+  );
+  const totalFrames = resolvePositiveInt(
+    safeProps.video?.totalFrames,
+    DEFAULT_COMPOSITION_FRAMES
+  );
+  const currentSec = frameToSeconds(safeFrame, fps);
+  const rawDurationSec = safeProps.video?.durationSec;
+  const durationSec =
+    typeof rawDurationSec === "number" &&
+    Number.isFinite(rawDurationSec) &&
+    rawDurationSec > 0
+      ? round4(rawDurationSec)
+      : round4(totalFrames / fps);
+
+  const episodeNumber =
+    typeof safeProps.episode?.episodeNumber === "number" &&
+    Number.isInteger(safeProps.episode.episodeNumber) &&
+    safeProps.episode.episodeNumber > 0
+      ? safeProps.episode.episodeNumber
+      : 0;
+  const episodeId =
+    typeof safeProps.episode?.id === "string" ? safeProps.episode.id.trim() : "";
+  const channelSlug = resolveSafeChannelSlug(safeProps.episode?.channelSlug);
+  const styleType =
+    typeof safeProps.episode?.styleType === "string"
+      ? safeProps.episode.styleType.trim()
+      : "";
+
+  const timelineArray = Array.isArray(safeProps.timeline)
+    ? safeProps.timeline
+    : [];
+  const timelineState = resolveTimelineAtFrame(timelineArray, safeFrame, fps);
+  const activeScene = timelineState.scene;
+  const hasActiveScene = activeScene !== null;
+
+  const locationMatch = matchDistriklolLocation(activeScene?.location);
+
+  const wordsArray = Array.isArray(safeProps.words) ? safeProps.words : [];
+  const subtitleLines = groupWordsIntoSubtitleLines(
+    wordsArray,
+    SUBTITLE_GROUPING_OPTIONS
+  );
+  const rawLineResolution = resolveActiveSubtitleLineAtFrame(
+    subtitleLines,
+    safeFrame,
+    fps
+  );
+  const rawWordResolution = resolveActiveWordAtFrame(
+    wordsArray,
+    safeFrame,
+    fps
+  );
+
+  const clonedLine = cloneSubtitleLine(rawLineResolution.line);
+  const clonedLineActiveWord = cloneWordTimestamp(rawLineResolution.activeWord);
+  const clonedWord = cloneWordTimestamp(rawWordResolution.word);
+
+  const lineResolution: ActiveSubtitleLineResolution = {
+    line: clonedLine,
+    activeWord: clonedLineActiveWord,
+    activeWordIndexInLine: rawLineResolution.activeWordIndexInLine,
+    isBeforeFirst: rawLineResolution.isBeforeFirst,
+    isAfterLast: rawLineResolution.isAfterLast,
+    isInGap: rawLineResolution.isInGap,
+  };
+  const wordResolution: ActiveWordResolution = {
+    word: clonedWord,
+    wordIndex: rawWordResolution.wordIndex,
+    isBeforeFirst: rawWordResolution.isBeforeFirst,
+    isAfterLast: rawWordResolution.isAfterLast,
+    isInGap: rawWordResolution.isInGap,
+  };
+
+  const audioFileName = extractSafeAudioFileName(safeProps.audio?.localPath);
+
+  const camera: Hybrid3DCameraState = {
+    position: [
+      FALLBACK_CAMERA_BASE.position[0],
+      FALLBACK_CAMERA_BASE.position[1],
+      FALLBACK_CAMERA_BASE.position[2],
+    ],
+    lookAt: [
+      FALLBACK_CAMERA_BASE.lookAt[0],
+      FALLBACK_CAMERA_BASE.lookAt[1],
+      FALLBACK_CAMERA_BASE.lookAt[2],
+    ],
+    fov: FALLBACK_CAMERA_BASE.fov,
+    phaseLabel: FALLBACK_CAMERA_BASE.phaseLabel,
+  };
+
+  const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
+    kiko: buildBaselineActorSlot("kiko", camera.position),
+    pak_kumis: buildBaselineActorSlot("pak_kumis", camera.position),
+    bara: buildBaselineActorSlot("bara", camera.position),
+  };
+
+  const rawSceneCharacter =
+    typeof activeScene?.character === "string" &&
+    activeScene.character.trim().length > 0
+      ? activeScene.character.trim()
+      : null;
+
+  const rawHighlight =
+    typeof activeScene?.highlightText === "string" &&
+    activeScene.highlightText.trim().length > 0
+      ? activeScene.highlightText.trim()
+      : null;
+
+  const usedFallback =
+    !hasValidPropsObject ||
+    !hasActiveScene ||
+    locationMatch.isFallback ||
+    fpsFallback;
+
+  return {
+    episode: {
+      id: episodeId,
+      channelSlug,
+      episodeNumber,
+      episodeTag: formatDistriklolEpisodeTag(episodeNumber),
+      styleType,
+    },
+    timing: {
+      frame: safeFrame,
+      fps,
+      totalFrames,
+      width,
+      height,
+      currentSec,
+      durationSec,
+    },
+    audio: {
+      audioFileName,
+      audioStartFrame: 0,
+      hasSafeAudio: audioFileName !== null,
+    },
+    environmentId: locationMatch.environmentId,
+    locationMatch,
+    sceneIndex: timelineState.sceneIndex,
+    totalScenes: timelineArray.length,
+    timelineState,
+    speaker: {
+      activeSpeaker: "none",
+      rawSceneCharacter,
+      hasActiveWord: clonedWord !== null,
+    },
+    actors,
+    camera,
+    subtitle: {
+      line: clonedLine,
+      activeWord: clonedWord,
+      activeWordText: clonedWord?.word ?? null,
+      activeWordIndex: rawWordResolution.wordIndex,
+      activeWordIndexInLine: rawLineResolution.activeWordIndexInLine,
+      isSpeaking: clonedWord !== null,
+      highlightText: rawHighlight,
+      lineResolution,
+      wordResolution,
+    },
+    usedFallback,
+  };
+}
