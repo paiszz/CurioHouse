@@ -31,6 +31,9 @@ export interface CeoGovernanceActionProps {
   isEnqueueingAudio?: boolean;
   enqueueAudioFeedback?: CeoGovernanceFeedback | null;
   onEnqueueMarikaAudio?: () => void;
+  isEnqueueingRender?: boolean;
+  enqueueRenderFeedback?: CeoGovernanceFeedback | null;
+  onEnqueueEkkoRender?: () => void;
   isClearingQuarantine: boolean;
   clearQuarantineFeedback: CeoGovernanceFeedback | null;
   onOpenClearQuarantine: () => void;
@@ -636,22 +639,36 @@ export function GovernanceOverviewCard({
             </div>
           ) : null}
 
-          <div className="pt-2 border-t border-[var(--ch-channel-border)] space-y-1.5">
+          <div className="pt-2 border-t border-[var(--ch-channel-border)] space-y-2">
             <button
               type="button"
               data-testid="ceo-enqueue-ekko-render-btn"
-              disabled={true}
-              aria-disabled="true"
-              className="ch-btn min-h-[36px] w-full bg-[var(--ch-channel-surface-alt)] text-[var(--ch-channel-text-muted)] border border-[var(--ch-channel-border)] text-xs font-semibold opacity-50 cursor-not-allowed"
+              disabled={
+                !ceoActions.activeEpisodeId ||
+                Boolean(ceoActions.isEnqueueingRender) ||
+                !ceoActions.onEnqueueEkkoRender
+              }
+              onClick={() => ceoActions.onEnqueueEkkoRender?.()}
+              className="ch-btn min-h-[38px] w-full bg-[var(--ch-accent-blue)] text-[#F6F1E7] text-xs font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed hover:brightness-105"
             >
-              Render Video (Ekko)
+              {ceoActions.isEnqueueingRender
+                ? "Mengantrekan Render Ekko..."
+                : "Render Video (Ekko)"}
             </button>
-            <p
-              data-testid="ceo-ekko-disabled-note"
-              className="text-[10px] text-[var(--ch-channel-text-muted)] leading-relaxed"
-            >
-              Menunggu otorisasi CEO sebelum produksi render Ekko diaktifkan.
-            </p>
+
+            {ceoActions.enqueueRenderFeedback ? (
+              <div
+                role="status"
+                data-testid="ceo-enqueue-render-feedback"
+                className={`rounded-[var(--ch-radius-xs)] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                  ceoActions.enqueueRenderFeedback.tone === "success"
+                    ? "border-[var(--ch-success-green)]/60 bg-[var(--ch-success-green)]/14 text-[var(--ch-channel-text)]"
+                    : "border-[var(--ch-error-red)]/60 bg-[var(--ch-error-red)]/14 text-[var(--ch-channel-text)]"
+                }`}
+              >
+                {ceoActions.enqueueRenderFeedback.message}
+              </div>
+            ) : null}
           </div>
         </div>
       ) : null}

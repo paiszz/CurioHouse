@@ -35,9 +35,11 @@ export type EnqueueAiTextResult =
       rateLimited: boolean;
     };
 
+export type WorkerMediaJobType = "audio" | "render";
+
 export interface EnqueueWorkerMediaJobInput {
   episodeId: string;
-  jobType: "audio";
+  jobType: WorkerMediaJobType;
   channelSlug: ChannelSlug;
 }
 
@@ -46,7 +48,7 @@ export type EnqueueWorkerMediaJobResult =
       ok: true;
       jobId: string;
       status: string;
-      jobType: "audio";
+      jobType: WorkerMediaJobType;
       channelSlug: ChannelSlug;
       message: string;
     }
@@ -241,9 +243,11 @@ export async function enqueueAiTextJob(
 }
 
 /**
- * CEO-only client action calling `POST /api/worker/jobs` for Marika audio production.
- * Strictly allows `jobType: "audio"` only (Ekko render remains disabled/unauthorized).
- * Never performs direct Supabase mutations and never retries automatically.
+ * CEO-only client action calling `POST /api/worker/jobs` for Marika (`audio`)
+ * or Ekko (`render`) production jobs.
+ * Strictly allows `jobType: "audio" | "render"` only; rejects all other job types
+ * before calling fetch. Never performs direct Supabase mutations and never retries
+ * automatically.
  */
 export async function enqueueWorkerMediaJob(
   input: EnqueueWorkerMediaJobInput,
@@ -255,24 +259,27 @@ export async function enqueueWorkerMediaJob(
       ok: false,
       status: 400,
       code: "BAD_REQUEST",
-      error: "Episode aktif tidak ditemukan untuk mengantrekan produksi audio.",
+      error: "Episode aktif tidak ditemukan untuk mengantrekan produksi media.",
       unauthorized: false,
       conflict: false,
       rateLimited: false,
     };
   }
 
-  if (input.jobType !== "audio") {
+  if (input.jobType !== "audio" && input.jobType !== "render") {
     return {
       ok: false,
       status: 403,
       code: "FORBIDDEN",
-      error: "Jenis pekerjaan worker ini belum mendapat otorisasi CEO.",
+      error: "Jenis pekerjaan worker ini tidak diizinkan melalui kontrol media CEO.",
       unauthorized: false,
       conflict: false,
       rateLimited: false,
     };
   }
+
+  const jobType: WorkerMediaJobType = input.jobType;
+  const mediaLabel = jobType === "render" ? "render video Ekko" : "audio Marika";
 
   try {
     const res = await fetchImpl(WORKER_JOBS_ENDPOINT, {
@@ -283,7 +290,7 @@ export async function enqueueWorkerMediaJob(
       cache: "no-store",
       body: JSON.stringify({
         episodeId,
-        jobType: "audio",
+        jobType,
         channelSlug: input.channelSlug,
       }),
     });
@@ -306,17 +313,25 @@ export async function enqueueWorkerMediaJob(
       const code =
         isPlainRecord(data) && typeof data.code === "string"
           ? data.code
-          : res.status === 409
-            ? "CONFLICT"
-            : res.status === 429
-              ? "RATE_LIMITED"
-              : "REQUEST_FAILED";
+          : res.status === 400
+            ? "BAD_REQUEST"
+            : res.status === 403
+              ? "FORBIDDEN"
+              : res.status === 404
+                ? "NOT_FOUND"
+                : res.status === 409
+                  ? "CONFLICT"
+                  : res.status === 429
+                    ? "RATE_LIMITED"
+                    : res.status === 503
+                      ? "SERVICE_UNAVAILABLE"
+                      : "REQUEST_FAILED";
       const error =
         isPlainRecord(data) &&
         typeof data.error === "string" &&
         data.error.trim()
           ? data.error.trim()
-          : "Server menolak permintaan enqueue produksi audio Marika.";
+          : `Server menolak permintaan enqueue produksi ${mediaLabel}.`;
       return {
         ok: false,
         status: res.status,
@@ -338,14 +353,14 @@ export async function enqueueWorkerMediaJob(
     const message =
       typeof data.message === "string" && data.message.trim()
         ? data.message.trim()
-        : `Job audio Marika diantrekan (${jobStatus ?? "queued"}).`;
+        : `Job ${mediaLabel} diantrekan (${jobStatus ?? "queued"}).`;
 
     if (!jobId || !jobStatus) {
       return {
         ok: false,
         status: 500,
         code: "INVALID_SERVER_RESPONSE",
-        error: "Respons server enqueue produksi audio tidak lengkap.",
+        error: `Respons server enqueue produksi ${mediaLabel} tidak lengkap.`,
         unauthorized: false,
         conflict: false,
         rateLimited: false,
@@ -356,7 +371,7 @@ export async function enqueueWorkerMediaJob(
       ok: true,
       jobId,
       status: jobStatus,
-      jobType: "audio",
+      jobType,
       channelSlug: input.channelSlug,
       message,
     };
@@ -365,7 +380,7 @@ export async function enqueueWorkerMediaJob(
       ok: false,
       status: 0,
       code: "NETWORK_ERROR",
-      error: "Koneksi ke server terputus saat mengantrekan audio Marika.",
+      error: `Koneksi ke server terputus saat mengantrekan ${mediaLabel}.`,
       unauthorized: false,
       conflict: false,
       rateLimited: false,

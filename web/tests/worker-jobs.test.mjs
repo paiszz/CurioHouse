@@ -466,50 +466,44 @@ async function run() {
     assert.equal(malformedBody.ok, false);
   });
 
-  await test("7. Stage 3H.3.1 Server-authoritative audio retry policy: audio terkunci maxAttempts=1, render/yt_dlp tetap default 3 & rentang 1..10", async () => {
-    // 1. Payload validation for audio
-    assert.equal(
-      parseEnqueueWorkerJobPayload({
-        episodeId: EPISODE_ID,
-        jobType: "audio",
-        channelSlug: "distriklol",
-      }).valid,
-      true
-    );
-    assert.equal(
-      parseEnqueueWorkerJobPayload({
-        episodeId: EPISODE_ID,
-        jobType: "audio",
-        channelSlug: "distriklol",
-        maxAttempts: 1,
-      }).valid,
-      true
-    );
-
-    for (const invalidAudioAttempts of [0, -1, 1.5, 2, 3, 10, 11]) {
-      const parsed = parseEnqueueWorkerJobPayload({
-        episodeId: EPISODE_ID,
-        jobType: "audio",
-        channelSlug: "distriklol",
-        maxAttempts: invalidAudioAttempts,
-      });
-      assert.equal(
-        parsed.valid,
-        false,
-        `audio maxAttempts=${invalidAudioAttempts} must be rejected`
-      );
-    }
-
-    // 2. Payload validation for render & yt_dlp retains 1..10
-    for (const allowedAttempts of [1, 2, 3, 5, 10]) {
+  await test("7. Stage 3H.3.1 + 3H.6.1 Server-authoritative retry policy: audio & render terkunci maxAttempts=1, yt_dlp tetap default 3 & rentang 1..10", async () => {
+    // 1. Payload validation for audio & render (only omitted or 1 allowed)
+    for (const lockedType of ["audio", "render"]) {
       assert.equal(
         parseEnqueueWorkerJobPayload({
           episodeId: EPISODE_ID,
-          jobType: "render",
-          maxAttempts: allowedAttempts,
+          jobType: lockedType,
+          channelSlug: "distriklol",
         }).valid,
         true
       );
+      assert.equal(
+        parseEnqueueWorkerJobPayload({
+          episodeId: EPISODE_ID,
+          jobType: lockedType,
+          channelSlug: "distriklol",
+          maxAttempts: 1,
+        }).valid,
+        true
+      );
+
+      for (const invalidAttempts of [0, -1, 1.5, 2, 3, 5, 10, 11]) {
+        const parsed = parseEnqueueWorkerJobPayload({
+          episodeId: EPISODE_ID,
+          jobType: lockedType,
+          channelSlug: "distriklol",
+          maxAttempts: invalidAttempts,
+        });
+        assert.equal(
+          parsed.valid,
+          false,
+          `${lockedType} maxAttempts=${invalidAttempts} must be rejected`
+        );
+      }
+    }
+
+    // 2. Payload validation for yt_dlp retains 1..10
+    for (const allowedAttempts of [1, 2, 3, 5, 10]) {
       assert.equal(
         parseEnqueueWorkerJobPayload({
           episodeId: EPISODE_ID,
@@ -523,8 +517,8 @@ async function run() {
     assert.equal(
       parseEnqueueWorkerJobPayload({
         episodeId: EPISODE_ID,
-        jobType: "render",
-        maxAttempts: 11,
+        jobType: "yt_dlp",
+        maxAttempts: 0,
       }).valid,
       false
     );
@@ -532,12 +526,12 @@ async function run() {
       parseEnqueueWorkerJobPayload({
         episodeId: EPISODE_ID,
         jobType: "yt_dlp",
-        maxAttempts: 0,
+        maxAttempts: 11,
       }).valid,
       false
     );
 
-    // 3. Route POST /api/worker/jobs rejects audio maxAttempts 2, 3, 10 with HTTP 400 before RPC
+    // 3. Route POST /api/worker/jobs rejects audio & render maxAttempts 2, 3, 10 with HTTP 400 before RPC
     moduleCache.clear();
     let rpcCalledCount = 0;
     const nextMock = {
@@ -560,7 +554,7 @@ async function run() {
           verifySessionToken: async () => true,
         },
         "@/lib/ai/rate-limit": {
-          deriveAiRateLimitKey: () => "ceo-worker:audio-policy",
+          deriveAiRateLimitKey: () => "ceo-worker:media-policy",
           consumeAiRateLimit: () => ({
             allowed: true,
             limit: 20,
@@ -582,29 +576,31 @@ async function run() {
             return {
               ok: false,
               status: 500,
-              error: "RPC must not be called for invalid audio maxAttempts",
+              error: "RPC must not be called for invalid audio/render maxAttempts",
             };
           },
         },
       }
     );
 
-    for (const rejectedAttempts of [2, 3, 10]) {
-      const res = await route.POST({
-        cookies: {
-          get: (n) =>
-            n === "curiohouse_session" ? { value: "valid-tok" } : undefined,
-        },
-        json: async () => ({
-          episodeId: EPISODE_ID,
-          jobType: "audio",
-          channelSlug: "distriklol",
-          maxAttempts: rejectedAttempts,
-        }),
-      });
-      assert.equal(res.status, 400);
-      const body = await res.json();
-      assert.equal(body.ok, false);
+    for (const lockedType of ["audio", "render"]) {
+      for (const rejectedAttempts of [2, 3, 10]) {
+        const res = await route.POST({
+          cookies: {
+            get: (n) =>
+              n === "curiohouse_session" ? { value: "valid-tok" } : undefined,
+          },
+          json: async () => ({
+            episodeId: EPISODE_ID,
+            jobType: lockedType,
+            channelSlug: "distriklol",
+            maxAttempts: rejectedAttempts,
+          }),
+        });
+        assert.equal(res.status, 400);
+        const body = await res.json();
+        assert.equal(body.ok, false);
+      }
     }
     assert.equal(rpcCalledCount, 0);
 
@@ -622,7 +618,7 @@ async function run() {
             status: "queued",
             attempts: 0,
             max_attempts: params.p_max_attempts,
-            created_at: "2026-12-15T16:20:00.000Z",
+            created_at: "2026-12-16T00:45:00.000Z",
           },
           error: null,
         };
@@ -660,12 +656,13 @@ async function run() {
     assert.equal(audioDirectRes.ok, true);
     assert.equal(rpcCalls[1].params.p_max_attempts, 1);
 
-    // render without maxAttempts -> default 3
+    // render without maxAttempts -> p_max_attempts: 1
     const renderDefaultRes = await enqueueWorkerJob(
       { episodeId: EPISODE_ID, jobType: "render", channelSlug: "distriklol" },
       { supabase: mockSupabase }
     );
     assert.equal(renderDefaultRes.ok, true);
+    assert.equal(renderDefaultRes.job.maxAttempts, 1);
     assert.deepEqual(rpcCalls[2], {
       fnName: "worker_enqueue_job",
       params: {
@@ -673,12 +670,12 @@ async function run() {
         p_job_type: "render",
         p_payload_json: {},
         p_channel_slug: "distriklol",
-        p_max_attempts: 3,
+        p_max_attempts: 1,
       },
     });
 
-    // render explicit maxAttempts: 5
-    const renderExplicitRes = await enqueueWorkerJob(
+    // render defense-in-depth even if direct internal caller passes maxAttempts: 5 -> still p_max_attempts: 1
+    const renderDirectRes = await enqueueWorkerJob(
       {
         episodeId: EPISODE_ID,
         jobType: "render",
@@ -687,8 +684,8 @@ async function run() {
       },
       { supabase: mockSupabase }
     );
-    assert.equal(renderExplicitRes.ok, true);
-    assert.equal(rpcCalls[3].params.p_max_attempts, 5);
+    assert.equal(renderDirectRes.ok, true);
+    assert.equal(rpcCalls[3].params.p_max_attempts, 1);
     assert.equal(rpcCalls[3].params.p_channel_slug, "lunavault");
 
     // yt_dlp without maxAttempts -> default 3 & preserves sourceUrl

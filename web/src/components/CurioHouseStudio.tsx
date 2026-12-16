@@ -405,6 +405,10 @@ export function CurioHouseStudio() {
   const [isEnqueueingAudio, setIsEnqueueingAudio] = useState(false);
   const [enqueueAudioFeedback, setEnqueueAudioFeedback] =
     useState<CeoGovernanceFeedback | null>(null);
+  const isEnqueueingRenderRef = useRef(false);
+  const [isEnqueueingRender, setIsEnqueueingRender] = useState(false);
+  const [enqueueRenderFeedback, setEnqueueRenderFeedback] =
+    useState<CeoGovernanceFeedback | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     tone: "info" | "error";
@@ -663,6 +667,49 @@ export function CurioHouseStudio() {
     }
   }
 
+  async function handleEnqueueEkkoRender() {
+    if (isEnqueueingRenderRef.current) return;
+    if (!activeChannel?.latestEpisodeId) {
+      const msg = "Tidak ada episode aktif yang dapat diantrekan ke Ekko.";
+      setEnqueueRenderFeedback({ tone: "error", message: msg });
+      showToast(msg, "error");
+      return;
+    }
+
+    isEnqueueingRenderRef.current = true;
+    setIsEnqueueingRender(true);
+    setEnqueueRenderFeedback(null);
+
+    try {
+      const result = await enqueueWorkerMediaJob({
+        episodeId: activeChannel.latestEpisodeId,
+        jobType: "render",
+        channelSlug: activeChannel.slug,
+      });
+
+      if (!result.ok) {
+        if (result.unauthorized) {
+          router.replace("/login");
+          return;
+        }
+        setEnqueueRenderFeedback({ tone: "error", message: result.error });
+        showToast(result.error, "error");
+        if (result.conflict) {
+          void refreshNow();
+        }
+        return;
+      }
+
+      const successMsg = `Job render Ekko diantrekan (${result.status}, ID: ${result.jobId.slice(0, 8)}…).`;
+      setEnqueueRenderFeedback({ tone: "success", message: successMsg });
+      showToast(successMsg, "info");
+      void refreshNow();
+    } finally {
+      isEnqueueingRenderRef.current = false;
+      setIsEnqueueingRender(false);
+    }
+  }
+
   async function handleConfirmClearQuarantine(payload: {
     expectedQuarantineId: string;
     expectedEpoch: number;
@@ -843,6 +890,9 @@ export function CurioHouseStudio() {
     isEnqueueingAudio,
     enqueueAudioFeedback,
     onEnqueueMarikaAudio: () => void handleEnqueueMarikaAudio(),
+    isEnqueueingRender,
+    enqueueRenderFeedback,
+    onEnqueueEkkoRender: () => void handleEnqueueEkkoRender(),
     isClearingQuarantine,
     clearQuarantineFeedback,
     onOpenClearQuarantine: () => {

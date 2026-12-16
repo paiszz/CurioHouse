@@ -196,11 +196,11 @@ export function parseEnqueueWorkerJobPayload(
         error: "maxAttempts harus bilangan bulat antara 1 hingga 10.",
       };
     }
-    if (jobType === "audio" && record.maxAttempts > 1) {
+    if ((jobType === "audio" || jobType === "render") && record.maxAttempts > 1) {
       return {
         valid: false,
         error:
-          "Job audio hanya mengizinkan maxAttempts = 1 (tanpa automatic retry).",
+          "Job audio dan render hanya mengizinkan maxAttempts = 1 (tanpa automatic retry).",
       };
     }
     maxAttempts = record.maxAttempts;
@@ -330,7 +330,9 @@ export async function enqueueWorkerJob(
     : {};
 
   const effectiveMaxAttempts =
-    payload.jobType === "audio" ? 1 : (payload.maxAttempts ?? 3);
+    payload.jobType === "audio" || payload.jobType === "render"
+      ? 1
+      : (payload.maxAttempts ?? 3);
 
   const { data, error } = await supabase.rpc("worker_enqueue_job", {
     p_episode_id: payload.episodeId,

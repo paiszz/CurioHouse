@@ -859,32 +859,33 @@ await test("11. GovernanceOverviewCard Tifa selector UI: Tifa-only, status label
   );
 });
 
-await test("12. Stage 3H.1 enqueueWorkerMediaJob: sends exact POST /api/worker/jobs contract for audio, blocks render, handles 401/409/429/network", async () => {
+await test("12. Stage 3H.1 + 3H.6.1 enqueueWorkerMediaJob: sends exact 3-field POST /api/worker/jobs contract for audio & render, blocks other jobTypes, handles 400/401/403/404/409/429/500/503/network with ZERO retry", async () => {
   const calls = [];
   const okFetch = async (url, init) => {
-    calls.push({ url, method: init.method, body: JSON.parse(init.body) });
+    const parsedBody = JSON.parse(init.body);
+    calls.push({ url, method: init.method, body: parsedBody });
     return {
       ok: true,
       status: 201,
       json: async () => ({
         ok: true,
-        message: "Job audio diantrekan.",
+        message: `Job ${parsedBody.jobType} diantrekan.`,
         job: {
           id: JOB_ID,
           episodeId: EPISODE_ID,
           channelSlug: "distriklol",
-          jobType: "audio",
+          jobType: parsedBody.jobType,
           status: "queued",
           attempts: 0,
-          maxAttempts: 3,
-          createdAt: "2026-12-15T16:00:00.000Z",
+          maxAttempts: 1,
+          createdAt: "2026-12-16T00:45:00.000Z",
         },
       }),
     };
   };
 
   // Valid audio enqueue
-  const okRes = await actions.enqueueWorkerMediaJob(
+  const okAudio = await actions.enqueueWorkerMediaJob(
     {
       episodeId: EPISODE_ID,
       jobType: "audio",
@@ -892,9 +893,10 @@ await test("12. Stage 3H.1 enqueueWorkerMediaJob: sends exact POST /api/worker/j
     },
     okFetch
   );
-  assert.equal(okRes.ok, true);
-  assert.equal(okRes.jobId, JOB_ID);
-  assert.equal(okRes.status, "queued");
+  assert.equal(okAudio.ok, true);
+  assert.equal(okAudio.jobId, JOB_ID);
+  assert.equal(okAudio.jobType, "audio");
+  assert.equal(okAudio.status, "queued");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "/api/worker/jobs");
   assert.equal(calls[0].method, "POST");
@@ -904,8 +906,8 @@ await test("12. Stage 3H.1 enqueueWorkerMediaJob: sends exact POST /api/worker/j
     channelSlug: "distriklol",
   });
 
-  // Ekko render is strictly blocked before calling fetch
-  const renderBlocked = await actions.enqueueWorkerMediaJob(
+  // Valid Ekko render enqueue (exact 3-field payload, no maxAttempts/command/path)
+  const okRender = await actions.enqueueWorkerMediaJob(
     {
       episodeId: EPISODE_ID,
       jobType: "render",
@@ -913,71 +915,102 @@ await test("12. Stage 3H.1 enqueueWorkerMediaJob: sends exact POST /api/worker/j
     },
     okFetch
   );
-  assert.equal(renderBlocked.ok, false);
-  assert.equal(renderBlocked.status, 403);
-  assert.equal(renderBlocked.code, "FORBIDDEN");
-  assert.equal(calls.length, 1);
+  assert.equal(okRender.ok, true);
+  assert.equal(okRender.jobId, JOB_ID);
+  assert.equal(okRender.jobType, "render");
+  assert.equal(okRender.status, "queued");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].body, {
+    episodeId: EPISODE_ID,
+    jobType: "render",
+    channelSlug: "distriklol",
+  });
+  assert.deepEqual(Object.keys(calls[1].body).sort(), [
+    "channelSlug",
+    "episodeId",
+    "jobType",
+  ]);
+
+  // Non-media jobTypes (yt_dlp, ai_text, shell) are strictly blocked before calling fetch
+  for (const blockedType of ["yt_dlp", "ai_text", "shell"]) {
+    const blocked = await actions.enqueueWorkerMediaJob(
+      {
+        episodeId: EPISODE_ID,
+        jobType: blockedType,
+        channelSlug: "distriklol",
+      },
+      okFetch
+    );
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.code, "FORBIDDEN");
+  }
+  assert.equal(calls.length, 2);
 
   // Empty episodeId rejected before fetch
   const emptyEp = await actions.enqueueWorkerMediaJob(
-    { episodeId: "  ", jobType: "audio", channelSlug: "distriklol" },
+    { episodeId: "  ", jobType: "render", channelSlug: "distriklol" },
     okFetch
   );
   assert.equal(emptyEp.ok, false);
   assert.equal(emptyEp.status, 400);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 
-  // 401 unauthorized
-  const unauthRes = await actions.enqueueWorkerMediaJob(
-    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
-    async () => ({ ok: false, status: 401, json: async () => ({ ok: false, error: "Unauthorized" }) })
-  );
-  assert.equal(unauthRes.ok, false);
-  assert.equal(unauthRes.unauthorized, true);
-
-  // 409 conflict
-  const conflictRes = await actions.enqueueWorkerMediaJob(
-    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
-    async () => ({
-      ok: false,
-      status: 409,
-      json: async () => ({
-        ok: false,
-        error: "Job audio hanya dapat diantrekan pada episode berstatus script_approved.",
-      }),
-    })
-  );
-  assert.equal(conflictRes.ok, false);
-  assert.equal(conflictRes.conflict, true);
-
-  // 429 rate-limited
-  const rateRes = await actions.enqueueWorkerMediaJob(
-    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
-    async () => ({ ok: false, status: 429, json: async () => ({ ok: false, error: "Rate limited" }) })
-  );
-  assert.equal(rateRes.ok, false);
-  assert.equal(rateRes.rateLimited, true);
+  // HTTP error statuses handled cleanly with ZERO retry (fetch called exactly once per call)
+  for (const [status, expectedCode] of [
+    [400, "BAD_REQUEST"],
+    [401, "UNAUTHORIZED"],
+    [403, "FORBIDDEN"],
+    [404, "NOT_FOUND"],
+    [409, "CONFLICT"],
+    [429, "RATE_LIMITED"],
+    [500, "REQUEST_FAILED"],
+    [503, "SERVICE_UNAVAILABLE"],
+  ]) {
+    let fetchCount = 0;
+    const errRes = await actions.enqueueWorkerMediaJob(
+      { episodeId: EPISODE_ID, jobType: "render", channelSlug: "distriklol" },
+      async () => {
+        fetchCount += 1;
+        return {
+          ok: false,
+          status,
+          json: async () => ({ ok: false, error: `HTTP ${status}` }),
+        };
+      }
+    );
+    assert.equal(fetchCount, 1, `status ${status} must not auto-retry`);
+    assert.equal(errRes.ok, false);
+    assert.equal(errRes.status, status);
+    assert.equal(errRes.code, expectedCode);
+    assert.equal(errRes.unauthorized, status === 401);
+    assert.equal(errRes.conflict, status === 409);
+    assert.equal(errRes.rateLimited, status === 429);
+  }
 
   // Malformed response
   const malformedRes = await actions.enqueueWorkerMediaJob(
-    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    { episodeId: EPISODE_ID, jobType: "render", channelSlug: "distriklol" },
     async () => ({ ok: true, status: 201, json: async () => ({ ok: true, job: {} }) })
   );
   assert.equal(malformedRes.ok, false);
   assert.equal(malformedRes.code, "INVALID_SERVER_RESPONSE");
 
-  // Network error
+  // Network error (ZERO retry)
+  let netFetchCount = 0;
   const netRes = await actions.enqueueWorkerMediaJob(
-    { episodeId: EPISODE_ID, jobType: "audio", channelSlug: "distriklol" },
+    { episodeId: EPISODE_ID, jobType: "render", channelSlug: "distriklol" },
     async () => {
+      netFetchCount += 1;
       throw new Error("socket hang up");
     }
   );
+  assert.equal(netFetchCount, 1);
   assert.equal(netRes.ok, false);
   assert.equal(netRes.code, "NETWORK_ERROR");
 });
 
-await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanently disabled Ekko render; read-only & agent tabs hide controls; double-click guard wired", async () => {
+await test("13. Stage 3H.1 + 3H.6.1 UI: CEO Bos tab shows active Marika & Ekko controls with loading/feedback; read-only & agent tabs hide controls; Desktop/Mobile & double-click guard wired", async () => {
   const snap = makeSnapshot("free");
   const governance = adapter.mapSnapshotToGovernanceView(snap);
   const channel = adapter.mapSnapshotToLiveChannels(snap).distriklol;
@@ -991,12 +1024,15 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
     isEnqueueingAudio: false,
     enqueueAudioFeedback: null,
     onEnqueueMarikaAudio: () => {},
+    isEnqueueingRender: false,
+    enqueueRenderFeedback: null,
+    onEnqueueEkkoRender: () => {},
     isClearingQuarantine: false,
     clearQuarantineFeedback: null,
     onOpenClearQuarantine: () => {},
   };
 
-  // Bos tab shows Marika enabled + Ekko permanently disabled with CEO authorization note
+  // Bos tab shows both Marika audio & Ekko render buttons enabled when activeEpisodeId & handlers exist
   const readyHtml = renderToStaticMarkup(
     React.createElement(GovernanceOverviewCard, { governance, ceoActions })
   );
@@ -1007,14 +1043,12 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
     /data-testid="ceo-enqueue-marika-audio-btn"[^>]*\sdisabled=""/
   );
   assert.match(readyHtml, /Render Video \(Ekko\)/);
-  assert.match(
+  assert.doesNotMatch(
     readyHtml,
     /data-testid="ceo-enqueue-ekko-render-btn"[^>]*\sdisabled=""/
   );
-  assert.match(readyHtml, /data-testid="ceo-ekko-disabled-note"/);
-  assert.match(readyHtml, /Menunggu otorisasi CEO/);
 
-  // Loading & feedback states for Marika
+  // Loading & feedback states for both Marika and Ekko
   const loadingHtml = renderToStaticMarkup(
     React.createElement(GovernanceOverviewCard, {
       governance,
@@ -1024,6 +1058,11 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
         enqueueAudioFeedback: {
           tone: "error",
           message: "Episode belum berstatus script_approved.",
+        },
+        isEnqueueingRender: true,
+        enqueueRenderFeedback: {
+          tone: "success",
+          message: "Job render Ekko diantrekan (queued, ID: 12345678…).",
         },
       },
     })
@@ -1035,6 +1074,13 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
   );
   assert.match(loadingHtml, /data-testid="ceo-enqueue-audio-feedback"/);
   assert.match(loadingHtml, /Episode belum berstatus script_approved\./);
+  assert.match(loadingHtml, /Mengantrekan Render Ekko\.\.\./);
+  assert.match(
+    loadingHtml,
+    /data-testid="ceo-enqueue-ekko-render-btn"[^>]*\sdisabled=""/
+  );
+  assert.match(loadingHtml, /data-testid="ceo-enqueue-render-feedback"/);
+  assert.match(loadingHtml, /Job render Ekko diantrekan/);
 
   // Read-only GovernanceOverviewCard (no ceoActions) & all 6 non-boss agent tabs hide media controls
   const readOnlyHtml = renderToStaticMarkup(
@@ -1062,7 +1108,7 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
     assert.doesNotMatch(agentHtml, /ceo-enqueue-ekko-render-btn/);
   }
 
-  // Static verification: Ekko button is hardcoded disabled={true} with no onClick, and CurioHouseStudio guards double-click
+  // Wiring verification: Ekko button has onClick wired to onEnqueueEkkoRender, and CurioHouseStudio guards double-click & shares ceoGovernanceActions across Desktop & Mobile
   const cardSrc = fs.readFileSync(
     path.join(SRC_ROOT, "components", "GovernanceOverviewCard.tsx"),
     "utf8"
@@ -1071,8 +1117,7 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
     /data-testid="ceo-enqueue-ekko-render-btn"[\s\S]*?<\/button>/
   );
   assert.ok(ekkoBtnMatch, "Ekko button markup must exist");
-  assert.match(ekkoBtnMatch[0], /disabled=\{true\}/);
-  assert.doesNotMatch(ekkoBtnMatch[0], /onClick=/);
+  assert.match(ekkoBtnMatch[0], /onClick=\{\(\)\s*=>\s*ceoActions\.onEnqueueEkkoRender\?\.\(\)\}/);
 
   const studioSrc = fs.readFileSync(
     path.join(SRC_ROOT, "components", "CurioHouseStudio.tsx"),
@@ -1080,6 +1125,14 @@ await test("13. Stage 3H.1 UI: CEO Bos tab shows Marika audio button & permanent
   );
   assert.match(studioSrc, /isEnqueueingAudioRef\.current/);
   assert.match(studioSrc, /onEnqueueMarikaAudio:\s*\(\)\s*=>\s*void handleEnqueueMarikaAudio\(\)/);
+  assert.match(studioSrc, /isEnqueueingRenderRef\.current/);
+  assert.match(studioSrc, /onEnqueueEkkoRender:\s*\(\)\s*=>\s*void handleEnqueueEkkoRender\(\)/);
+  const sharedActionMatches = studioSrc.match(/ceoGovernanceActions=\{ceoGovernanceActions\}/g) ?? [];
+  assert.equal(
+    sharedActionMatches.length,
+    2,
+    "Desktop and Mobile Sheet InspectionPanel must share ceoGovernanceActions"
+  );
 });
 
 console.log(`\nALL ${passed}/13 STAGE 2D STEP 2 CEO GOVERNANCE ACTION TESTS PASSED`);
