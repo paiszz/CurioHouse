@@ -17,6 +17,14 @@ import {
   PROTOTYPE_DEFAULT_FPS,
   PROTOTYPE_DEFAULT_FRAMES,
 } from "./distriklol/prototype/KikoPrototypeComposition";
+import {
+  DEFAULT_MULTI_CHAR_PROTOTYPE_PROPS,
+  MultiCharPrototypeComposition,
+} from "./distriklol/prototype/MultiCharPrototypeComposition";
+import {
+  DEFAULT_HYBRID3D_PROOF_PROPS,
+  Hybrid3DProofComposition,
+} from "./distriklol/prototype/hybrid3d/Hybrid3DProofComposition";
 import type { KikoPrototypeProps } from "./distriklol/prototype/types";
 import { LunaVaultComposition } from "./lunavault/LunaVaultComposition";
 
@@ -131,6 +139,26 @@ export const RemotionRoot: React.FC = () => {
         fps={PROTOTYPE_DEFAULT_FPS}
         durationInFrames={PROTOTYPE_DEFAULT_FRAMES}
         defaultProps={DEFAULT_KIKO_PROTOTYPE_PROPS}
+        calculateMetadata={calculatePrototypeMetadata}
+      />
+      <Composition
+        id="DistriklolMultiCharPrototype"
+        component={MultiCharPrototypeComposition}
+        width={DEFAULT_COMPOSITION_WIDTH}
+        height={DEFAULT_COMPOSITION_HEIGHT}
+        fps={PROTOTYPE_DEFAULT_FPS}
+        durationInFrames={PROTOTYPE_DEFAULT_FRAMES}
+        defaultProps={DEFAULT_MULTI_CHAR_PROTOTYPE_PROPS}
+        calculateMetadata={calculatePrototypeMetadata}
+      />
+      <Composition
+        id="DistriklolHybrid3DProof"
+        component={Hybrid3DProofComposition}
+        width={DEFAULT_COMPOSITION_WIDTH}
+        height={DEFAULT_COMPOSITION_HEIGHT}
+        fps={PROTOTYPE_DEFAULT_FPS}
+        durationInFrames={PROTOTYPE_DEFAULT_FRAMES}
+        defaultProps={DEFAULT_HYBRID3D_PROOF_PROPS}
         calculateMetadata={calculatePrototypeMetadata}
       />
     </>
