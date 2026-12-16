@@ -63,6 +63,7 @@ class RemotionRenderResult:
     elapsed_sec: float
     size_bytes: int
     video_metadata: VideoProbeMetadata | None = None
+    probe_elapsed_sec: float | None = None
 
 
 def _reject_url_like(raw_path: Path | str, field_name: str) -> None:
@@ -894,7 +895,9 @@ def render_remotion_video(
         raise RetryableJobError("Remotion exited 0 but produced an empty (0-byte) video file.")
 
     video_meta: VideoProbeMetadata | None = None
+    probe_elapsed_sec: float | None = None
     if validate_with_ffprobe:
+        probe_started_at = time.monotonic()
         video_meta = probe_video(
             resolved_output,
             ffprobe_bin=ffprobe_bin,
@@ -902,6 +905,7 @@ def render_remotion_video(
             require_audio=require_audio,
             runner=ffprobe_runner,
         )
+        probe_elapsed_sec = round(time.monotonic() - probe_started_at, 3)
 
     return RemotionRenderResult(
         output_path=resolved_output,
@@ -910,4 +914,5 @@ def render_remotion_video(
         elapsed_sec=elapsed_sec,
         size_bytes=size_bytes,
         video_metadata=video_meta,
+        probe_elapsed_sec=probe_elapsed_sec,
     )

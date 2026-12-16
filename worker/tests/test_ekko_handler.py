@@ -1696,5 +1696,124 @@ class WindowsProcessTreeOSIntegrationTests(unittest.TestCase):
                         pass
 
 
+class TestStage3H71TimeoutAndStageTimings(unittest.TestCase):
+    """Stage 3H.7.1: timeout configuration (1200s/1500s/concurrency=1) & stage timing logs."""
+
+    def test_effective_render_timeout_respects_1200_and_1500_config(self) -> None:
+        from worker.src.ekko.handler import _compute_effective_render_timeout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = _make_config(
+                Path(tmp),
+                render_timeout_sec=1200,
+                job_timeout_sec=1500.0,
+                render_concurrency=1,
+            )
+            self.assertEqual(cfg.render_timeout_sec, 1200)
+            self.assertEqual(cfg.job_timeout_sec, 1500.0)
+            self.assertEqual(cfg.render_concurrency, 1)
+            self.assertEqual(_compute_effective_render_timeout(cfg), 1200.0)
+
+            # Still strictly caps below job_timeout - 30s if render_timeout exceeds it
+            cfg_capped = _make_config(
+                Path(tmp),
+                render_timeout_sec=1600,
+                job_timeout_sec=1500.0,
+            )
+            self.assertEqual(_compute_effective_render_timeout(cfg_capped), 1470.0)
+
+    def test_stage_timings_logged_on_success_without_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase()
+            cfg = _make_config(
+                tmp_path,
+                render_timeout_sec=1200,
+                job_timeout_sec=1500.0,
+                render_concurrency=1,
+            )
+            logs: list[str] = []
+            ctx = _make_ctx(work_dir)
+            ctx = JobExecutionContext(
+                job=ctx.job,
+                work_dir=ctx.work_dir,
+                lease_lost_event=ctx.lease_lost_event,
+                shutdown_event=ctx.shutdown_event,
+                log=logs.append,
+            )
+
+            captured_popen_cmds: list[list[str]] = []
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+                return _FakePopen(cmd, on_start=captured_popen_cmds.append, **kwargs)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                popen_factory=_fake_popen,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            result = handler(ctx)
+            self.assertEqual(result["compositionId"], "Distriklol")
+            self.assertTrue(any("--concurrency=1" in arg for arg in captured_popen_cmds[0]))
+
+            timing_lines = [line for line in logs if line.startswith("Ekko stage timings:")]
+            self.assertEqual(len(timing_lines), 1)
+            line = timing_lines[0]
+            for stage in ("hydrate=", "prepare_workspace=", "remotion=", "probe=", "upload=", "total="):
+                self.assertIn(stage, line)
+                self.assertNotIn(f"{stage}n/a", line)
+            self.assertNotIn("secret-test-key", line)
+
+    def test_stage_timings_logged_on_remotion_timeout_preserving_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase()
+            cfg = _make_config(
+                tmp_path,
+                render_timeout_sec=1,
+                job_timeout_sec=1500.0,
+                render_concurrency=1,
+            )
+            logs: list[str] = []
+            ctx = _make_ctx(work_dir)
+            ctx = JobExecutionContext(
+                job=ctx.job,
+                work_dir=ctx.work_dir,
+                lease_lost_event=ctx.lease_lost_event,
+                shutdown_event=ctx.shutdown_event,
+                log=logs.append,
+            )
+
+            from unittest import mock
+
+            with mock.patch(
+                "worker.src.ekko.handler.render_remotion_video",
+                side_effect=JobTimeoutError("Remotion render timed out after 1200.0s."),
+            ):
+                handler = create_ekko_render_handler(
+                    supabase,
+                    cfg,
+                    subprocess_runner=_make_ffprobe_runner(),
+                )
+                with self.assertRaises(JobTimeoutError) as err:
+                    handler(ctx)
+                self.assertIn("1200.0s", str(err.exception))
+
+            timing_lines = [line for line in logs if line.startswith("Ekko stage timings:")]
+            self.assertEqual(len(timing_lines), 1)
+            line = timing_lines[0]
+            self.assertNotIn("hydrate=n/a", line)
+            self.assertNotIn("prepare_workspace=n/a", line)
+            self.assertNotIn("remotion=n/a", line)
+            self.assertIn("probe=n/a", line)
+            self.assertIn("upload=n/a", line)
+            self.assertNotIn("total=n/a", line)
+
+
 if __name__ == "__main__":
     unittest.main()
