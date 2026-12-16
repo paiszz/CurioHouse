@@ -37,23 +37,23 @@ export const MULTI3D_ACTOR_HEIGHTS = {
   bara: 2.46,
 } as const;
 
-/** Canonical 3D world landmarks for the Increment 3.2 Multi-Character Guard Post stage. */
+/** Canonical 3D world landmarks for Increment 3.3 Visual Polish (Balanced Multi-Char + Props). */
 export const MULTI3D_STAGE_LANDMARKS = {
   /** Foreground-left Kiko standing on asphalt IN FRONT OF the closed boom barrier (`z = +1.35`). */
-  kikoBase: [-0.84, HYBRID3D_GROUND_Y, 1.35] as Vec3,
+  kikoBase: [-0.88, HYBRID3D_GROUND_Y, 1.35] as Vec3,
   /** 3D Boom barrier separating Kiko (street) from Pak Kumis & Bara (complex entrance). */
   boomBarrierArm: [0.0, 0.84, 0.45] as Vec3,
   /** Midground-right Pak Kumis standing behind/beside portal on asphalt (`z = -0.35`). */
-  pakKumisBase: [0.92, HYBRID3D_GROUND_Y, -0.35] as Vec3,
-  /** Background Bara strolling onto raised sidewalk (`y = 0.18`) in the clear gap (`z = -2.05`). */
-  baraStart: [0.32, SIDEWALK_SURFACE_Y, -2.05] as Vec3,
-  baraSettle: [-0.04, SIDEWALK_SURFACE_Y, -2.05] as Vec3,
-  /** 3D Water gallon grounded beside Kiko's left side (`z = +1.52`). */
-  gallonProp: [-1.48, HYBRID3D_GROUND_Y, 1.52] as Vec3,
-  /** 3D Traffic cone positioned cleanly at far-left edge (clear of subtitles). */
-  foregroundCone: [-1.86, HYBRID3D_GROUND_Y, 2.3] as Vec3,
+  pakKumisBase: [0.98, HYBRID3D_GROUND_Y, -0.35] as Vec3,
+  /** Background Bara strolling onto raised sidewalk (`y = 0.18`) in the wider clear gap (`x = +0.14`). */
+  baraStart: [0.42, SIDEWALK_SURFACE_Y, -2.05] as Vec3,
+  baraSettle: [0.14, SIDEWALK_SURFACE_Y, -2.05] as Vec3,
+  /** 3D Water gallon tucked cleanly beside Kiko so it stays fully inside 9:16 frame across all beats. */
+  gallonProp: [-1.22, HYBRID3D_GROUND_Y, 0.98] as Vec3,
+  /** 3D Traffic cone balancing the right foreground shoulder, cleanly visible & clear of subtitles. */
+  foregroundCone: [1.14, HYBRID3D_GROUND_Y, 1.5] as Vec3,
   /** Background 3D Pos Satpam building (`z = -3.85`, sitting on `y = 0.18` sidewalk). */
-  guardPostCenter: [1.85, SIDEWALK_SURFACE_Y, -3.85] as Vec3,
+  guardPostCenter: [1.9, SIDEWALK_SURFACE_Y, -3.85] as Vec3,
   /** Complex perimeter wall (`z = -5.45`). */
   perimeterWall: [0.0, HYBRID3D_GROUND_Y, -5.45] as Vec3,
 } as const;
@@ -71,19 +71,21 @@ type CameraSegment3D = {
 };
 
 /**
- * 5-Beat Cinematic Multi-Character 3D Camera Trajectory across `13.70s` (`411 frames` @ 30 FPS).
+ * Refined 5-Beat Cinematic Multi-Character 3D Camera Trajectory across `13.70s` (`411 frames` @ 30 FPS).
  *
- * Calibrated for 1080×1920 vertical shorts so all three characters maintain clear
- * spatial relationships, perspective depth, and clean separation from subtitles.
+ * Calibrated in Increment 3.3 for smooth, spacious 1080×1920 vertical framing so:
+ * - All 3 characters stay well-separated (including frame 250 during Kiko's line)
+ * - Both the left-side water gallon and right-side reflective cone stay cleanly framed
+ * - Subtitles sit cleanly over the lower asphalt road without blocking faces or props
  */
 export const MULTI3D_CAMERA_SEGMENTS: readonly CameraSegment3D[] = [
   {
     startSec: 0.0,
     endSec: 1.5,
-    fromPos: [-1.45, 2.38, 9.65],
-    toPos: [-0.95, 2.25, 9.15],
-    fromLookAt: [0.05, 0.72, 0.1],
-    toLookAt: [0.08, 0.72, 0.0],
+    fromPos: [-1.15, 2.42, 9.95],
+    toPos: [-0.75, 2.3, 9.5],
+    fromLookAt: [0.02, 0.72, 0.12],
+    toLookAt: [0.04, 0.72, 0.04],
     fromFov: 40,
     toFov: 40,
     label: "Wide 3-Char Establishing (Pak Kumis 'Stop!', Kiko recoil)",
@@ -91,44 +93,44 @@ export const MULTI3D_CAMERA_SEGMENTS: readonly CameraSegment3D[] = [
   {
     startSec: 1.5,
     endSec: 5.2,
-    fromPos: [-0.95, 2.25, 9.15],
-    toPos: [1.05, 2.2, 8.85],
-    fromLookAt: [0.08, 0.72, 0.0],
-    toLookAt: [0.18, 0.74, -0.15],
+    fromPos: [-0.75, 2.3, 9.5],
+    toPos: [0.78, 2.24, 9.45],
+    fromLookAt: [0.04, 0.72, 0.04],
+    toLookAt: [0.06, 0.74, -0.06],
     fromFov: 40,
-    toFov: 39,
+    toFov: 39.5,
     label: "3D Pan-Orbit Right (Pak Kumis interrogates over portal)",
   },
   {
     startSec: 5.2,
     endSec: 7.5,
-    fromPos: [1.05, 2.2, 8.85],
-    toPos: [-1.1, 2.12, 8.6],
-    fromLookAt: [0.18, 0.74, -0.15],
-    toLookAt: [-0.14, 0.76, 0.35],
-    fromFov: 39,
+    fromPos: [0.78, 2.24, 9.45],
+    toPos: [-0.9, 2.18, 9.05],
+    fromLookAt: [0.06, 0.74, -0.06],
+    toLookAt: [-0.08, 0.76, 0.25],
+    fromFov: 39.5,
     toFov: 39,
     label: "3D Orbit Left (Narator 'Kiko keringat dingin.', all REST)",
   },
   {
     startSec: 7.5,
     endSec: 9.8,
-    fromPos: [-1.1, 2.12, 8.6],
-    toPos: [-0.28, 2.04, 8.35],
-    fromLookAt: [-0.14, 0.76, 0.35],
-    toLookAt: [-0.08, 0.78, 0.25],
+    fromPos: [-0.9, 2.18, 9.05],
+    toPos: [-0.15, 2.1, 8.85],
+    fromLookAt: [-0.08, 0.76, 0.25],
+    toLookAt: [-0.04, 0.78, 0.2],
     fromFov: 39,
-    toFov: 38,
-    label: "3D Two-Shot Push-In (Kiko authentic dialogue + reactions)",
+    toFov: 38.5,
+    label: "3D Medium-Wide Two-Shot (Kiko authentic dialogue + reactions)",
   },
   {
     startSec: 9.8,
     endSec: 13.8,
-    fromPos: [-0.28, 2.04, 8.35],
-    toPos: [1.35, 2.52, 9.75],
-    fromLookAt: [-0.08, 0.78, 0.25],
-    toLookAt: [0.1, 0.7, -0.1],
-    fromFov: 38,
+    fromPos: [-0.15, 2.1, 8.85],
+    toPos: [1.1, 2.54, 10.05],
+    fromLookAt: [-0.04, 0.78, 0.2],
+    toLookAt: [0.06, 0.7, -0.05],
+    fromFov: 38.5,
     toFov: 40,
     label: "3D Swing Right & Crane Pull-Back (Head shake -> Pak Kumis lecture)",
   },

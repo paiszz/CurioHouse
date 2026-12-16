@@ -291,6 +291,29 @@ function round3(v: number): number {
   return Object.is(r, -0) ? 0 : r;
 }
 
+const MULTI_BEAT_BLEND_SEC = 0.26;
+
+function blendRigPose(a: RigPoseState, b: RigPoseState, t: number): RigPoseState {
+  const k = clamp(t, 0, 1);
+  return {
+    torsoTiltDeg: round3(lerp(a.torsoTiltDeg, b.torsoTiltDeg, k)),
+    torsoTranslateY: round3(lerp(a.torsoTranslateY, b.torsoTranslateY, k)),
+    squashX: round3(lerp(a.squashX, b.squashX, k)),
+    stretchY: round3(lerp(a.stretchY, b.stretchY, k)),
+    headTiltDeg: round3(lerp(a.headTiltDeg, b.headTiltDeg, k)),
+    headTranslateY: round3(lerp(a.headTranslateY, b.headTranslateY, k)),
+    leftUpperArmDeg: round3(lerp(a.leftUpperArmDeg, b.leftUpperArmDeg, k)),
+    leftForearmDeg: round3(lerp(a.leftForearmDeg, b.leftForearmDeg, k)),
+    rightUpperArmDeg: round3(lerp(a.rightUpperArmDeg, b.rightUpperArmDeg, k)),
+    rightForearmDeg: round3(lerp(a.rightForearmDeg, b.rightForearmDeg, k)),
+    leftThighDeg: round3(lerp(a.leftThighDeg, b.leftThighDeg, k)),
+    leftShinDeg: round3(lerp(a.leftShinDeg, b.leftShinDeg, k)),
+    rightThighDeg: round3(lerp(a.rightThighDeg, b.rightThighDeg, k)),
+    rightShinDeg: round3(lerp(a.rightShinDeg, b.rightShinDeg, k)),
+    drawstringSwayDeg: round3(lerp(a.drawstringSwayDeg, b.drawstringSwayDeg, k)),
+  };
+}
+
 function resolveBeatByTime<T extends { startSec: number; endSec: number }>(
   beats: readonly T[],
   timeSec: number
@@ -365,7 +388,7 @@ function evaluatePakKumisPose(params: {
 
   if (params.gesture === "stop_command") {
     // Authoritative raised left arm ("Stop!") pointing/halting Kiko on screen-left
-    const snap = easeOutCubic(clamp(params.localSec / 0.22, 0, 1));
+    const snap = easeInOutSine(clamp(params.localSec / 0.28, 0, 1));
     pose = {
       ...pose,
       torsoTiltDeg: -3.5 * snap,
@@ -532,12 +555,28 @@ export function evaluateMultiCharFrame(params: {
     expression: pkBeatInfo.beat.expression === "tegas" ? "kaget" : "datar",
   });
 
-  const pkPose = evaluatePakKumisPose({
+  const targetPkPose = evaluatePakKumisPose({
     gesture: pkBeatInfo.beat.gesture,
     timeSec,
     localSec: pkBeatInfo.localSec,
     isSpeaking: pkViseme.isSpeaking,
   });
+  const pkPose =
+    pkBeatInfo.index > 0 && pkBeatInfo.localSec < MULTI_BEAT_BLEND_SEC
+      ? blendRigPose(
+          evaluatePakKumisPose({
+            gesture: PAK_KUMIS_BEATS[pkBeatInfo.index - 1].gesture,
+            timeSec,
+            localSec: Math.max(
+              0,
+              timeSec - PAK_KUMIS_BEATS[pkBeatInfo.index - 1].startSec
+            ),
+            isSpeaking: pkViseme.isSpeaking,
+          }),
+          targetPkPose,
+          easeOutCubic(clamp(pkBeatInfo.localSec / MULTI_BEAT_BLEND_SEC, 0, 1))
+        )
+      : targetPkPose;
 
   const pkFace: PakKumisFaceState = {
     expression: pkBeatInfo.beat.expression,
@@ -563,11 +602,23 @@ export function evaluateMultiCharFrame(params: {
   const baraCenterX = round3(lerp(608, 558, strollProgress));
   const baraIsStrolling = timeSec < 2.15;
 
-  const baraPose = evaluateBaraPose({
+  const targetBaraPose = evaluateBaraPose({
     beat: baraBeatInfo.beat,
     timeSec,
     isStrolling: baraIsStrolling,
   });
+  const baraPose =
+    baraBeatInfo.index > 0 && baraBeatInfo.localSec < MULTI_BEAT_BLEND_SEC
+      ? blendRigPose(
+          evaluateBaraPose({
+            beat: BARA_BEATS[baraBeatInfo.index - 1],
+            timeSec,
+            isStrolling: baraIsStrolling,
+          }),
+          targetBaraPose,
+          easeOutCubic(clamp(baraBeatInfo.localSec / MULTI_BEAT_BLEND_SEC, 0, 1))
+        )
+      : targetBaraPose;
 
   const baraFace: BaraFaceState = {
     expression: baraBeatInfo.beat.expression,

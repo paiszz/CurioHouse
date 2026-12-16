@@ -7,6 +7,7 @@ import {
   HYBRID3D_SHADOW_Y,
 } from "../src/distriklol/prototype/hybrid3d/hybrid3dMath";
 import {
+  MULTI3D_STAGE_LANDMARKS,
   SIDEWALK_SURFACE_Y,
   computeMultiCharDepthOrder,
   evaluateHybrid3DMultiCharFrame,
@@ -231,4 +232,152 @@ test("multi3d frame determinism, single audio offset, and centered X=540 subtitl
   assert.equal(REL_WORDS[0].startSec, 0.1032);
   assert.equal(REL_WORDS[REL_WORDS.length - 1].endSec, 13.6092);
   assert.equal(PROTOTYPE_SUBTITLE_LAYOUT.centerXPx, 540);
+});
+
+test("multi3d Increment 3.3 spacing (frame 250 fix) & unclipped gallon/cone prop framing across all 411 frames", () => {
+  const gallonCenter: [number, number, number] = [
+    MULTI3D_STAGE_LANDMARKS.gallonProp[0],
+    0.45,
+    MULTI3D_STAGE_LANDMARKS.gallonProp[2],
+  ];
+  const coneCenter: [number, number, number] = [
+    MULTI3D_STAGE_LANDMARKS.foregroundCone[0],
+    0.35,
+    MULTI3D_STAGE_LANDMARKS.foregroundCone[2],
+  ];
+
+  let minKikoBaraGapPx = Infinity;
+  let minBaraPkGapPx = Infinity;
+
+  for (let f = 0; f < 411; f += 1) {
+    const s = evaluateHybrid3DMultiCharFrame({
+      frame: f,
+      fps: 30,
+      relativeWords: REL_WORDS,
+      relativeSpeakerTimeline: REL_TIMELINE,
+    });
+
+    const kikoHead = projectWorldPointToScreenXY({
+      worldPoint: [s.kiko.transform.groundAnchor[0], 2.0, s.kiko.transform.groundAnchor[2]],
+      camera: s.camera,
+    });
+    const pkHead = projectWorldPointToScreenXY({
+      worldPoint: [s.pakKumis.transform.groundAnchor[0], 2.05, s.pakKumis.transform.groundAnchor[2]],
+      camera: s.camera,
+    });
+    const baraHead = projectWorldPointToScreenXY({
+      worldPoint: [s.bara.transform.groundAnchor[0], SIDEWALK_SURFACE_Y + 2.0, s.bara.transform.groundAnchor[2]],
+      camera: s.camera,
+    });
+
+    const kikoBaraGap = baraHead.x - kikoHead.x;
+    const baraPkGap = pkHead.x - baraHead.x;
+    minKikoBaraGapPx = Math.min(minKikoBaraGapPx, kikoBaraGap);
+    minBaraPkGapPx = Math.min(minBaraPkGapPx, baraPkGap);
+
+    if (f === 250) {
+      assert.ok(
+        kikoBaraGap >= 160,
+        `Frame 250 Kiko-Bara gap must be >= 160px to clear beanie/ear, got ${kikoBaraGap.toFixed(1)}px`
+      );
+      assert.ok(
+        baraPkGap >= 160,
+        `Frame 250 Bara-PakKumis gap must be >= 160px, got ${baraPkGap.toFixed(1)}px`
+      );
+    }
+
+    const gallonScreen = projectWorldPointToScreenXY({
+      worldPoint: gallonCenter,
+      camera: s.camera,
+    });
+    const coneScreen = projectWorldPointToScreenXY({
+      worldPoint: coneCenter,
+      camera: s.camera,
+    });
+
+    assert.ok(
+      gallonScreen.x >= 60 && gallonScreen.x <= 1020 && gallonScreen.y >= 200 && gallonScreen.y <= 1850,
+      `Frame ${f}: Water gallon clipped or out of bounds (${gallonScreen.x.toFixed(1)}, ${gallonScreen.y.toFixed(1)})`
+    );
+    assert.ok(
+      coneScreen.x >= 60 && coneScreen.x <= 1020 && coneScreen.y >= 200 && coneScreen.y <= 1850,
+      `Frame ${f}: Traffic cone clipped or out of bounds (${coneScreen.x.toFixed(1)}, ${coneScreen.y.toFixed(1)})`
+    );
+
+    // Neither foreground prop should overlap the centered subtitle focal zone (X = 540, bottom band)
+    assert.ok(
+      !(gallonScreen.y > 1420 && Math.abs(gallonScreen.x - 540) < 160),
+      `Frame ${f}: Water gallon collides with centered subtitle zone`
+    );
+    assert.ok(
+      !(coneScreen.y > 1420 && Math.abs(coneScreen.x - 540) < 160),
+      `Frame ${f}: Traffic cone collides with centered subtitle zone`
+    );
+  }
+
+  assert.ok(
+    minKikoBaraGapPx >= 140,
+    `Expected min Kiko-Bara horizontal head gap >= 140px across all frames, got ${minKikoBaraGapPx.toFixed(1)}px`
+  );
+  assert.ok(
+    minBaraPkGapPx >= 130,
+    `Expected min Bara-PakKumis horizontal head gap >= 130px across all frames, got ${minBaraPkGapPx.toFixed(1)}px`
+  );
+});
+
+test("multi3d Increment 3.3 smooth beat-boundary pose blending for Pak Kumis and Bara", () => {
+  let prev = evaluateHybrid3DMultiCharFrame({
+    frame: 0,
+    fps: 30,
+    relativeWords: REL_WORDS,
+    relativeSpeakerTimeline: REL_TIMELINE,
+  });
+
+  for (let f = 1; f < 411; f += 1) {
+    const curr = evaluateHybrid3DMultiCharFrame({
+      frame: f,
+      fps: 30,
+      relativeWords: REL_WORDS,
+      relativeSpeakerTimeline: REL_TIMELINE,
+    });
+
+    const pkLeftArmDelta = Math.abs(
+      curr.pakKumis.pose.leftUpperArmDeg - prev.pakKumis.pose.leftUpperArmDeg
+    );
+    const pkRightArmDelta = Math.abs(
+      curr.pakKumis.pose.rightUpperArmDeg - prev.pakKumis.pose.rightUpperArmDeg
+    );
+    const pkHeadDelta = Math.abs(
+      curr.pakKumis.pose.headTiltDeg - prev.pakKumis.pose.headTiltDeg
+    );
+    const baraLeftArmDelta = Math.abs(
+      curr.bara.pose.leftUpperArmDeg - prev.bara.pose.leftUpperArmDeg
+    );
+    const baraRightArmDelta = Math.abs(
+      curr.bara.pose.rightUpperArmDeg - prev.bara.pose.rightUpperArmDeg
+    );
+
+    assert.ok(
+      pkLeftArmDelta <= 18,
+      `Frame ${f}: Pak Kumis leftUpperArm jumped ${pkLeftArmDelta.toFixed(2)} deg`
+    );
+    assert.ok(
+      pkRightArmDelta <= 18,
+      `Frame ${f}: Pak Kumis rightUpperArm jumped ${pkRightArmDelta.toFixed(2)} deg`
+    );
+    assert.ok(
+      pkHeadDelta <= 8,
+      `Frame ${f}: Pak Kumis headTilt jumped ${pkHeadDelta.toFixed(2)} deg`
+    );
+    assert.ok(
+      baraLeftArmDelta <= 18,
+      `Frame ${f}: Bara leftUpperArm jumped ${baraLeftArmDelta.toFixed(2)} deg`
+    );
+    assert.ok(
+      baraRightArmDelta <= 18,
+      `Frame ${f}: Bara rightUpperArm jumped ${baraRightArmDelta.toFixed(2)} deg`
+    );
+
+    prev = curr;
+  }
 });

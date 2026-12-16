@@ -1,16 +1,18 @@
 /**
- * True 3D Multi-Character Stylized Guard Post Environment (`DistriklolHybrid3DMultiChar` — Increment 3.2).
+ * True 3D Multi-Character Stylized Guard Post Environment (`DistriklolHybrid3DMultiChar` — Increment 3.2/3.3).
  *
  * Extends the Increment 3.1.1 stylized 3D Pos Satpam environment to host ALL THREE
  * 2D cartoon SVG characters inside one shared 3D WebGL world with true depth & occlusion:
- * - Foreground (`z = +1.35`, asphalt `y = 0.00`): Kiko + reactive 3D Water Gallon (`z = +1.52`).
+ * - Foreground (`z = +1.35`, asphalt `y = 0.00`): Kiko + reactive 3D Water Gallon (`z = +1.05`)
+ *   + right-shoulder 3D Traffic Cone (`z = +1.65`, balanced framing clear of subtitles).
  * - Midground Occluder (`z = +0.45`): Constructed 3D Boom Barrier Gate (housing & fork framed
  *   within 9:16 portrait, animatable `portalRattleDeg`). Kiko stands IN FRONT of the portal;
  *   Pak Kumis and Bara stand BEHIND the portal (real bidirectional WebGL occlusion!).
  * - Midground Right (`z = -0.35`, asphalt `y = 0.00`): Pak Kumis (Satpam cap/badge + clipboard).
  * - Background Sidewalk (`z = -2.05`, sidewalk `y = 0.18`): Bara casually observing in clear gap.
  * - Background Architecture (`z = -3.85..-5.45`): Pos Satpam (pilaster z-fighting fixed),
- *   yellow-black komplek curb, pillared perimeter wall, terracotta house, multi-cluster trees & shrubs.
+ *   yellow-black komplek curb, pillared perimeter wall, terracotta house, and cartoon-outlined
+ *   curved 3D foliage/props (`THREE.BackSide` inverted-hull silhouettes in `#1E293B`).
  */
 
 import React, { useEffect, useLayoutEffect, useMemo } from "react";
@@ -135,36 +137,77 @@ const OutlinedBox: React.FC<{
   );
 };
 
+const COMIC_OUTLINE_COLOR = "#1E293B";
+
 const StylizedTree3D: React.FC<{
   position: [number, number, number];
   scale?: number;
   rotationY?: number;
 }> = ({ position, scale = 1, rotationY = 0 }) => (
   <group position={position} scale={[scale, scale, scale]} rotation={[0, rotationY, 0]}>
-    <mesh position={[0, 1.15, 0]} castShadow receiveShadow>
-      <cylinderGeometry args={[0.16, 0.28, 2.3, 7]} />
-      <meshStandardMaterial color="#7C5438" roughness={0.92} />
-    </mesh>
-    <mesh position={[0.32, 1.75, 0.08]} rotation={[0, 0, -0.58]} castShadow>
-      <cylinderGeometry args={[0.07, 0.12, 0.85, 6]} />
-      <meshStandardMaterial color="#7C5438" roughness={0.92} />
-    </mesh>
-    <mesh position={[0, 2.85, 0]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[1.02, 0]} />
-      <meshStandardMaterial color="#4F9A6A" roughness={0.86} />
-    </mesh>
-    <mesh position={[-0.68, 2.48, 0.28]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[0.72, 0]} />
-      <meshStandardMaterial color="#3E8256" roughness={0.88} />
-    </mesh>
-    <mesh position={[0.66, 2.52, -0.18]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[0.78, 0]} />
-      <meshStandardMaterial color="#5EA978" roughness={0.84} />
-    </mesh>
-    <mesh position={[0.12, 3.42, 0.14]} castShadow>
-      <dodecahedronGeometry args={[0.64, 0]} />
-      <meshStandardMaterial color="#6BB884" roughness={0.84} />
-    </mesh>
+    {/* Trunk + inverted-hull comic outline */}
+    <group position={[0, 1.15, 0]}>
+      <mesh castShadow receiveShadow>
+        <cylinderGeometry args={[0.16, 0.28, 2.3, 7]} />
+        <meshStandardMaterial color="#7C5438" roughness={0.92} />
+      </mesh>
+      <mesh scale={[1.14, 1.02, 1.14]}>
+        <cylinderGeometry args={[0.16, 0.28, 2.3, 7]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    {/* Branch + inverted-hull comic outline */}
+    <group position={[0.32, 1.75, 0.08]} rotation={[0, 0, -0.58]}>
+      <mesh castShadow>
+        <cylinderGeometry args={[0.07, 0.12, 0.85, 6]} />
+        <meshStandardMaterial color="#7C5438" roughness={0.92} />
+      </mesh>
+      <mesh scale={[1.18, 1.03, 1.18]}>
+        <cylinderGeometry args={[0.07, 0.12, 0.85, 6]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    {/* Multi-cluster foliage canopies + unified comic silhouette shells */}
+    <group position={[0, 2.85, 0]}>
+      <mesh castShadow receiveShadow>
+        <dodecahedronGeometry args={[1.02, 0]} />
+        <meshStandardMaterial color="#4F9A6A" roughness={0.86} />
+      </mesh>
+      <mesh scale={1.05}>
+        <dodecahedronGeometry args={[1.02, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    <group position={[-0.68, 2.48, 0.28]}>
+      <mesh castShadow receiveShadow>
+        <dodecahedronGeometry args={[0.72, 0]} />
+        <meshStandardMaterial color="#3E8256" roughness={0.88} />
+      </mesh>
+      <mesh scale={1.06}>
+        <dodecahedronGeometry args={[0.72, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    <group position={[0.66, 2.52, -0.18]}>
+      <mesh castShadow receiveShadow>
+        <dodecahedronGeometry args={[0.78, 0]} />
+        <meshStandardMaterial color="#5EA978" roughness={0.84} />
+      </mesh>
+      <mesh scale={1.055}>
+        <dodecahedronGeometry args={[0.78, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    <group position={[0.12, 3.42, 0.14]}>
+      <mesh castShadow>
+        <dodecahedronGeometry args={[0.64, 0]} />
+        <meshStandardMaterial color="#6BB884" roughness={0.84} />
+      </mesh>
+      <mesh scale={1.065}>
+        <dodecahedronGeometry args={[0.64, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
   </group>
 );
 
@@ -173,18 +216,36 @@ const StylizedShrub3D: React.FC<{
   scale?: number;
 }> = ({ position, scale = 1 }) => (
   <group position={position} scale={[scale, scale, scale]}>
-    <mesh position={[0, 0.34, 0]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[0.42, 0]} />
-      <meshStandardMaterial color="#3E8256" roughness={0.88} />
-    </mesh>
-    <mesh position={[0.34, 0.26, 0.12]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[0.32, 0]} />
-      <meshStandardMaterial color="#4F9A6A" roughness={0.86} />
-    </mesh>
-    <mesh position={[-0.3, 0.25, 0.1]} castShadow receiveShadow>
-      <dodecahedronGeometry args={[0.28, 0]} />
-      <meshStandardMaterial color="#5EA978" roughness={0.86} />
-    </mesh>
+    <group position={[0, 0.34, 0]}>
+      <mesh castShadow receiveShadow>
+        <dodecahedronGeometry args={[0.42, 0]} />
+        <meshStandardMaterial color="#3E8256" roughness={0.88} />
+      </mesh>
+      <mesh scale={1.07}>
+        <dodecahedronGeometry args={[0.42, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    <group position={[0.34, 0.26, 0.12]}>
+      <mesh castShadow receiveShadow>
+        <dodecahedronGeometry args={[0.32, 0]} />
+        <meshStandardMaterial color="#4F9A6A" roughness={0.86} />
+      </mesh>
+      <mesh scale={1.08}>
+        <dodecahedronGeometry args={[0.32, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
+    <group position={[-0.3, 0.25, 0.1]}>
+      <mesh castShadow receiveShadow>
+        <dodecahedronGeometry args={[0.28, 0]} />
+        <meshStandardMaterial color="#5EA978" roughness={0.86} />
+      </mesh>
+      <mesh scale={1.085}>
+        <dodecahedronGeometry args={[0.28, 0]} />
+        <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+      </mesh>
+    </group>
   </group>
 );
 
@@ -513,10 +574,16 @@ export const Hybrid3DMultiCharScene: React.FC<Hybrid3DMultiCharSceneProps> = ({
             color="#FEF3C7"
             roughness={0.9}
           />
-          <mesh position={[0, 3.85, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
-            <coneGeometry args={[3.1, 1.6, 4]} />
-            <meshStandardMaterial color="#C2410C" roughness={0.85} />
-          </mesh>
+          <group position={[0, 3.85, 0]} rotation={[0, Math.PI / 4, 0]}>
+            <mesh castShadow>
+              <coneGeometry args={[3.1, 1.6, 4]} />
+              <meshStandardMaterial color="#C2410C" roughness={0.85} />
+            </mesh>
+            <mesh scale={[1.03, 1.04, 1.03]}>
+              <coneGeometry args={[3.1, 1.6, 4]} />
+              <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+            </mesh>
+          </group>
         </group>
 
         <StylizedTree3D position={[-3.15, SIDEWALK_SURFACE_Y, -4.6]} scale={1.12} rotationY={0.4} />
@@ -562,19 +629,31 @@ export const Hybrid3DMultiCharScene: React.FC<Hybrid3DMultiCharSceneProps> = ({
           roughness={0.7}
           outline={false}
         />
-        <mesh position={[-1.78, 1.25, 0]} castShadow>
-          <cylinderGeometry args={[0.1, 0.12, 0.14, 12]} />
-          <meshStandardMaterial
-            color="#EF4444"
-            emissive="#DC2626"
-            emissiveIntensity={0.35}
-            roughness={0.35}
-          />
-        </mesh>
-        <mesh position={[-1.52, barrierY, 0.1]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-          <cylinderGeometry args={[0.13, 0.13, 0.14, 14]} />
-          <meshStandardMaterial color="#CBD5E1" roughness={0.45} metalness={0.3} />
-        </mesh>
+        <group position={[-1.78, 1.25, 0]}>
+          <mesh castShadow>
+            <cylinderGeometry args={[0.1, 0.12, 0.14, 12]} />
+            <meshStandardMaterial
+              color="#EF4444"
+              emissive="#DC2626"
+              emissiveIntensity={0.35}
+              roughness={0.35}
+            />
+          </mesh>
+          <mesh scale={[1.14, 1.12, 1.14]}>
+            <cylinderGeometry args={[0.1, 0.12, 0.14, 12]} />
+            <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+          </mesh>
+        </group>
+        <group position={[-1.52, barrierY, 0.1]} rotation={[Math.PI / 2, 0, 0]}>
+          <mesh castShadow>
+            <cylinderGeometry args={[0.13, 0.13, 0.14, 14]} />
+            <meshStandardMaterial color="#CBD5E1" roughness={0.45} metalness={0.3} />
+          </mesh>
+          <mesh scale={[1.12, 1.12, 1.12]}>
+            <cylinderGeometry args={[0.13, 0.13, 0.14, 14]} />
+            <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+          </mesh>
+        </group>
 
         {/* Animatable Striped Red-and-White Barrier Beam */}
         <group position={[-1.52, barrierY, 0.08]} rotation={[0, 0, barrierRattleRad]}>
@@ -611,7 +690,7 @@ export const Hybrid3DMultiCharScene: React.FC<Hybrid3DMultiCharSceneProps> = ({
         transform={kiko.transform}
       />
 
-      {/* === 8. FOREGROUND REACTIVE 3D WATER GALLON BESIDE KIKO (`z = +1.52`) === */}
+      {/* === 8. FOREGROUND REACTIVE 3D WATER GALLON BESIDE KIKO (`z = +1.05`) === */}
       <group
         name="multi3d-water-gallon"
         position={[gallonPos[0], 0, gallonPos[2]]}
@@ -621,10 +700,16 @@ export const Hybrid3DMultiCharScene: React.FC<Hybrid3DMultiCharSceneProps> = ({
           <meshBasicMaterial color="#0F172A" transparent opacity={0.28} depthWrite={false} />
         </mesh>
         <group position={[0, gallonBounceY, 0]} rotation={[0, 0, gallonTiltRad]}>
-          <mesh position={[0, 0.29, 0]} castShadow receiveShadow>
-            <cylinderGeometry args={[0.24, 0.25, 0.58, 18]} />
-            <meshStandardMaterial color="#38BDF8" roughness={0.38} />
-          </mesh>
+          <group position={[0, 0.29, 0]}>
+            <mesh castShadow receiveShadow>
+              <cylinderGeometry args={[0.24, 0.25, 0.58, 18]} />
+              <meshStandardMaterial color="#38BDF8" roughness={0.38} />
+            </mesh>
+            <mesh scale={[1.075, 1.025, 1.075]}>
+              <cylinderGeometry args={[0.24, 0.25, 0.58, 18]} />
+              <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+            </mesh>
+          </group>
           <mesh position={[0, 0.21, 0]}>
             <torusGeometry args={[0.248, 0.018, 8, 20]} />
             <meshStandardMaterial color="#0284C7" roughness={0.45} />
@@ -633,23 +718,39 @@ export const Hybrid3DMultiCharScene: React.FC<Hybrid3DMultiCharSceneProps> = ({
             <torusGeometry args={[0.248, 0.018, 8, 20]} />
             <meshStandardMaterial color="#0284C7" roughness={0.45} />
           </mesh>
-          <mesh position={[0, 0.67, 0]} castShadow>
-            <cylinderGeometry args={[0.09, 0.24, 0.18, 18]} />
-            <meshStandardMaterial color="#BAE6FD" roughness={0.32} />
-          </mesh>
+          <group position={[0, 0.67, 0]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.09, 0.24, 0.18, 18]} />
+              <meshStandardMaterial color="#BAE6FD" roughness={0.32} />
+            </mesh>
+            <mesh scale={[1.08, 1.05, 1.08]}>
+              <cylinderGeometry args={[0.09, 0.24, 0.18, 18]} />
+              <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+            </mesh>
+          </group>
           <mesh position={[0, 0.77, 0]}>
             <cylinderGeometry args={[0.1, 0.1, 0.04, 16]} />
             <meshStandardMaterial color="#F8FAFC" roughness={0.6} />
           </mesh>
-          <mesh position={[0, 0.84, 0]} castShadow>
-            <cylinderGeometry args={[0.098, 0.098, 0.1, 16]} />
-            <meshStandardMaterial color="#1D4ED8" roughness={0.5} />
-          </mesh>
+          <group position={[0, 0.84, 0]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.098, 0.098, 0.1, 16]} />
+              <meshStandardMaterial color="#1D4ED8" roughness={0.5} />
+            </mesh>
+            <mesh scale={[1.14, 1.12, 1.14]}>
+              <cylinderGeometry args={[0.098, 0.098, 0.1, 16]} />
+              <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+            </mesh>
+          </group>
         </group>
       </group>
 
-      {/* === 9. FOREGROUND REFLECTIVE TRAFFIC CONE (Far Left, Clear of Subtitles) === */}
+      {/* === 9. FOREGROUND REFLECTIVE TRAFFIC CONE (Right Shoulder, Balanced & Clear of Subtitles) === */}
       <group name="multi3d-traffic-cone" position={[conePos[0], 0, conePos[2]]}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+          <circleGeometry args={[0.36, 20]} />
+          <meshBasicMaterial color="#0F172A" transparent opacity={0.22} depthWrite={false} />
+        </mesh>
         <OutlinedBox
           args={[0.52, 0.07, 0.52]}
           position={[0, 0.035, 0]}
@@ -662,10 +763,16 @@ export const Hybrid3DMultiCharScene: React.FC<Hybrid3DMultiCharSceneProps> = ({
           color="#EA580C"
           roughness={0.78}
         />
-        <mesh position={[0, 0.38, 0]} castShadow receiveShadow>
-          <coneGeometry args={[0.2, 0.6, 14]} />
-          <meshStandardMaterial color="#F97316" roughness={0.7} />
-        </mesh>
+        <group position={[0, 0.38, 0]}>
+          <mesh castShadow receiveShadow>
+            <coneGeometry args={[0.2, 0.6, 14]} />
+            <meshStandardMaterial color="#F97316" roughness={0.7} />
+          </mesh>
+          <mesh scale={[1.09, 1.04, 1.09]}>
+            <coneGeometry args={[0.2, 0.6, 14]} />
+            <meshBasicMaterial color={COMIC_OUTLINE_COLOR} side={THREE.BackSide} />
+          </mesh>
+        </group>
         <mesh position={[0, 0.42, 0]}>
           <cylinderGeometry args={[0.104, 0.14, 0.12, 14]} />
           <meshStandardMaterial color="#F8FAFC" roughness={0.45} />
