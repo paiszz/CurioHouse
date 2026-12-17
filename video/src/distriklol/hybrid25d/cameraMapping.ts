@@ -223,16 +223,26 @@ export function mapProductionCameraToHybrid3D(
   const isClosePreset =
     prodState.activePreset === "close_up" ||
     prodState.activePreset === "snap_zoom_in";
+  const isTrioSnapZoomIn =
+    prodState.activePreset === "snap_zoom_in" && group.visibleCount >= 3;
 
-  // Stronger zoom pull-in on solo/speaker close-ups while keeping multi-char framing safe
-  const zoomStrength = group.visibleCount <= 1 ? 5.0 : isClosePreset ? 4.4 : 3.8;
+  // Stronger zoom pull-in on solo/speaker close-ups while keeping trio snap_zoom_in uncropped
+  const zoomStrength =
+    group.visibleCount <= 1
+      ? 5.0
+      : isTrioSnapZoomIn
+        ? 2.1
+        : isClosePreset
+          ? 4.4
+          : 3.8;
   const rawCamZ = group.baseZ + envEnvelope.zPad - zoomDelta * zoomStrength;
   const camZ = round4(
     clamp(rawCamZ, HYBRID25D_CAMERA_Z_MIN, HYBRID25D_CAMERA_Z_MAX)
   );
+  const fovZoomScale = isTrioSnapZoomIn ? 3.5 : 7.5;
   const fov = round4(
     clamp(
-      HYBRID25D_BASE_FOV - zoomDelta * 7.5,
+      HYBRID25D_BASE_FOV - zoomDelta * fovZoomScale,
       HYBRID25D_CAMERA_FOV_MIN,
       HYBRID25D_CAMERA_FOV_MAX
     )
@@ -244,9 +254,11 @@ export function mapProductionCameraToHybrid3D(
   const panOffsetX = normX * maxPanX;
 
   // On close_up / snap_zoom_in with an active speaker, smoothly prioritize speaker X
+  // while capping horizontal pull on 3-character snap_zoom_in so side actors never clip
+  const maxCloseFocusWeight = isTrioSnapZoomIn ? 0.18 : 0.65;
   const closeFocusWeight =
     isClosePreset && group.speakerX !== null
-      ? clamp(zoomDelta / 0.22, 0, 0.65)
+      ? clamp(zoomDelta / 0.22, 0, maxCloseFocusWeight)
       : 0;
   const baseTargetX =
     group.speakerX !== null

@@ -417,3 +417,76 @@ test("3.6C [19-24]: negative frame, invalid FPS, invalid cameraPlan fallback, de
   assert.equal(a.actors.bara.face.viseme, "REST");
   assert.equal(a.cameraPreset, "pan_right");
 });
+
+test("3.6K: snap_zoom_in trio framing keeps Pak Kumis uncropped while preserving Kiko focus and solo/duo/other presets", () => {
+  // 1. Trio + snap_zoom_in + Kiko focus at peak zoom (hold window)
+  const trioSnap = mapProductionCameraToHybrid3D({
+    frame: 45,
+    fps: 30,
+    sceneDurationSec: 1.5,
+    sceneStartSec: 4.5,
+    sceneProgress: 0.65,
+    cameraPlan: { preset: "snap_zoom_in", easing: "snap_out", holdRatio: 0.65 },
+    environmentId: "guard_post",
+    actors: THREE_CHAR_ANCHORS,
+    activeSpeaker: "kiko",
+  });
+  const trioMedium = mapProductionCameraToHybrid3D({
+    frame: 45,
+    fps: 30,
+    sceneDurationSec: 1.5,
+    sceneStartSec: 4.5,
+    sceneProgress: 0.65,
+    cameraPlan: { preset: "medium_shot" },
+    environmentId: "guard_post",
+    actors: THREE_CHAR_ANCHORS,
+    activeSpeaker: "kiko",
+  });
+
+  // Still pulls closer than medium_shot (preserves snap_zoom_in punch)
+  assert.ok(
+    trioSnap.camera.position[2] < trioMedium.camera.position[2],
+    `Trio snap_zoom_in should still zoom closer than medium_shot (${trioSnap.camera.position[2]} vs ${trioMedium.camera.position[2]})`
+  );
+
+  // Kiko stays prioritized toward left-of-center
+  assert.ok(trioSnap.camera.lookAt[0] < 0);
+
+  // Project outer body edges (half-width ~0.44 world units) for Kiko (left) and Pak Kumis (right)
+  const kikoLeftEdge = projectWorldPointToScreenXY({
+    worldPoint: [THREE_CHAR_ANCHORS[0].groundPos[0] - 0.44, 1.2, THREE_CHAR_ANCHORS[0].groundPos[2]],
+    camera: trioSnap.camera,
+  });
+  const pakKumisRightEdge = projectWorldPointToScreenXY({
+    worldPoint: [THREE_CHAR_ANCHORS[1].groundPos[0] + 0.44, 1.2, THREE_CHAR_ANCHORS[1].groundPos[2]],
+    camera: trioSnap.camera,
+  });
+  const baraCenter = projectWorldPointToScreenXY({
+    worldPoint: [THREE_CHAR_ANCHORS[2].groundPos[0], 1.2, THREE_CHAR_ANCHORS[2].groundPos[2]],
+    camera: trioSnap.camera,
+  });
+
+  assert.ok(kikoLeftEdge.x >= 40, `Kiko left edge too close to frame border: x=${kikoLeftEdge.x}`);
+  assert.ok(
+    pakKumisRightEdge.x <= 1065,
+    `Pak Kumis right edge cropped at right border: x=${pakKumisRightEdge.x}`
+  );
+  assert.ok(
+    baraCenter.x > kikoLeftEdge.x + 150 && baraCenter.x < pakKumisRightEdge.x - 150,
+    `Bara should stay framed cleanly between Kiko and Pak Kumis (baraX=${baraCenter.x})`
+  );
+
+  // 2. Solo Kiko + snap_zoom_in still uses full solo zoom pull-in (unaffected)
+  const soloSnap = mapProductionCameraToHybrid3D({
+    frame: 45,
+    fps: 30,
+    sceneDurationSec: 1.5,
+    sceneStartSec: 0,
+    sceneProgress: 0.65,
+    cameraPlan: { preset: "snap_zoom_in", easing: "snap_out", holdRatio: 0.65 },
+    environmentId: "guard_post",
+    actors: ONE_CHAR_ANCHORS,
+    activeSpeaker: "kiko",
+  });
+  assert.ok(soloSnap.camera.position[2] < trioSnap.camera.position[2] - 0.5);
+});
