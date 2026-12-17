@@ -76,16 +76,29 @@ export type RenderAssetFileRef = {
   kind?: string;
 };
 
-export type RenderSceneAssets = {
+export type RenderActorAsset = {
+  actorId: DistriklolVisibleActorId;
   characterId: string;
   characterName: string;
   variantId: string;
   characterAsset: RenderAssetFileRef;
   accessoryId: string | null;
   accessoryAsset: RenderAssetFileRef | null;
+  usedVariantFallback: boolean;
+  fallbackReasons: string[];
+};
+
+export type RenderSceneAssets = {
+  characterId: string | null;
+  characterName: string | null;
+  variantId: string | null;
+  characterAsset: RenderAssetFileRef | null;
+  accessoryId: string | null;
+  accessoryAsset: RenderAssetFileRef | null;
   usedCharacterFallback: boolean;
   usedVariantFallback: boolean;
   fallbackReasons: string[];
+  visibleActorAssets?: RenderActorAsset[];
 };
 
 export type RenderAssetsManifest = {

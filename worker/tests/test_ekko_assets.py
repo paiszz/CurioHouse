@@ -707,6 +707,247 @@ class EkkoAssetResolverTests(unittest.TestCase):
             with self.assertRaises(PermanentJobError):
                 load_asset_manifest(corrupt_dir)
 
+    def test_10_multi_character_visible_actors_staging_and_strict_errors(self) -> None:
+        resolver = AssetResolver.from_assets_dir(REAL_ASSETS_DIR)
+
+        # 1. Solo, duo, trio, different orderings, empty [], and legacy (None)
+        scenes = (
+            StoryboardScene(
+                index=0,
+                time_range="00:00-00:02",
+                duration_sec=2.0,
+                location="Pos Satpam Portal Komplek",
+                character="Kiko",
+                expression_or_pose="kaget",
+                camera="Medium Shot",
+                highlight_text="SOLO",
+                visible_actors=("kiko",),
+            ),
+            StoryboardScene(
+                index=1,
+                time_range="00:02-00:04",
+                duration_sec=2.0,
+                location="Pos Satpam Portal Komplek",
+                character="Pak Kumis",
+                expression_or_pose="satpam",
+                camera="Medium Shot",
+                highlight_text="DUO",
+                visible_actors=("pak_kumis", "kiko"),
+            ),
+            StoryboardScene(
+                index=2,
+                time_range="00:04-00:06",
+                duration_sec=2.0,
+                location="Pos Satpam Portal Komplek",
+                character="Pak Kumis",
+                expression_or_pose="satpam",
+                camera="Wide Shot",
+                highlight_text="TRIO_ORDERED",
+                visible_actors=("bara", "pak_kumis", "kiko"),
+            ),
+            StoryboardScene(
+                index=3,
+                time_range="00:06-00:08",
+                duration_sec=2.0,
+                location="Pos Satpam Portal Komplek",
+                character="Kiko",
+                expression_or_pose="datar",
+                camera="Wide Shot",
+                highlight_text="EMPTY",
+                visible_actors=(),
+            ),
+            StoryboardScene(
+                index=4,
+                time_range="00:08-00:10",
+                duration_sec=2.0,
+                location="Trotoar",
+                character="Bara",
+                expression_or_pose="santai",
+                camera="Medium Shot",
+                highlight_text="LEGACY",
+                visible_actors=None,
+            ),
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "multi-char"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            staged = resolver.stage_for_render(
+                channel_slug="distriklol",
+                storyboard=scenes,
+                work_dir=work_dir,
+            )
+
+            # Solo
+            r0 = staged.scene_resolutions[0]
+            assert r0.visible_actor_assets is not None
+            self.assertEqual([a.actor_id for a in r0.visible_actor_assets], ["kiko"])
+            self.assertEqual(r0.visible_actor_assets[0].variant_id, "kaget_melotot")
+
+            # Duo (exact order preserved: pak_kumis, kiko)
+            r1 = staged.scene_resolutions[1]
+            assert r1.visible_actor_assets is not None
+            self.assertEqual([a.actor_id for a in r1.visible_actor_assets], ["pak_kumis", "kiko"])
+            self.assertEqual(r1.visible_actor_assets[0].accessory_id, "satpam")
+
+            # Trio (exact non-default order preserved: bara, pak_kumis, kiko)
+            r2 = staged.scene_resolutions[2]
+            assert r2.visible_actor_assets is not None
+            self.assertEqual(
+                [a.actor_id for a in r2.visible_actor_assets],
+                ["bara", "pak_kumis", "kiko"],
+            )
+
+            # Empty visibleActors: [] -> ZERO actors resolved, NO fallback to Kiko
+            r3 = staged.scene_resolutions[3]
+            self.assertEqual(r3.visible_actor_assets, ())
+            self.assertIsNone(r3.character_id)
+            self.assertIsNone(r3.character_asset)
+            self.assertFalse(r3.used_character_fallback)
+
+            # Legacy (visible_actors=None) -> exact legacy behavior
+            r4 = staged.scene_resolutions[4]
+            self.assertIsNone(r4.visible_actor_assets)
+            self.assertEqual(r4.character_id, "bara")
+
+            # Shared assets across multiple scenes are deduplicated cleanly in staged_files
+            for res in staged.scene_resolutions:
+                if res.visible_actor_assets is not None:
+                    for a in res.visible_actor_assets:
+                        self.assertIn(a.character_asset.relative_path, staged.staged_files)
+                        self.assertTrue(staged.staged_files[a.character_asset.relative_path].exists())
+                        if a.accessory_asset is not None:
+                            self.assertIn(a.accessory_asset.relative_path, staged.staged_files)
+
+        # 2. Scene with ONLY visibleActors=[] stages ZERO character files
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_work = Path(tmp) / "empty-cast"
+            empty_work.mkdir(parents=True, exist_ok=True)
+            staged_empty = resolver.stage_for_render(
+                channel_slug="distriklol",
+                storyboard=(scenes[3],),
+                work_dir=empty_work,
+                include_channel_elements=False,
+            )
+            self.assertEqual(staged_empty.staged_files, {})
+            self.assertFalse((empty_work / "assets").exists())
+
+        # 3. Unknown actor in visibleActors -> explicit PermanentJobError (zero silent fallback to Kiko)
+        bad_actor_scene = StoryboardScene(
+            index=0,
+            time_range="00:00-00:02",
+            duration_sec=2.0,
+            location="Pos Satpam",
+            character="Kiko",
+            expression_or_pose="datar",
+            camera="Medium Shot",
+            highlight_text="BAD",
+            visible_actors=("kiko", "unknown_npc"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fail_work = Path(tmp) / "fail-unknown"
+            fail_work.mkdir(parents=True, exist_ok=True)
+            with self.assertRaises(PermanentJobError) as ctx:
+                resolver.stage_for_render(
+                    channel_slug="distriklol",
+                    storyboard=(bad_actor_scene,),
+                    work_dir=fail_work,
+                )
+            self.assertIn("unknown_npc", str(ctx.exception))
+            self.assertFalse((fail_work / "assets").exists())
+
+        # 4. Missing asset file for one actor in multi-char cast -> explicit failure, zero partial staging
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mini_assets = root / "mini_assets"
+            (mini_assets / "distriklol").mkdir(parents=True, exist_ok=True)
+            kiko_svg = mini_assets / "distriklol" / "kiko.svg"
+            bara_svg = mini_assets / "distriklol" / "bara.svg"
+            kiko_svg.write_bytes(b"<svg>kiko</svg>")
+            bara_svg.write_bytes(b"<svg>bara</svg>")
+            (mini_assets / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "channels": {
+                            "distriklol": {
+                                "defaultCharacter": "kiko",
+                                "characters": {
+                                    "kiko": {
+                                        "name": "Kiko",
+                                        "defaultVariant": "datar",
+                                        "variantKind": "expression",
+                                        "variants": {
+                                            "datar": {
+                                                "path": "distriklol/kiko.svg",
+                                                "format": "svg",
+                                                "width": 512,
+                                                "height": 768,
+                                            }
+                                        },
+                                    },
+                                    "bara": {
+                                        "name": "Bara",
+                                        "defaultVariant": "datar",
+                                        "variantKind": "expression",
+                                        "variants": {
+                                            "datar": {
+                                                "path": "distriklol/bara.svg",
+                                                "format": "svg",
+                                                "width": 512,
+                                                "height": 768,
+                                            }
+                                        },
+                                    },
+                                },
+                                "elements": {},
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mini_resolver = AssetResolver.from_assets_dir(mini_assets)
+            # Remove bara.svg after manifest load to simulate missing asset at resolution/staging time
+            bara_svg.unlink()
+            missing_work = root / "missing-work"
+            missing_work.mkdir(parents=True, exist_ok=True)
+            two_char_scene = StoryboardScene(
+                index=0,
+                time_range="00:00-00:02",
+                duration_sec=2.0,
+                location="Trotoar",
+                character="Kiko",
+                expression_or_pose="datar",
+                camera="Medium Shot",
+                highlight_text="MISS",
+                visible_actors=("kiko", "bara"),
+            )
+            with self.assertRaises(PermanentJobError) as ctx:
+                mini_resolver.stage_for_render(
+                    channel_slug="distriklol",
+                    storyboard=(two_char_scene,),
+                    work_dir=missing_work,
+                )
+            self.assertIn("bara", str(ctx.exception))
+            self.assertFalse((missing_work / "assets").exists())
+
+        # 5. LunaVault isolation: completely unaffected even if visible_actors were present on dataclass
+        lv_scene = StoryboardScene(
+            index=0,
+            time_range="00:00-00:03",
+            duration_sec=3.0,
+            location="Arsip",
+            character="Sang Arsiparis",
+            expression_or_pose="pointing",
+            camera="Close-Up",
+            highlight_text="BERKAS",
+            visible_actors=("kiko", "bara"),
+        )
+        lv_res = resolver.resolve_scene("lunavault", lv_scene)
+        self.assertIsNone(lv_res.visible_actor_assets)
+        self.assertEqual(lv_res.character_id, "sang_arsiparis")
+
 
 if __name__ == "__main__":
     unittest.main()

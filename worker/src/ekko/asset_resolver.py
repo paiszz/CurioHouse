@@ -75,20 +75,36 @@ class AssetManifest:
 
 
 @dataclass(frozen=True)
-class ResolvedSceneAssets:
-    """Deterministic asset resolution result for a single `StoryboardScene`."""
+class ResolvedActorAsset:
+    """Deterministic asset resolution result for a single actor in `visibleActors`."""
 
-    scene_index: int
-    channel_slug: str
+    actor_id: str
     character_id: str
     character_name: str
     variant_id: str
     character_asset: AssetFileSpec
     accessory_id: str | None = None
     accessory_asset: AssetFileSpec | None = None
+    used_variant_fallback: bool = False
+    fallback_reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ResolvedSceneAssets:
+    """Deterministic asset resolution result for a single `StoryboardScene`."""
+
+    scene_index: int
+    channel_slug: str
+    character_id: str | None
+    character_name: str | None
+    variant_id: str | None
+    character_asset: AssetFileSpec | None
+    accessory_id: str | None = None
+    accessory_asset: AssetFileSpec | None = None
     used_character_fallback: bool = False
     used_variant_fallback: bool = False
     fallback_reasons: tuple[str, ...] = ()
+    visible_actor_assets: tuple[ResolvedActorAsset, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -595,34 +611,17 @@ class AssetResolver:
         ch = self._get_channel(channel_slug)
         return tuple(ch.elements[k] for k in sorted(ch.elements.keys()))
 
-    def resolve_scene(
+    def _resolve_character_variant_and_accessory(
         self,
-        channel_slug: str,
+        char_entry: CharacterManifestEntry,
         scene: StoryboardScene,
-    ) -> ResolvedSceneAssets:
-        """Maps a `StoryboardScene` to character, variant, and optional NPC accessory assets."""
-        ch = self._get_channel(channel_slug)
+        *,
+        is_primary_expression_target: bool,
+    ) -> tuple[str, AssetFileSpec, str | None, AssetFileSpec | None, bool, tuple[str, ...]]:
+        """Resolves optional accessory and expression/pose variant for a validated character."""
         fallback_reasons: list[str] = []
 
-        # 1. Resolve character by channel_slug
-        char_candidates = {
-            cid: tuple(
-                dict.fromkeys(
-                    (normalize_lookup_token(entry.name),) + entry.aliases
-                )
-            )
-            for cid, entry in ch.characters.items()
-        }
-        matched_char_id = _match_by_id_or_alias(scene.character, char_candidates)
-        used_char_fallback = False
-        if matched_char_id is None:
-            matched_char_id = ch.default_character
-            used_char_fallback = True
-            fallback_reasons.append(f"unknown_character:{scene.character.strip()}")
-
-        char_entry = ch.characters[matched_char_id]
-
-        # 2. Resolve optional accessory in strict priority order:
+        # 1. Resolve optional accessory in strict priority order:
         #    (1) scene.character -> (2) scene.expression_or_pose -> (3) scene.location
         accessory_id: str | None = None
         accessory_asset: AssetFileSpec | None = None
@@ -643,7 +642,7 @@ class AssetResolver:
                 accessory_id = matched_acc_id
                 accessory_asset = char_entry.accessories[matched_acc_id]
 
-        # 3. Resolve expression / pose variant
+        # 2. Resolve expression / pose variant
         var_candidates = {
             vid: spec.aliases for vid, spec in char_entry.variants.items()
         }
@@ -651,13 +650,190 @@ class AssetResolver:
         used_var_fallback = False
         if matched_var_id is None:
             matched_var_id = char_entry.default_variant
-            # For NPC base (e.g. Pak Kumis) where expression_or_pose named an accessory role,
-            # don't mark an unexpected variant fallback if accessory matched cleanly.
-            if not (char_entry.variant_kind == "npc_base" and accessory_id is not None):
+            # Only flag unexpected variant fallback when this actor is the primary expression target
+            # and not an NPC base whose expression_or_pose named an accessory role.
+            if is_primary_expression_target and not (
+                char_entry.variant_kind == "npc_base" and accessory_id is not None
+            ):
                 used_var_fallback = True
                 fallback_reasons.append(
                     f"unknown_variant:{scene.expression_or_pose.strip()}"
                 )
+
+        char_asset = char_entry.variants[matched_var_id]
+        return (
+            matched_var_id,
+            char_asset,
+            accessory_id,
+            accessory_asset,
+            used_var_fallback,
+            tuple(fallback_reasons),
+        )
+
+    def _assert_asset_spec_available(
+        self,
+        spec: AssetFileSpec,
+        *,
+        scene_index: int,
+        actor_id: str,
+    ) -> None:
+        src = _assert_no_symlink_escape(
+            spec.absolute_path,
+            self._manifest.assets_root,
+            f"scene[{scene_index}].actor:{actor_id}:{spec.relative_path}",
+        )
+        if not src.exists() or not src.is_file() or src.stat().st_size <= 0:
+            raise PermanentJobError(
+                f"Scene {scene_index}: missing or empty asset file for visible actor "
+                f"'{actor_id}': {spec.relative_path}"
+            )
+
+    def resolve_scene(
+        self,
+        channel_slug: str,
+        scene: StoryboardScene,
+    ) -> ResolvedSceneAssets:
+        """Maps a `StoryboardScene` to character, variant, and optional NPC accessory assets.
+
+        Multi-character rules (Distriklol):
+        - When `scene.visible_actors` is provided (`tuple[str, ...]`), resolves EVERY actor
+          in exact order with ZERO silent fallback to Kiko; raises `PermanentJobError` if
+          any requested actor is unknown or its asset file is missing.
+        - When `scene.visible_actors == ()` (`visibleActors: []`), resolves ZERO actors
+          without falling back to `scene.character` or Kiko.
+        - When `scene.visible_actors is None` (legacy / LunaVault), preserves exact
+          legacy single-character resolution via `scene.character`.
+        """
+        ch = self._get_channel(channel_slug)
+
+        # Multi-character Distriklol path when `visibleActors` is explicitly provided
+        if ch.channel_slug == "distriklol" and scene.visible_actors is not None:
+            if len(scene.visible_actors) == 0:
+                return ResolvedSceneAssets(
+                    scene_index=scene.index,
+                    channel_slug=ch.channel_slug,
+                    character_id=None,
+                    character_name=None,
+                    variant_id=None,
+                    character_asset=None,
+                    accessory_id=None,
+                    accessory_asset=None,
+                    used_character_fallback=False,
+                    used_variant_fallback=False,
+                    fallback_reasons=(),
+                    visible_actor_assets=(),
+                )
+
+            char_candidates = {
+                cid: tuple(
+                    dict.fromkeys(
+                        (normalize_lookup_token(entry.name),) + entry.aliases
+                    )
+                )
+                for cid, entry in ch.characters.items()
+            }
+            scene_primary_char_id = _match_by_id_or_alias(scene.character, char_candidates)
+
+            resolved_actors: list[ResolvedActorAsset] = []
+            for actor_id in scene.visible_actors:
+                clean_actor_id = (
+                    actor_id.strip().lower() if isinstance(actor_id, str) else ""
+                )
+                char_entry = ch.characters.get(clean_actor_id)
+                if char_entry is None:
+                    raise PermanentJobError(
+                        f"Scene {scene.index}: visible actor '{actor_id}' is not registered "
+                        f"in channel '{ch.channel_slug}' asset manifest."
+                    )
+
+                (
+                    var_id,
+                    char_asset,
+                    acc_id,
+                    acc_asset,
+                    used_var_fb,
+                    var_fb_reasons,
+                ) = self._resolve_character_variant_and_accessory(
+                    char_entry,
+                    scene,
+                    is_primary_expression_target=(clean_actor_id == scene_primary_char_id),
+                )
+                self._assert_asset_spec_available(
+                    char_asset, scene_index=scene.index, actor_id=clean_actor_id
+                )
+                if acc_asset is not None:
+                    self._assert_asset_spec_available(
+                        acc_asset, scene_index=scene.index, actor_id=clean_actor_id
+                    )
+
+                resolved_actors.append(
+                    ResolvedActorAsset(
+                        actor_id=clean_actor_id,
+                        character_id=char_entry.character_id,
+                        character_name=char_entry.name,
+                        variant_id=var_id,
+                        character_asset=char_asset,
+                        accessory_id=acc_id,
+                        accessory_asset=acc_asset,
+                        used_variant_fallback=used_var_fb,
+                        fallback_reasons=var_fb_reasons,
+                    )
+                )
+
+            # Primary legacy slot mirrors the scene's primary character if present in visibleActors,
+            # otherwise the first requested visible actor (never introduces an unrequested character).
+            primary = next(
+                (a for a in resolved_actors if a.actor_id == scene_primary_char_id),
+                resolved_actors[0],
+            )
+            return ResolvedSceneAssets(
+                scene_index=scene.index,
+                channel_slug=ch.channel_slug,
+                character_id=primary.character_id,
+                character_name=primary.character_name,
+                variant_id=primary.variant_id,
+                character_asset=primary.character_asset,
+                accessory_id=primary.accessory_id,
+                accessory_asset=primary.accessory_asset,
+                used_character_fallback=False,
+                used_variant_fallback=primary.used_variant_fallback,
+                fallback_reasons=primary.fallback_reasons,
+                visible_actor_assets=tuple(resolved_actors),
+            )
+
+        # Legacy single-character resolution (`visibleActors` absent or non-Distriklol channel)
+        fallback_reasons: list[str] = []
+
+        # 1. Resolve character by channel_slug
+        char_candidates = {
+            cid: tuple(
+                dict.fromkeys(
+                    (normalize_lookup_token(entry.name),) + entry.aliases
+                )
+            )
+            for cid, entry in ch.characters.items()
+        }
+        matched_char_id = _match_by_id_or_alias(scene.character, char_candidates)
+        used_char_fallback = False
+        if matched_char_id is None:
+            matched_char_id = ch.default_character
+            used_char_fallback = True
+            fallback_reasons.append(f"unknown_character:{scene.character.strip()}")
+
+        char_entry = ch.characters[matched_char_id]
+        (
+            matched_var_id,
+            char_asset,
+            accessory_id,
+            accessory_asset,
+            used_var_fallback,
+            var_fb_reasons,
+        ) = self._resolve_character_variant_and_accessory(
+            char_entry,
+            scene,
+            is_primary_expression_target=True,
+        )
+        fallback_reasons.extend(var_fb_reasons)
 
         return ResolvedSceneAssets(
             scene_index=scene.index,
@@ -665,12 +841,13 @@ class AssetResolver:
             character_id=char_entry.character_id,
             character_name=char_entry.name,
             variant_id=matched_var_id,
-            character_asset=char_entry.variants[matched_var_id],
+            character_asset=char_asset,
             accessory_id=accessory_id,
             accessory_asset=accessory_asset,
             used_character_fallback=used_char_fallback,
             used_variant_fallback=used_var_fallback,
             fallback_reasons=tuple(fallback_reasons),
+            visible_actor_assets=None,
         )
 
     def resolve_storyboard(
@@ -717,9 +894,16 @@ class AssetResolver:
 
         needed_specs: dict[str, AssetFileSpec] = {}
         for res in scene_resolutions:
-            needed_specs[res.character_asset.relative_path] = res.character_asset
-            if res.accessory_asset is not None:
-                needed_specs[res.accessory_asset.relative_path] = res.accessory_asset
+            if res.visible_actor_assets is not None:
+                for actor_res in res.visible_actor_assets:
+                    needed_specs[actor_res.character_asset.relative_path] = actor_res.character_asset
+                    if actor_res.accessory_asset is not None:
+                        needed_specs[actor_res.accessory_asset.relative_path] = actor_res.accessory_asset
+            else:
+                if res.character_asset is not None:
+                    needed_specs[res.character_asset.relative_path] = res.character_asset
+                if res.accessory_asset is not None:
+                    needed_specs[res.accessory_asset.relative_path] = res.accessory_asset
         for el in element_assets:
             needed_specs[el.relative_path] = el
 

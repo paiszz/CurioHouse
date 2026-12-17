@@ -1116,6 +1116,7 @@ def _validate_and_serialize_staged_assets(
     """Validates `StagedAssetsResult` and returns `(per_scene_assets, top_level_assets, resolved_work_dir)`."""
     from worker.src.ekko.asset_resolver import (
         AssetFileSpec,
+        ResolvedActorAsset,
         ResolvedSceneAssets,
         StagedAssetsResult as RuntimeStagedAssetsResult,
     )
@@ -1289,10 +1290,88 @@ def _validate_and_serialize_staged_assets(
                 f"Inconsistent accessory resolution at scene {idx}: accessory_id and accessory_asset must both be set or both be None."
             )
 
-        char_asset_ref = _serialize_spec(
-            res.character_asset,
-            label=f"scene[{idx}].characterAsset",
-            include_kind=False,
+        serialized_visible_actors: list[dict[str, Any]] | None = None
+        if res.visible_actor_assets is not None:
+            serialized_visible_actors = []
+            for actor_idx, actor_res in enumerate(res.visible_actor_assets):
+                if not isinstance(actor_res, ResolvedActorAsset):
+                    raise PermanentJobError(
+                        f"Invalid visible actor resolution at scene {idx}[{actor_idx}]."
+                    )
+                if (actor_res.accessory_id is None) != (actor_res.accessory_asset is None):
+                    raise PermanentJobError(
+                        f"Inconsistent accessory resolution at scene {idx} actor '{actor_res.actor_id}'."
+                    )
+                actor_char_ref = _serialize_spec(
+                    actor_res.character_asset,
+                    label=f"scene[{idx}].visibleActorAssets[{actor_idx}].characterAsset",
+                    include_kind=False,
+                )
+                actor_acc_ref = (
+                    _serialize_spec(
+                        actor_res.accessory_asset,
+                        label=f"scene[{idx}].visibleActorAssets[{actor_idx}].accessoryAsset",
+                        include_kind=False,
+                    )
+                    if actor_res.accessory_asset is not None
+                    else None
+                )
+                serialized_visible_actors.append(
+                    {
+                        "actorId": _require_non_empty_str(
+                            actor_res.actor_id,
+                            f"scene[{idx}].visibleActorAssets[{actor_idx}].actorId",
+                            max_len=128,
+                        ),
+                        "characterId": _require_non_empty_str(
+                            actor_res.character_id,
+                            f"scene[{idx}].visibleActorAssets[{actor_idx}].characterId",
+                            max_len=128,
+                        ),
+                        "characterName": _require_non_empty_str(
+                            actor_res.character_name,
+                            f"scene[{idx}].visibleActorAssets[{actor_idx}].characterName",
+                            max_len=128,
+                        ),
+                        "variantId": _require_non_empty_str(
+                            actor_res.variant_id,
+                            f"scene[{idx}].visibleActorAssets[{actor_idx}].variantId",
+                            max_len=128,
+                        ),
+                        "characterAsset": actor_char_ref,
+                        "accessoryId": (
+                            _require_non_empty_str(
+                                actor_res.accessory_id,
+                                f"scene[{idx}].visibleActorAssets[{actor_idx}].accessoryId",
+                                max_len=128,
+                            )
+                            if actor_res.accessory_id is not None
+                            else None
+                        ),
+                        "accessoryAsset": actor_acc_ref,
+                        "usedVariantFallback": actor_res.used_variant_fallback,
+                        "fallbackReasons": [
+                            _require_non_empty_str(
+                                reason,
+                                f"scene[{idx}].visibleActorAssets[{actor_idx}].fallbackReasons",
+                                max_len=300,
+                            )
+                            for reason in actor_res.fallback_reasons
+                        ],
+                    }
+                )
+
+        is_empty_visible_cast = (
+            res.visible_actor_assets is not None and len(res.visible_actor_assets) == 0
+        )
+        char_asset_ref = (
+            None
+            if is_empty_visible_cast and res.character_asset is None
+            else _serialize_spec(
+                res.character_asset,
+                label=f"scene[{idx}].characterAsset",
+                include_kind=False,
+            )
         )
         acc_asset_ref = (
             _serialize_spec(
@@ -1316,31 +1395,44 @@ def _validate_and_serialize_staged_assets(
             for reason in res.fallback_reasons
         ]
 
-        per_scene_assets.append(
-            {
-                "characterId": _require_non_empty_str(
+        scene_asset_payload: dict[str, Any] = {
+            "characterId": (
+                None
+                if is_empty_visible_cast and res.character_id is None
+                else _require_non_empty_str(
                     res.character_id, f"scene[{idx}].characterId", max_len=128
-                ),
-                "characterName": _require_non_empty_str(
+                )
+            ),
+            "characterName": (
+                None
+                if is_empty_visible_cast and res.character_name is None
+                else _require_non_empty_str(
                     res.character_name, f"scene[{idx}].characterName", max_len=128
-                ),
-                "variantId": _require_non_empty_str(
+                )
+            ),
+            "variantId": (
+                None
+                if is_empty_visible_cast and res.variant_id is None
+                else _require_non_empty_str(
                     res.variant_id, f"scene[{idx}].variantId", max_len=128
-                ),
-                "characterAsset": char_asset_ref,
-                "accessoryId": (
-                    _require_non_empty_str(
-                        res.accessory_id, f"scene[{idx}].accessoryId", max_len=128
-                    )
-                    if res.accessory_id is not None
-                    else None
-                ),
-                "accessoryAsset": acc_asset_ref,
-                "usedCharacterFallback": res.used_character_fallback,
-                "usedVariantFallback": res.used_variant_fallback,
-                "fallbackReasons": fallback_reasons,
-            }
-        )
+                )
+            ),
+            "characterAsset": char_asset_ref,
+            "accessoryId": (
+                _require_non_empty_str(
+                    res.accessory_id, f"scene[{idx}].accessoryId", max_len=128
+                )
+                if res.accessory_id is not None
+                else None
+            ),
+            "accessoryAsset": acc_asset_ref,
+            "usedCharacterFallback": res.used_character_fallback,
+            "usedVariantFallback": res.used_variant_fallback,
+            "fallbackReasons": fallback_reasons,
+        }
+        if serialized_visible_actors is not None:
+            scene_asset_payload["visibleActorAssets"] = serialized_visible_actors
+        per_scene_assets.append(scene_asset_payload)
 
     # 2. Channel-level elements (top-level assets.elements)
     elements_map: dict[str, dict[str, Any]] = {}

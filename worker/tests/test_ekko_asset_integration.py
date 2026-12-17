@@ -738,6 +738,77 @@ class EkkoAssetIntegrationTests(unittest.TestCase):
                 )
             self.assertFalse((Path(tmp) / "escape.json").exists())
 
+    def test_06_multi_character_visible_actors_prepare_render_workspace(self) -> None:
+        multi_scenes = [
+            {
+                "timeRange": "00:00-00:02",
+                "durationSec": 2.0,
+                "location": "Pos Satpam Portal Komplek",
+                "character": "Pak Kumis",
+                "expressionOrPose": "satpam",
+                "camera": "Medium Shot",
+                "highlightText": "TRIO",
+                "visibleActors": ["kiko", "pak_kumis", "bara"],
+            },
+            {
+                "timeRange": "00:02-00:04",
+                "durationSec": 2.0,
+                "location": "Pos Satpam Portal Komplek",
+                "character": "Kiko",
+                "expressionOrPose": "datar",
+                "camera": "Wide Shot",
+                "highlightText": "EMPTY",
+                "visibleActors": [],
+            },
+            {
+                "timeRange": "00:04-00:06",
+                "durationSec": 2.0,
+                "location": "Trotoar",
+                "character": "Kiko",
+                "expressionOrPose": "kaget",
+                "camera": "Close-Up",
+                "highlightText": "LEGACY",
+            },
+        ]
+        ep_input = _make_episode_input(channel_slug="distriklol", scenes=multi_scenes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "prep-multi"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            hydrated = _make_hydrated_artifacts(
+                work_dir, channel_slug="distriklol", duration_sec=6.0
+            )
+            prepared = prepare_render_workspace(
+                episode_input=ep_input,
+                hydrated_artifacts=hydrated,
+                work_dir=work_dir,
+                assets_dir=REAL_ASSETS_DIR,
+            )
+
+            props = json.loads(prepared.render_props_path.read_text(encoding="utf-8"))
+            self.assertEqual(props["schemaVersion"], 1)
+
+            # Scene 0: all 3 visible actors serialized in exact order and staged on disk
+            s0_assets = props["timeline"][0]["assets"]
+            self.assertEqual(
+                [a["actorId"] for a in s0_assets["visibleActorAssets"]],
+                ["kiko", "pak_kumis", "bara"],
+            )
+            for actor_entry in s0_assets["visibleActorAssets"]:
+                rel = actor_entry["characterAsset"]["publicPath"]
+                self.assertTrue((work_dir / Path(*rel.split("/"))).exists())
+
+            # Scene 1: visibleActors=[] -> empty visibleActorAssets, null primary characterAsset
+            s1_assets = props["timeline"][1]["assets"]
+            self.assertEqual(s1_assets["visibleActorAssets"], [])
+            self.assertIsNone(s1_assets["characterId"])
+            self.assertIsNone(s1_assets["characterAsset"])
+
+            # Scene 2: legacy scene -> no visibleActorAssets key, legacy characterId intact
+            s2_assets = props["timeline"][2]["assets"]
+            self.assertNotIn("visibleActorAssets", s2_assets)
+            self.assertEqual(s2_assets["characterId"], "kiko")
+
 
 if __name__ == "__main__":
     unittest.main()
