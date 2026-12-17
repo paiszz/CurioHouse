@@ -85,7 +85,8 @@ export type Hybrid25DSpeakerResolutionReason =
   | "ambiguous_speaker"
   | "conflicting_speakers"
   | "unverified_segment"
-  | "no_active_word";
+  | "no_active_word"
+  | "speaker_not_in_cast";
 
 /**
  * Verified speaker attribution segment in composition time (`seconds`).

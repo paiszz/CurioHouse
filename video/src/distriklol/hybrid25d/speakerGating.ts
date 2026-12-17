@@ -159,7 +159,8 @@ export type ResolvedSpeakerDecision = {
  */
 export function resolveVerifiedSpeakerAtSeconds(
   speakerTimeline: readonly Hybrid25DSpeakerSegment[] | null | undefined,
-  currentSec: number
+  currentSec: number,
+  audioDurationSec?: number
 ): ResolvedSpeakerDecision {
   if (!Array.isArray(speakerTimeline) || speakerTimeline.length === 0) {
     return {
@@ -175,7 +176,16 @@ export function resolveVerifiedSpeakerAtSeconds(
       ? currentSec
       : 0;
 
-  const validSegments = speakerTimeline.filter(isValidSpeakerSegment);
+  const hasAudioBound =
+    typeof audioDurationSec === "number" &&
+    Number.isFinite(audioDurationSec) &&
+    audioDurationSec > 0;
+
+  const validSegments = speakerTimeline.filter(
+    (seg) =>
+      isValidSpeakerSegment(seg) &&
+      (!hasAudioBound || seg.endSec <= audioDurationSec + VISEME_EPSILON_SEC)
+  );
   if (validSegments.length === 0) {
     return {
       activeSpeaker: "none",
@@ -383,18 +393,32 @@ export function evaluateHybrid25DSpeakerGating(params: {
   currentSec: number;
   words: readonly RenderWordTimestamp[];
   speakerTimeline: readonly Hybrid25DSpeakerSegment[] | null | undefined;
+  audioDurationSec?: number;
+  visibleActors?: Readonly<Record<Hybrid25DActorId, boolean>>;
 }): SpeakerGatingEvaluationResult {
   const decision = resolveVerifiedSpeakerAtSeconds(
     params.speakerTimeline,
-    params.currentSec
+    params.currentSec,
+    params.audioDurationSec
   );
 
-  const verifiedSpeakerActor: Hybrid25DActorId | null =
+  const rawVerifiedSpeakerActor: Hybrid25DActorId | null =
     decision.activeSpeaker === "kiko" ||
     decision.activeSpeaker === "pak_kumis" ||
     decision.activeSpeaker === "bara"
       ? decision.activeSpeaker
       : null;
+
+  // Fail-closed cast gate: a verified speaker NOT present in the active scene's
+  // visibleActors cast MUST NOT activate visemes or become activeSpeaker.
+  const speakerBlockedByCast =
+    rawVerifiedSpeakerActor !== null &&
+    params.visibleActors !== undefined &&
+    !params.visibleActors[rawVerifiedSpeakerActor];
+
+  const verifiedSpeakerActor: Hybrid25DActorId | null = speakerBlockedByCast
+    ? null
+    : rawVerifiedSpeakerActor;
 
   let anyActorActivelySpeaking = false;
   const result = {} as Record<Hybrid25DActorId, EvaluatedActorGating>;
@@ -500,8 +524,9 @@ export function evaluateHybrid25DSpeakerGating(params: {
   // If a verified speaker segment exists at currentSec, but no active word timestamp
   // covers this frame (gap between words), report activeSpeaker = "none" / "no_active_word"
   // so speaker state and actor isSpeaking stay 100% consistent.
-  const effectiveReason: Hybrid25DSpeakerResolutionReason =
-    verifiedSpeakerActor !== null && !anyActorActivelySpeaking
+  const effectiveReason: Hybrid25DSpeakerResolutionReason = speakerBlockedByCast
+    ? "speaker_not_in_cast"
+    : verifiedSpeakerActor !== null && !anyActorActivelySpeaking
       ? "no_active_word"
       : decision.reason;
 

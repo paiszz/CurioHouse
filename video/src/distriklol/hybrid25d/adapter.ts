@@ -197,36 +197,69 @@ function cloneSubtitleLine(line: SubtitleLine | null): SubtitleLine | null {
   };
 }
 
+function parseExplicitActorCast(
+  rawList: readonly unknown[]
+): Record<Hybrid25DActorId, boolean> {
+  const allowed = new Set<Hybrid25DActorId>();
+  for (const id of rawList) {
+    if (id === "kiko" || id === "pak_kumis" || id === "bara") {
+      allowed.add(id);
+    } else {
+      // Fail-closed: never silently drop invalid actor IDs or fall back to Kiko
+      return { kiko: false, pak_kumis: false, bara: false };
+    }
+  }
+  return {
+    kiko: allowed.has("kiko"),
+    pak_kumis: allowed.has("pak_kumis"),
+    bara: allowed.has("bara"),
+  };
+}
+
 /**
  * Resolves scene-level actor visibility decoupled from per-frame word/speaker activity:
- * 1. Explicit `options.visibleActors` (array, including `[]`) -> strictly honors the declared
- *    scene cast without adding other actors or silently falling back to ensemble/solo Kiko.
- * 2. Verified `options.speakerTimeline` (when `visibleActors` is omitted/null) -> shows ONLY
- *    the unique verified canonical actors (`kiko | pak_kumis | bara`) actually present in
- *    `speakerTimeline` (ignoring `narrator`, `unknown`, `ambiguous`, and `verified: false`).
- * 3. Safe default -> solo `kiko` visible (in `REST` if no active verified speaker).
+ * 1. Explicit `options.visibleActors` (array, including `[]`) -> strictly honors the override
+ *    without adding other actors or silently falling back to ensemble/solo Kiko.
+ * 2. Active scene `activeScene.visibleActors` from Production `RenderProps.timeline[i]`
+ *    (array, including `[]`) -> strictly honors the per-scene cast.
+ * 3. Verified `effectiveSpeakerTimeline` (when neither explicit override nor scene cast is
+ *    provided) -> shows ONLY the unique verified canonical actors (`kiko | pak_kumis | bara`)
+ *    within valid audio bounds (ignoring `narrator`, `unknown`, `ambiguous`, `verified: false`).
+ * 4. Safe legacy default -> solo `kiko` visible (in `REST` if no active verified speaker).
  */
-function resolveSceneActorVisibility(
-  options?: Hybrid25DFrameOptions
-): Record<Hybrid25DActorId, boolean> {
-  if (Array.isArray(options?.visibleActors)) {
-    const allowed = new Set<Hybrid25DActorId>();
-    for (const id of options.visibleActors) {
-      if (id === "kiko" || id === "pak_kumis" || id === "bara") {
-        allowed.add(id);
-      }
-    }
-    return {
-      kiko: allowed.has("kiko"),
-      pak_kumis: allowed.has("pak_kumis"),
-      bara: allowed.has("bara"),
-    };
+function resolveSceneActorVisibility(params: {
+  options?: Hybrid25DFrameOptions;
+  activeSceneVisibleActors?: readonly unknown[] | null;
+  effectiveSpeakerTimeline?: Hybrid25DFrameOptions["speakerTimeline"];
+  audioDurationSec?: number;
+}): Record<Hybrid25DActorId, boolean> {
+  if (Array.isArray(params.options?.visibleActors)) {
+    return parseExplicitActorCast(params.options.visibleActors);
   }
 
-  if (Array.isArray(options?.speakerTimeline)) {
+  if (Array.isArray(params.activeSceneVisibleActors)) {
+    return parseExplicitActorCast(params.activeSceneVisibleActors);
+  }
+
+  if (Array.isArray(params.effectiveSpeakerTimeline)) {
+    const hasAudioBound =
+      typeof params.audioDurationSec === "number" &&
+      Number.isFinite(params.audioDurationSec) &&
+      params.audioDurationSec > 0;
     const verifiedActors = new Set<Hybrid25DActorId>();
-    for (const seg of options.speakerTimeline) {
+    for (const seg of params.effectiveSpeakerTimeline) {
       if (!seg || typeof seg !== "object" || seg.verified === false) {
+        continue;
+      }
+      if (
+        typeof seg.startSec !== "number" ||
+        !Number.isFinite(seg.startSec) ||
+        seg.startSec < 0 ||
+        typeof seg.endSec !== "number" ||
+        !Number.isFinite(seg.endSec) ||
+        seg.endSec <= seg.startSec ||
+        (hasAudioBound && seg.endSec > (params.audioDurationSec as number) + 0.001)
+      ) {
         continue;
       }
       const classified = classifySpeakerLabel(seg.speaker);
@@ -342,14 +375,22 @@ export function buildHybrid25DFrameState(
   const envResolution = resolveHybrid25DEnvironment(locationMatch.environmentId);
   const envConfig = envResolution.config;
 
+  const stagedPakKumisAccessory =
+    activeScene?.assets?.visibleActorAssets?.find(
+      (entry) => entry.actorId === "pak_kumis"
+    )?.accessoryId ?? null;
+
   const rawVerifiedAccessory =
     options?.pakKumisAccessoryVariant !== undefined
       ? options.pakKumisAccessoryVariant
-      : activeScene?.assets?.characterId === "pak_kumis" &&
-          typeof activeScene.assets.accessoryId === "string" &&
-          activeScene.assets.accessoryId.trim().length > 0
-        ? activeScene.assets.accessoryId
-        : null;
+      : typeof stagedPakKumisAccessory === "string" &&
+          stagedPakKumisAccessory.trim().length > 0
+        ? stagedPakKumisAccessory
+        : activeScene?.assets?.characterId === "pak_kumis" &&
+            typeof activeScene.assets.accessoryId === "string" &&
+            activeScene.assets.accessoryId.trim().length > 0
+          ? activeScene.assets.accessoryId
+          : null;
   const pakKumisVariantRes = resolvePakKumisAccessoryVariant(rawVerifiedAccessory);
 
   const wordsArray = Array.isArray(safeProps.words) ? safeProps.words : [];
@@ -390,15 +431,27 @@ export function buildHybrid25DFrameState(
 
   const audioFileName = extractSafeAudioFileName(safeProps.audio?.localPath);
 
+  const effectiveSpeakerTimeline =
+    options?.speakerTimeline !== undefined
+      ? options.speakerTimeline
+      : safeProps.speakerTimeline;
+
+  const actorVisibility = resolveSceneActorVisibility({
+    options,
+    activeSceneVisibleActors: activeScene?.visibleActors,
+    effectiveSpeakerTimeline,
+    audioDurationSec: durationSec,
+  });
+
   const speakerEval = evaluateHybrid25DSpeakerGating({
     frame: safeFrame,
     fps,
     currentSec,
     words: wordsArray,
-    speakerTimeline: options?.speakerTimeline,
+    speakerTimeline: effectiveSpeakerTimeline,
+    audioDurationSec: durationSec,
+    visibleActors: actorVisibility,
   });
-
-  const actorVisibility = resolveSceneActorVisibility(options);
 
   const actorCameraAnchors = HYBRID25D_ACTOR_IDS.map((actorId) => ({
     actorId,

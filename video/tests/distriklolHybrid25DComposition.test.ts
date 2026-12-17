@@ -847,3 +847,190 @@ test("3.6G Stage 2B-Fix.1 [Tests 1-14]: safe actor visibility fallback priority 
     }
   }
 });
+
+test("3.6I-C [Tests 1-12]: RenderProps per-scene visibleActors, direct speakerTimeline, cast-gated visemes, and staged visibleActorAssets", () => {
+  const multiSceneProps = createGenericEpisodeProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 12, totalFrames: 360 },
+    audio: {
+      localPath: "ep_offline_mix.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 12,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 5,
+    },
+    words: [
+      { word: "Halo", offsetTicks: 2000000, durationTicks: 8000000, startSec: 0.2, endSec: 1.0, durationSec: 0.8 },
+      { word: "Portal", offsetTicks: 32000000, durationTicks: 8000000, startSec: 3.2, endSec: 4.0, durationSec: 0.8 },
+      { word: "Trio", offsetTicks: 62000000, durationTicks: 8000000, startSec: 6.2, endSec: 7.0, durationSec: 0.8 },
+      { word: "Kosong", offsetTicks: 92000000, durationTicks: 8000000, startSec: 9.2, endSec: 10.0, durationSec: 0.8 },
+    ],
+    timeline: [
+      // Scene 0 (0..3s): Solo Kiko
+      {
+        sceneIndex: 0, startSec: 0, endSec: 3, durationSec: 3, originalDurationSec: 3,
+        timeRange: "00:00-00:03", location: "Pos Satpam", character: "Kiko",
+        expressionOrPose: "datar", camera: "medium_shot", highlightText: "HALO",
+        visibleActors: ["kiko"],
+      },
+      // Scene 1 (3..6s): Duo Kiko + Pak Kumis
+      {
+        sceneIndex: 1, startSec: 3, endSec: 6, durationSec: 3, originalDurationSec: 3,
+        timeRange: "00:03-00:06", location: "Pos Satpam", character: "Pak Kumis",
+        expressionOrPose: "satpam", camera: "medium_shot", highlightText: "PORTAL",
+        visibleActors: ["kiko", "pak_kumis"],
+      },
+      // Scene 2 (6..9s): Trio Kiko + Pak Kumis + Bara with staged visibleActorAssets accessory
+      {
+        sceneIndex: 2, startSec: 6, endSec: 9, durationSec: 3, originalDurationSec: 3,
+        timeRange: "00:06-00:09", location: "Pos Satpam", character: "Kiko",
+        expressionOrPose: "datar", camera: "wide_shot", highlightText: "TRIO",
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+        assets: {
+          characterId: "kiko",
+          characterName: "Kiko",
+          variantId: "datar",
+          characterAsset: { assetId: "datar", publicPath: "assets/distriklol/characters/kiko/datar.svg", format: "svg", width: 512, height: 768, hasAlpha: true },
+          accessoryId: null,
+          accessoryAsset: null,
+          usedCharacterFallback: false,
+          usedVariantFallback: false,
+          fallbackReasons: [],
+          visibleActorAssets: [
+            {
+              actorId: "kiko", characterId: "kiko", characterName: "Kiko", variantId: "datar",
+              characterAsset: { assetId: "datar", publicPath: "assets/distriklol/characters/kiko/datar.svg", format: "svg", width: 512, height: 768, hasAlpha: true },
+              accessoryId: null, accessoryAsset: null, usedVariantFallback: false, fallbackReasons: [],
+            },
+            {
+              actorId: "pak_kumis", characterId: "pak_kumis", characterName: "Pak Kumis", variantId: "base",
+              characterAsset: { assetId: "base", publicPath: "assets/distriklol/characters/pak_kumis/base.svg", format: "svg", width: 512, height: 768, hasAlpha: true },
+              accessoryId: "satpam",
+              accessoryAsset: { assetId: "satpam", publicPath: "assets/distriklol/characters/pak_kumis/satpam.svg", format: "svg", width: 512, height: 768, hasAlpha: true },
+              usedVariantFallback: false, fallbackReasons: [],
+            },
+            {
+              actorId: "bara", characterId: "bara", characterName: "Bara", variantId: "santai",
+              characterAsset: { assetId: "santai", publicPath: "assets/distriklol/characters/bara/santai.svg", format: "svg", width: 512, height: 768, hasAlpha: true },
+              accessoryId: null, accessoryAsset: null, usedVariantFallback: false, fallbackReasons: [],
+            },
+          ],
+        },
+      },
+      // Scene 3 (9..12s): Explicit empty visibleActors: []
+      {
+        sceneIndex: 3, startSec: 9, endSec: 12, durationSec: 3, originalDurationSec: 3,
+        timeRange: "00:09-00:12", location: "Pos Satpam", character: "Kiko",
+        expressionOrPose: "datar", camera: "wide_shot", highlightText: "KOSONG",
+        visibleActors: [],
+      },
+    ],
+    speakerTimeline: [
+      { speaker: "kiko", startSec: 0.1, endSec: 2.5, verified: true },
+      { speaker: "pak_kumis", startSec: 3.1, endSec: 5.5, verified: true },
+      // Verified speaker Kiko during Scene 3 where visibleActors is [] -> MUST be blocked by cast!
+      { speaker: "kiko", startSec: 9.1, endSec: 11.0, verified: true },
+    ],
+  });
+
+  // 1. Scene 0 (solo Kiko) + verified Kiko in cast -> Kiko visible & speaking
+  const s0 = renderCompositionForTest({ props: multiSceneProps, frame: 15 }); // 0.5s
+  assert.deepEqual(
+    [s0.sceneProps?.kiko.visible, s0.sceneProps?.pakKumis.visible, s0.sceneProps?.bara.visible],
+    [true, false, false]
+  );
+  assert.equal(s0.frameState?.speaker.activeSpeaker, "kiko");
+  assert.notEqual(s0.frameState?.actors.kiko.face.viseme, "REST");
+
+  // 2. Scene 1 (duo Kiko + Pak Kumis) + verified Pak Kumis in cast -> both visible, Pak Kumis speaking
+  const s1 = renderCompositionForTest({ props: multiSceneProps, frame: 105 }); // 3.5s
+  assert.deepEqual(
+    [s1.sceneProps?.kiko.visible, s1.sceneProps?.pakKumis.visible, s1.sceneProps?.bara.visible],
+    [true, true, false]
+  );
+  assert.equal(s1.frameState?.speaker.activeSpeaker, "pak_kumis");
+  assert.notEqual(s1.frameState?.actors.pak_kumis.face.viseme, "REST");
+  assert.equal(s1.frameState?.actors.kiko.face.viseme, "REST");
+
+  // 3. Scene 2 (trio + no active speaker segment at 6.5s) -> all 3 visible, Pak Kumis satpam accessory from visibleActorAssets, all REST
+  const s2 = renderCompositionForTest({ props: multiSceneProps, frame: 195 }); // 6.5s
+  assert.deepEqual(
+    [s2.sceneProps?.kiko.visible, s2.sceneProps?.pakKumis.visible, s2.sceneProps?.bara.visible],
+    [true, true, true]
+  );
+  assert.equal(s2.frameState?.actors.pak_kumis.accessoryVariant, "satpam");
+  assert.equal(s2.frameState?.speaker.activeSpeaker, "none");
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(s2.frameState?.actors[id].face.viseme, "REST");
+  }
+
+  // 4 & 7. Scene 3 (visibleActors: []) + verified Kiko NOT in cast -> zero actors visible & speaker blocked fail-closed
+  const s3 = renderCompositionForTest({ props: multiSceneProps, frame: 285 }); // 9.5s
+  assert.deepEqual(
+    [s3.sceneProps?.kiko.visible, s3.sceneProps?.pakKumis.visible, s3.sceneProps?.bara.visible],
+    [false, false, false]
+  );
+  assert.equal(s3.frameState?.speaker.activeSpeaker, "none");
+  assert.equal(s3.frameState?.speaker.resolutionReason, "speaker_not_in_cast");
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(s3.frameState?.actors[id].face.viseme, "REST");
+  }
+
+  // 6. Verified Pak Kumis NOT in solo Kiko cast (Scene 0) -> blocked by cast!
+  const outOfCastProps = createGenericEpisodeProps({
+    timeline: [
+      {
+        sceneIndex: 0, startSec: 0, endSec: 3, durationSec: 3, originalDurationSec: 3,
+        timeRange: "00:00-00:03", location: "Pos Satpam", character: "Kiko",
+        expressionOrPose: "datar", camera: "medium_shot", highlightText: "SOLO",
+        visibleActors: ["kiko"],
+      },
+    ],
+    speakerTimeline: [{ speaker: "pak_kumis", startSec: 0.1, endSec: 2.5, verified: true }],
+  });
+  const blockedRes = renderCompositionForTest({ props: outOfCastProps, frame: 15 });
+  assert.equal(blockedRes.sceneProps?.kiko.visible, true);
+  assert.equal(blockedRes.sceneProps?.pakKumis.visible, false);
+  assert.equal(blockedRes.frameState?.speaker.activeSpeaker, "none");
+  assert.equal(blockedRes.frameState?.speaker.resolutionReason, "speaker_not_in_cast");
+  assert.equal(blockedRes.frameState?.actors.pak_kumis.face.viseme, "REST");
+
+  // 8. Explicit options.visibleActors override takes priority over activeScene.visibleActors
+  const overrideRes = renderCompositionForTest({
+    props: { ...outOfCastProps, visibleActors: ["kiko", "pak_kumis"] },
+    frame: 15,
+  });
+  assert.equal(overrideRes.sceneProps?.kiko.visible, true);
+  assert.equal(overrideRes.sceneProps?.pakKumis.visible, true);
+  assert.equal(overrideRes.frameState?.speaker.activeSpeaker, "pak_kumis");
+  assert.notEqual(overrideRes.frameState?.actors.pak_kumis.face.viseme, "REST");
+
+  // 9-12. Unverified, unknown, overlapping, and out-of-audio-duration segments -> all fail-closed REST
+  for (const badTl of [
+    [{ speaker: "kiko", startSec: 0.1, endSec: 2.5, verified: false }],
+    [{ speaker: "unknown_npc", startSec: 0.1, endSec: 2.5, verified: true }],
+    [
+      { speaker: "kiko", startSec: 0.1, endSec: 2.0, verified: true },
+      { speaker: "pak_kumis", startSec: 0.2, endSec: 2.5, verified: true },
+    ],
+    [{ speaker: "kiko", startSec: 0.1, endSec: 99.0, verified: true }],
+  ]) {
+    const res = renderCompositionForTest({
+      props: createGenericEpisodeProps({
+        timeline: [
+          {
+            sceneIndex: 0, startSec: 0, endSec: 3, durationSec: 3, originalDurationSec: 3,
+            timeRange: "00:00-00:03", location: "Pos Satpam", character: "Kiko",
+            expressionOrPose: "datar", camera: "medium_shot", highlightText: "BAD",
+            visibleActors: ["kiko", "pak_kumis"],
+          },
+        ],
+        speakerTimeline: badTl,
+      }),
+      frame: 15,
+    });
+    assert.equal(res.frameState?.speaker.activeSpeaker, "none");
+    for (const id of HYBRID25D_ACTOR_IDS) {
+      assert.equal(res.frameState?.actors[id].face.viseme, "REST");
+    }
+  }
+});
