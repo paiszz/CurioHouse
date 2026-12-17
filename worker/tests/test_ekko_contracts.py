@@ -25,13 +25,16 @@ from worker.src.ekko.contracts import (
     DEFAULT_VIDEO_HEIGHT,
     DEFAULT_VIDEO_WIDTH,
     NormalizedSceneTimelineItem,
+    SpeakerTimelineSegment,
     StoryboardScene,
     _sanitize_camera_plan,
     build_render_props,
+    normalize_distriklol_actor_id,
     normalize_scene_timeline,
     parse_canonical_storage_uri,
     serialize_render_props,
     validate_episode_render_input,
+    validate_speaker_timeline,
     validate_storyboard,
     validate_timestamps_document,
     write_render_props_json,
@@ -1339,6 +1342,258 @@ class EkkoContractsTests(unittest.TestCase):
         mutated = ep_input.storyboard[0].to_dict()
         mutated["cameraPlan"]["preset"] = "static"
         self.assertEqual(ep_input.storyboard[0].camera_plan["preset"], "snap_zoom_in")  # type: ignore[index]
+
+    def test_16_visible_actors_contract_and_isolation(self) -> None:
+        # 1. Solo, duo, trio, aliases, deduplication (order preserved), explicit [], and omitted
+        raw_sb = [
+            {
+                "timeRange": "00:00-00:02",
+                "durationSec": 2,
+                "location": "Pos Satpam",
+                "character": "Kiko",
+                "expressionOrPose": "Datar",
+                "camera": "Medium Shot",
+                "highlightText": "SOLO",
+                "visibleActors": ["Kiko"],
+            },
+            {
+                "timeRange": "00:02-00:04",
+                "durationSec": 2,
+                "location": "Pos Satpam",
+                "character": "Pak Kumis",
+                "expressionOrPose": "Tegas",
+                "camera": "Medium Shot",
+                "highlightText": "DUO",
+                "visibleActors": ["Pak Kumis", "Kiko", "pak-kumis", "kiko"],
+            },
+            {
+                "timeRange": "00:04-00:06",
+                "durationSec": 2,
+                "location": "Pos Satpam",
+                "character": "Bara",
+                "expressionOrPose": "Santai",
+                "camera": "Wide Shot",
+                "highlightText": "TRIO",
+                "visibleActors": ["kiko", "pakkumis", "BARA"],
+            },
+            {
+                "timeRange": "00:06-00:08",
+                "durationSec": 2,
+                "location": "Pos Satpam",
+                "character": "Kiko",
+                "expressionOrPose": "Datar",
+                "camera": "Wide Shot",
+                "highlightText": "EMPTY",
+                "visibleActors": [],
+            },
+            {
+                "timeRange": "00:08-00:10",
+                "durationSec": 2,
+                "location": "Pos Satpam",
+                "character": "Kiko",
+                "expressionOrPose": "Datar",
+                "camera": "Static",
+                "highlightText": "OMITTED",
+            },
+        ]
+        scenes = validate_storyboard(raw_sb, channel_slug="distriklol")
+        self.assertEqual(scenes[0].visible_actors, ("kiko",))
+        self.assertEqual(scenes[1].visible_actors, ("pak_kumis", "kiko"))
+        self.assertEqual(scenes[2].visible_actors, ("kiko", "pak_kumis", "bara"))
+        self.assertEqual(scenes[3].visible_actors, ())
+        self.assertIsNone(scenes[4].visible_actors)
+
+        # Propagates cleanly through normalize_scene_timeline & build_render_props
+        audio_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{EPISODE_ID}/audio/final_audio.mp3"
+        ep_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="distriklol",
+            episode_number=9,
+            status="rendering",
+            audio_url=audio_uri,
+            storyboard_json=raw_sb,
+        )
+        timeline = normalize_scene_timeline(ep_input.storyboard, 10.0)
+        ts_doc = validate_timestamps_document(
+            _sample_timestamps_doc(),
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            props = build_render_props(
+                episode_input=ep_input,
+                normalized_timeline=timeline,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=ts_doc,
+            )
+        self.assertEqual(props["schemaVersion"], 1)
+        self.assertEqual(props["timeline"][0]["visibleActors"], ["kiko"])
+        self.assertEqual(props["timeline"][1]["visibleActors"], ["pak_kumis", "kiko"])
+        self.assertEqual(props["timeline"][2]["visibleActors"], ["kiko", "pak_kumis", "bara"])
+        self.assertEqual(props["timeline"][3]["visibleActors"], [])
+        self.assertNotIn("visibleActors", props["timeline"][4])
+        self.assertNotIn("visibleActors", props["storyboard"][4])
+
+        # 2. Unknown / narrator / malformed visibleActors MUST raise PermanentJobError
+        for bad_val in (["narrator"], ["unknown_npc"], ["kiko", "sang arsiparis"], "kiko", [123]):
+            bad_sb = copy.deepcopy(_sample_storyboard())
+            bad_sb[0]["visibleActors"] = bad_val
+            with self.assertRaises(PermanentJobError):
+                validate_storyboard(bad_sb, channel_slug="distriklol")
+
+        # 3. LunaVault isolation: never receives or emits visibleActors
+        luna_sb = copy.deepcopy(_sample_storyboard())
+        luna_sb[0]["visibleActors"] = ["kiko", "pak_kumis"]
+        luna_scenes = validate_storyboard(luna_sb, channel_slug="lunavault")
+        self.assertTrue(all(s.visible_actors is None for s in luna_scenes))
+        self.assertTrue(all("visibleActors" not in s.to_dict() for s in luna_scenes))
+
+    def test_17_speaker_timeline_contract_validation(self) -> None:
+        # 1. Valid verified=True and explicit verified=False segments
+        valid_segs = validate_speaker_timeline(
+            [
+                {"speaker": "Pak Kumis", "startSec": 0.1, "endSec": 4.75, "verified": True},
+                {"speaker": "kiko", "startSec": 5.0, "endSec": 8.5, "verified": False},
+            ],
+            audio_duration_sec=10.0,
+            channel_slug="distriklol",
+        )
+        assert valid_segs is not None
+        self.assertEqual(len(valid_segs), 2)
+        self.assertEqual(valid_segs[0], SpeakerTimelineSegment("pak_kumis", 0.1, 4.75, True))
+        self.assertEqual(valid_segs[1], SpeakerTimelineSegment("kiko", 5.0, 8.5, False))
+
+        # 2. Narrator & unknown speakers NEVER map to Kiko -> rejected with PermanentJobError
+        self.assertIsNone(normalize_distriklol_actor_id("narrator"))
+        self.assertIsNone(normalize_distriklol_actor_id("narator"))
+        self.assertIsNone(normalize_distriklol_actor_id("unknown"))
+        for bad_speaker in ("narrator", "narator", "voiceover", "unknown", "kiko dan bara", ""):
+            with self.assertRaises(PermanentJobError):
+                validate_speaker_timeline(
+                    [{"speaker": bad_speaker, "startSec": 0.0, "endSec": 2.0, "verified": True}],
+                    audio_duration_sec=10.0,
+                    channel_slug="distriklol",
+                )
+
+        # 3. Missing or non-bool verified MUST be rejected
+        for bad_verified in (None, "true", 1, 0):
+            with self.assertRaises(PermanentJobError):
+                validate_speaker_timeline(
+                    [{"speaker": "kiko", "startSec": 0.0, "endSec": 2.0, "verified": bad_verified}],
+                    audio_duration_sec=10.0,
+                    channel_slug="distriklol",
+                )
+
+        # 4. Invalid timestamps: NaN, Infinity, negative, zero duration, end < start, exceeding audio
+        bad_time_cases = [
+            (math.nan, 2.0),
+            (0.0, math.inf),
+            (-0.1, 2.0),
+            (2.0, 2.0),
+            (3.0, 2.0),
+            (1.0, 10.5),
+            (True, 2.0),
+        ]
+        for s_sec, e_sec in bad_time_cases:
+            with self.assertRaises(PermanentJobError):
+                validate_speaker_timeline(
+                    [{"speaker": "kiko", "startSec": s_sec, "endSec": e_sec, "verified": True}],
+                    audio_duration_sec=10.0,
+                    channel_slug="distriklol",
+                )
+
+        # 5. LunaVault isolation: speakerTimeline is never emitted for LunaVault
+        self.assertIsNone(
+            validate_speaker_timeline(
+                [{"speaker": "kiko", "startSec": 0.0, "endSec": 2.0, "verified": True}],
+                audio_duration_sec=10.0,
+                channel_slug="lunavault",
+            )
+        )
+
+    def test_18_build_render_props_speaker_timeline_and_legacy_compat(self) -> None:
+        distrik_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{EPISODE_ID}/audio/final_audio.mp3"
+        ep_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="distriklol",
+            episode_number=10,
+            status="rendering",
+            audio_url=distrik_uri,
+            storyboard_json=_sample_storyboard(),
+        )
+        timeline = normalize_scene_timeline(ep_input.storyboard, 10.0)
+        ts_doc = validate_timestamps_document(
+            _sample_timestamps_doc(),
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            # Without speaker_timeline -> omitted (legacy compat)
+            legacy_props = build_render_props(
+                episode_input=ep_input,
+                normalized_timeline=timeline,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=ts_doc,
+            )
+            self.assertNotIn("speakerTimeline", legacy_props)
+
+            # With verified speaker_timeline -> emitted cleanly
+            with_spk = build_render_props(
+                episode_input=ep_input,
+                normalized_timeline=timeline,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=ts_doc,
+                speaker_timeline=[
+                    SpeakerTimelineSegment("pak_kumis", 0.1, 4.7, True),
+                    SpeakerTimelineSegment("kiko", 5.0, 9.0, False),
+                ],
+            )
+            self.assertEqual(
+                with_spk["speakerTimeline"],
+                [
+                    {"speaker": "pak_kumis", "startSec": 0.1, "endSec": 4.7, "verified": True},
+                    {"speaker": "kiko", "startSec": 5.0, "endSec": 9.0, "verified": False},
+                ],
+            )
+
+        # LunaVault build_render_props never emits speakerTimeline even if passed
+        luna_uri = f"storage://{DEFAULT_STORAGE_BUCKET}/lunavault/{EPISODE_ID}/audio/final_audio.mp3"
+        luna_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="lunavault",
+            episode_number=11,
+            status="rendering",
+            audio_url=luna_uri,
+            storyboard_json=_sample_storyboard(),
+        )
+        luna_tl = normalize_scene_timeline(luna_input.storyboard, 10.0)
+        luna_ts = validate_timestamps_document(
+            _sample_timestamps_doc(channel_slug="lunavault"),
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="lunavault",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            luna_props = build_render_props(
+                episode_input=luna_input,
+                normalized_timeline=luna_tl,
+                final_audio_local_path=Path(tmp) / "final_audio.mp3",
+                timestamps_local_path=Path(tmp) / "timestamps.json",
+                audio_duration_sec=10.0,
+                timestamps=luna_ts,
+                speaker_timeline=[SpeakerTimelineSegment("kiko", 0.1, 2.0, True)],
+            )
+        self.assertNotIn("speakerTimeline", luna_props)
+        for s in luna_props["timeline"]:
+            self.assertNotIn("visibleActors", s)
 
 
 if __name__ == "__main__":

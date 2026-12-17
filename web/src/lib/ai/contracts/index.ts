@@ -22,6 +22,7 @@ export type {
   RohanInput,
   RohanOutput,
   RohanSceneItem,
+  RohanVisibleActorId,
   SerializedPlatformCaption,
   TifaHookOption,
   TifaInput,
@@ -42,6 +43,7 @@ export type {
 } from "@/lib/ai/contracts/validators";
 
 export {
+  normalizeDistriklolVisibleActorId,
   sanitizeRohanCameraPlan,
   toSerializedPlatformCaptions,
   validateChannelDna,

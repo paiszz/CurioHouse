@@ -52,7 +52,7 @@ import {
   type PakKumisAccessoryVariant,
 } from "./types";
 
-export type Hybrid25DCompositionProps = RenderProps & {
+export type Hybrid25DCompositionProps = Omit<RenderProps, "speakerTimeline"> & {
   /** Optional verified speaker attribution (never inferred from timeline/words). */
   speakerTimeline?: Hybrid25DFrameOptions["speakerTimeline"];
   /** Optional verified Pak Kumis accessory variant override. */
@@ -172,7 +172,7 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
 
   const state = useMemo(
     () =>
-      buildHybrid25DFrameState(props, frame, fps, {
+      buildHybrid25DFrameState(props as RenderProps | null | undefined, frame, fps, {
         speakerTimeline: props?.speakerTimeline,
         pakKumisAccessoryVariant: props?.pakKumisAccessoryVariant,
         visibleActors: props?.visibleActors,

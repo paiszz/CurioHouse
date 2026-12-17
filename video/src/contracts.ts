@@ -9,6 +9,25 @@ import type { DistriklolCameraPlan } from "./distriklol/camera/types";
 
 export type ChannelSlug = "distriklol" | "lunavault";
 
+/**
+ * Canonical Distriklol visual cast / speaker actor IDs synchronized across
+ * `web/`, `worker/src/ekko/contracts.py`, and `video/src/contracts.ts`.
+ */
+export type DistriklolVisibleActorId = "kiko" | "pak_kumis" | "bara";
+
+export const DISTRIKLOL_VISIBLE_ACTOR_IDS: readonly DistriklolVisibleActorId[] = [
+  "kiko",
+  "pak_kumis",
+  "bara",
+] as const;
+
+export type RenderSpeakerSegment = {
+  speaker: DistriklolVisibleActorId;
+  startSec: number;
+  endSec: number;
+  verified: boolean;
+};
+
 export type RenderEpisodeMetadata = {
   id: string;
   channelSlug: ChannelSlug;
@@ -42,6 +61,7 @@ export type RenderStoryboardScene = {
   camera: string;
   highlightText: string;
   cameraPlan?: DistriklolCameraPlan;
+  visibleActors?: DistriklolVisibleActorId[];
 };
 
 export type RenderAssetFormat = "svg" | "png";
@@ -87,6 +107,7 @@ export type RenderTimelineScene = {
   highlightText: string;
   assets?: RenderSceneAssets;
   cameraPlan?: DistriklolCameraPlan;
+  visibleActors?: DistriklolVisibleActorId[];
 };
 
 export type RenderWordTimestamp = {
@@ -107,6 +128,7 @@ export type RenderProps = {
   timeline: RenderTimelineScene[];
   words: RenderWordTimestamp[];
   assets?: RenderAssetsManifest;
+  speakerTimeline?: RenderSpeakerSegment[];
 };
 
 export const DEFAULT_COMPOSITION_WIDTH = 1080;
@@ -118,6 +140,76 @@ const SAFE_AUDIO_BASENAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(mp3|wav|m
 const SAFE_ASSET_SEGMENT_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_ASSET_EXT_REGEX = /\.(svg|png)$/i;
 const DRIVE_LETTER_REGEX = /^[A-Za-z]:/;
+const DISTRIKLOL_ACTOR_ALIASES: Readonly<Record<string, DistriklolVisibleActorId>> = {
+  kiko: "kiko",
+  "pak kumis": "pak_kumis",
+  pakkumis: "pak_kumis",
+  bara: "bara",
+};
+
+/**
+ * Deterministically normalizes a Distriklol actor ID using a strict allowlist.
+ * Returns `null` for narrator, unknown, compound, empty, or non-string inputs.
+ */
+export function normalizeDistriklolActorId(
+  raw: unknown
+): DistriklolVisibleActorId | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  if (!normalized) {
+    return null;
+  }
+  return DISTRIKLOL_ACTOR_ALIASES[normalized] ?? null;
+}
+
+/**
+ * Strict contract guard for verified speaker segments in `RenderProps.speakerTimeline`.
+ * Returns `true` ONLY when `verified === true`, `speaker` is a canonical actor ID,
+ * and `0 <= startSec < endSec` (and `endSec <= audioDurationSec` when provided).
+ */
+export function isValidVerifiedSpeakerSegment(
+  seg: unknown,
+  audioDurationSec?: number
+): seg is RenderSpeakerSegment & { verified: true } {
+  if (!seg || typeof seg !== "object" || Array.isArray(seg)) {
+    return false;
+  }
+  const record = seg as Record<string, unknown>;
+  if (record.verified !== true) {
+    return false;
+  }
+  const canonical = normalizeDistriklolActorId(record.speaker);
+  if (canonical === null || record.speaker !== canonical) {
+    return false;
+  }
+  if (
+    typeof record.startSec !== "number" ||
+    !Number.isFinite(record.startSec) ||
+    record.startSec < 0
+  ) {
+    return false;
+  }
+  if (
+    typeof record.endSec !== "number" ||
+    !Number.isFinite(record.endSec) ||
+    record.endSec <= record.startSec
+  ) {
+    return false;
+  }
+  if (
+    audioDurationSec !== undefined &&
+    (!Number.isFinite(audioDurationSec) || record.endSec > audioDurationSec)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Safely extracts an audio filename from `audio.localPath` for use with Remotion `staticFile()`.

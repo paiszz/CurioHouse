@@ -1047,6 +1047,106 @@ async function run() {
     }
   });
 
+  await test("24. Increment 3.6I-A: Rohan visibleActors contract (Distriklol allowlist, aliases, dedupe, [], invalid reject, LunaVault isolation)", async () => {
+    // 1. Prompt isolation: Distriklol mentions visibleActors; LunaVault does NOT
+    const distPrompt = contracts.buildRohanPrompt({
+      channelDna: DISTRIKLOL_DNA,
+      finalScript: "Kiko berdiri di depan pos satpam bersama Pak Kumis dan Bara.",
+      availableAssets: { characters: ["Kiko", "Bara", "Pak Kumis"] },
+    });
+    assert.match(distPrompt.systemPrompt, /visibleActors/);
+
+    const lunaPrompt = contracts.buildRohanPrompt({
+      channelDna: LUNAVAULT_DNA,
+      finalScript: "Berkas rahasia dibuka di ruang arsip gelap.",
+      availableAssets: { characters: ["Sang Arsiparis"] },
+    });
+    assert.doesNotMatch(lunaPrompt.systemPrompt, /visibleActors/);
+
+    const makeBaseScenes = () => [
+      {
+        timeRange: "00:00-00:02",
+        durationSec: 2,
+        location: "Pos Satpam",
+        character: "Kiko",
+        expressionOrPose: "Datar",
+        camera: "Medium Shot",
+        highlightText: "STOP",
+      },
+      {
+        timeRange: "00:02-00:04",
+        durationSec: 2,
+        location: "Pos Satpam",
+        character: "Pak Kumis",
+        expressionOrPose: "Tegas",
+        camera: "Medium Shot",
+        highlightText: "PORTAL",
+      },
+      {
+        timeRange: "00:04-00:06",
+        durationSec: 2,
+        location: "Pos Satpam",
+        character: "Bara",
+        expressionOrPose: "Santai",
+        camera: "Wide Shot",
+        highlightText: "GALON",
+      },
+    ];
+
+    // 2. Valid visibleActors with aliases, deduplication (order preserved), explicit [], and omitted field
+    const scenesValid = makeBaseScenes();
+    scenesValid[0].visibleActors = ["Pak Kumis", "Kiko", "pak-kumis", "BARA", "kiko"];
+    scenesValid[1].visibleActors = [];
+    // scenesValid[2] intentionally omits visibleActors (legacy backward compat)
+
+    const okRes = contracts.validateRohanOutput(
+      { scenes: scenesValid },
+      { allowedCharacters: ["Kiko", "Bara", "Pak Kumis"], channelSlug: "distriklol" }
+    );
+    assert.equal(okRes.valid, true);
+    assert.deepEqual(okRes.value.scenes[0].visibleActors, ["pak_kumis", "kiko", "bara"]);
+    assert.deepEqual(okRes.value.scenes[1].visibleActors, []);
+    assert.equal("visibleActors" in okRes.value.scenes[2], false);
+
+    // 3. Unknown / narrator / malformed visibleActors MUST fail validation (never silently fall back)
+    for (const badVisible of [
+      ["narrator"],
+      ["unknown_npc"],
+      ["kiko", "sang arsiparis"],
+      ["kiko dan pak kumis"],
+      [123],
+      "kiko",
+      null,
+    ]) {
+      const badScenes = makeBaseScenes();
+      badScenes[0].visibleActors = badVisible;
+      const badRes = contracts.validateRohanOutput(
+        { scenes: badScenes },
+        { allowedCharacters: ["Kiko", "Bara", "Pak Kumis"], channelSlug: "distriklol" }
+      );
+      assert.equal(
+        badRes.valid,
+        false,
+        `Expected invalid visibleActors to fail: ${JSON.stringify(badVisible)}`
+      );
+    }
+
+    // 4. LunaVault isolation: never emits visibleActors
+    const lunaScenes = makeBaseScenes().map((s) => ({
+      ...s,
+      character: "Sang Arsiparis",
+      visibleActors: ["kiko", "bara"],
+    }));
+    const lunaRes = contracts.validateRohanOutput(
+      { scenes: lunaScenes },
+      { allowedCharacters: ["Sang Arsiparis"], channelSlug: "lunavault" }
+    );
+    assert.equal(lunaRes.valid, true);
+    for (const s of lunaRes.value.scenes) {
+      assert.equal("visibleActors" in s, false);
+    }
+  });
+
   const passed = results.filter((r) => r.ok).length;
   console.log(`\nSUMMARY: ${passed}/${results.length} readiness & contract unit tests passed.`);
 }

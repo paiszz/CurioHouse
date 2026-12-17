@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   DEFAULT_COMPOSITION_FPS,
   DEFAULT_COMPOSITION_FRAMES,
+  isValidVerifiedSpeakerSegment,
+  normalizeDistriklolActorId,
   type RenderProps,
+  type RenderSpeakerSegment,
 } from "../src/contracts";
 import { buildHybrid25DFrameState } from "../src/distriklol/hybrid25d/adapter";
 import { HYBRID25D_ACTOR_IDS } from "../src/distriklol/hybrid25d/types";
@@ -399,4 +402,76 @@ test("3.6A [16-18]: determinism (deepEqual), zero input mutation, and finite num
   for (const f of [0, 30, 89, 90, 125, 180, 269, 270]) {
     assertAllNumbersFinite(buildHybrid25DFrameState(props, f, 30), `frame_${f}`);
   }
+});
+
+test("3.6I-A: RenderProps cross-layer contract (visibleActors, speakerTimeline, explicit verified, empty array, legacy compat)", () => {
+  // 1. Legacy RenderProps without visibleActors or speakerTimeline remains fully valid & readable
+  const legacyProps = createProductionRenderProps();
+  assert.equal(legacyProps.schemaVersion, 1);
+  assert.equal(legacyProps.speakerTimeline, undefined);
+  assert.equal(legacyProps.timeline[0].visibleActors, undefined);
+  const legacyState = buildHybrid25DFrameState(legacyProps, 15, 30);
+  assert.equal(legacyState.speaker.activeSpeaker, "none");
+
+  // 2. RenderProps with per-scene visibleActors (including explicit []) and top-level speakerTimeline
+  const verifiedSeg: RenderSpeakerSegment = {
+    speaker: "pak_kumis",
+    startSec: 0.1,
+    endSec: 2.8,
+    verified: true,
+  };
+  const unverifiedSeg: RenderSpeakerSegment = {
+    speaker: "kiko",
+    startSec: 3.0,
+    endSec: 5.5,
+    verified: false,
+  };
+  const extendedProps: RenderProps = {
+    ...legacyProps,
+    timeline: [
+      { ...legacyProps.timeline[0], visibleActors: ["kiko", "pak_kumis", "bara"] },
+      { ...legacyProps.timeline[1], visibleActors: [] },
+      legacyProps.timeline[2],
+    ],
+    speakerTimeline: [verifiedSeg, unverifiedSeg],
+  };
+  assert.deepEqual(extendedProps.timeline[0].visibleActors, ["kiko", "pak_kumis", "bara"]);
+  assert.deepEqual(extendedProps.timeline[1].visibleActors, []);
+  assert.equal(extendedProps.timeline[2].visibleActors, undefined);
+  assert.equal(extendedProps.speakerTimeline?.length, 2);
+
+  // 3. Contract guards: only verified === true with canonical speaker & valid finite bounds passes
+  assert.equal(isValidVerifiedSpeakerSegment(verifiedSeg, 9.0), true);
+  assert.equal(isValidVerifiedSpeakerSegment(unverifiedSeg, 9.0), false);
+  assert.equal(
+    isValidVerifiedSpeakerSegment({ speaker: "kiko", startSec: 0.1, endSec: 2.0 }, 9.0),
+    false
+  );
+  assert.equal(
+    isValidVerifiedSpeakerSegment({ speaker: "narrator", startSec: 0.1, endSec: 2.0, verified: true }, 9.0),
+    false
+  );
+  assert.equal(
+    isValidVerifiedSpeakerSegment({ speaker: "unknown_npc", startSec: 0.1, endSec: 2.0, verified: true }, 9.0),
+    false
+  );
+  assert.equal(
+    isValidVerifiedSpeakerSegment({ speaker: "kiko", startSec: Number.NaN, endSec: 2.0, verified: true }, 9.0),
+    false
+  );
+  assert.equal(
+    isValidVerifiedSpeakerSegment({ speaker: "kiko", startSec: 0.1, endSec: 9.5, verified: true }, 9.0),
+    false
+  );
+  assert.equal(normalizeDistriklolActorId("Pak Kumis"), "pak_kumis");
+  assert.equal(normalizeDistriklolActorId("narrator"), null);
+
+  // 4. Unverified or unknown speaker segments NEVER activate visemes in adapter
+  const unverifiedState = buildHybrid25DFrameState(extendedProps, 105, 30, {
+    speakerTimeline: extendedProps.speakerTimeline,
+  });
+  assert.equal(unverifiedState.speaker.activeSpeaker, "none");
+  assert.equal(unverifiedState.actors.kiko.face.viseme, "REST");
+  assert.equal(unverifiedState.actors.pak_kumis.face.viseme, "REST");
+  assert.equal(unverifiedState.actors.bara.face.viseme, "REST");
 });

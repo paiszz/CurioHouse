@@ -94,6 +94,58 @@ _ALLOWED_CAMERA_TRANSITIONS = frozenset({"hard_cut", "punch_cut"})
 MAX_CAMERA_MOVEMENT_DURATION_SEC = 10.0
 MAX_CAMERA_SUB_BEATS = 2
 
+# Canonical Distriklol Hybrid 2.5D actor IDs & deterministic allowlist aliases
+# (synchronized across `web/`, `worker/`, and `video/src/contracts.ts`).
+DISTRIKLOL_VISIBLE_ACTOR_IDS: tuple[str, ...] = ("kiko", "pak_kumis", "bara")
+_DISTRIKLOL_ACTOR_ALIASES: dict[str, str] = {
+    "kiko": "kiko",
+    "pak kumis": "pak_kumis",
+    "pakkumis": "pak_kumis",
+    "bara": "bara",
+}
+_ACTOR_SEP_RE = re.compile(r"[_-]+")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def normalize_distriklol_actor_id(raw: Any) -> str | None:
+    """Deterministically normalizes a Distriklol actor ID using a strict allowlist.
+
+    Returns canonical `"kiko" | "pak_kumis" | "bara"`, or `None` for narrator,
+    unknown, compound, empty, or non-string inputs (never falls back to Kiko).
+    """
+    if not isinstance(raw, str):
+        return None
+    cleaned = _WHITESPACE_RE.sub(" ", _ACTOR_SEP_RE.sub(" ", raw.strip().lower())).strip()
+    if not cleaned:
+        return None
+    return _DISTRIKLOL_ACTOR_ALIASES.get(cleaned)
+
+
+def _validate_visible_actors(raw: Any, field_name: str) -> tuple[str, ...]:
+    """Strictly validates optional per-scene `visibleActors` for Distriklol.
+
+    - Preserves explicit `[]` as empty tuple `()`.
+    - Normalizes allowlisted aliases and deduplicates while preserving order.
+    - Rejects non-lists and unknown/malformed actor IDs with `PermanentJobError`
+      (never silently drops invalid IDs or injects fallback actors).
+    """
+    if not isinstance(raw, list):
+        raise PermanentJobError(
+            f"Invalid {field_name}: expected a list of canonical actor IDs."
+        )
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for idx, entry in enumerate(raw):
+        canonical = normalize_distriklol_actor_id(entry)
+        if canonical is None:
+            raise PermanentJobError(
+                f"Invalid {field_name}[{idx}]: unsupported or malformed actor ID '{entry}'."
+            )
+        if canonical not in seen:
+            seen.add(canonical)
+            deduped.append(canonical)
+    return tuple(deduped)
+
 
 def _read_optional_finite_number(value: Any) -> float | None:
     """Returns a finite float for real int/float values; rejects booleans, NaN, and Infinity."""
@@ -357,6 +409,7 @@ class StoryboardScene:
     camera: str
     highlight_text: str
     camera_plan: Mapping[str, Any] | None = None
+    visible_actors: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -371,7 +424,27 @@ class StoryboardScene:
         }
         if self.camera_plan is not None:
             payload["cameraPlan"] = _clone_camera_plan(self.camera_plan)
+        if self.visible_actors is not None:
+            payload["visibleActors"] = list(self.visible_actors)
         return payload
+
+
+@dataclass(frozen=True)
+class SpeakerTimelineSegment:
+    """Validated speaker attribution segment in audio composition time (seconds)."""
+
+    speaker: str
+    start_sec: float
+    end_sec: float
+    verified: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "speaker": self.speaker,
+            "startSec": self.start_sec,
+            "endSec": self.end_sec,
+            "verified": self.verified,
+        }
 
 
 @dataclass(frozen=True)
@@ -441,6 +514,7 @@ class NormalizedSceneTimelineItem:
     camera: str
     highlight_text: str
     camera_plan: Mapping[str, Any] | None = None
+    visible_actors: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -458,6 +532,8 @@ class NormalizedSceneTimelineItem:
         }
         if self.camera_plan is not None:
             payload["cameraPlan"] = _clone_camera_plan(self.camera_plan)
+        if self.visible_actors is not None:
+            payload["visibleActors"] = list(self.visible_actors)
         return payload
 
 
@@ -536,6 +612,12 @@ def validate_storyboard(
             if allow_camera_plan
             else None
         )
+        visible_actors: tuple[str, ...] | None = None
+        if allow_camera_plan and "visibleActors" in item and item.get("visibleActors") is not None:
+            visible_actors = _validate_visible_actors(
+                item.get("visibleActors"),
+                f"storyboard[{idx}].visibleActors",
+            )
         validated.append(
             StoryboardScene(
                 index=idx,
@@ -547,6 +629,100 @@ def validate_storyboard(
                 camera=camera,
                 highlight_text=highlight_text,
                 camera_plan=camera_plan,
+                visible_actors=visible_actors,
+            )
+        )
+
+    return tuple(validated)
+
+
+def validate_speaker_timeline(
+    raw_timeline: Any,
+    *,
+    audio_duration_sec: float,
+    channel_slug: str | None = None,
+) -> tuple[SpeakerTimelineSegment, ...] | None:
+    """Strictly validates optional top-level `speakerTimeline` for Distriklol.
+
+    Rules:
+    - Returns `None` if `raw_timeline` is `None` or channel is not `distriklol`.
+    - `verified` MUST be an explicit boolean on every segment.
+    - `speaker` MUST match canonical Distriklol actor IDs (`kiko`, `pak_kumis`, `bara`);
+      narrator and unknown labels are rejected (never mapped to Kiko).
+    - `startSec` and `endSec` MUST be finite and satisfy
+      `0.0 <= startSec < endSec <= audio_duration_sec`.
+    """
+    if raw_timeline is None:
+        return None
+    if channel_slug is not None:
+        clean_slug = _validate_channel_slug(channel_slug, "channel_slug")
+        if clean_slug != "distriklol":
+            return None
+
+    clean_audio_dur = _require_finite_float(
+        audio_duration_sec,
+        "audio_duration_sec",
+        min_value=0.0,
+        max_value=MAX_AUDIO_DURATION_SEC,
+        strict_min=True,
+    )
+
+    if not isinstance(raw_timeline, (list, tuple)):
+        raise PermanentJobError("Invalid speakerTimeline: expected a list of segments.")
+
+    validated: list[SpeakerTimelineSegment] = []
+    for idx, entry in enumerate(raw_timeline):
+        if isinstance(entry, SpeakerTimelineSegment):
+            raw_speaker: Any = entry.speaker
+            raw_start: Any = entry.start_sec
+            raw_end: Any = entry.end_sec
+            raw_verified: Any = entry.verified
+        elif isinstance(entry, Mapping):
+            raw_speaker = entry.get("speaker")
+            raw_start = entry.get("startSec")
+            raw_end = entry.get("endSec")
+            raw_verified = entry.get("verified")
+        else:
+            raise PermanentJobError(
+                f"Invalid speakerTimeline[{idx}]: expected segment object."
+            )
+
+        if not isinstance(raw_verified, bool):
+            raise PermanentJobError(
+                f"Invalid speakerTimeline[{idx}].verified: explicit boolean required."
+            )
+
+        canonical_speaker = normalize_distriklol_actor_id(raw_speaker)
+        if canonical_speaker is None:
+            raise PermanentJobError(
+                f"Invalid speakerTimeline[{idx}].speaker: unsupported or non-canonical actor '{raw_speaker}'."
+            )
+
+        start_sec = _require_finite_float(
+            raw_start,
+            f"speakerTimeline[{idx}].startSec",
+            min_value=0.0,
+            max_value=clean_audio_dur,
+            strict_min=False,
+        )
+        end_sec = _require_finite_float(
+            raw_end,
+            f"speakerTimeline[{idx}].endSec",
+            min_value=0.0,
+            max_value=clean_audio_dur,
+            strict_min=True,
+        )
+        if end_sec <= start_sec:
+            raise PermanentJobError(
+                f"Invalid speakerTimeline[{idx}]: endSec ({end_sec}) must be greater than startSec ({start_sec})."
+            )
+
+        validated.append(
+            SpeakerTimelineSegment(
+                speaker=canonical_speaker,
+                start_sec=round(start_sec, 4),
+                end_sec=round(end_sec, 4),
+                verified=raw_verified,
             )
         )
 
@@ -824,6 +1000,7 @@ def normalize_scene_timeline(
                     if scene.camera_plan is not None
                     else None
                 ),
+                visible_actors=scene.visible_actors,
             )
         )
 
@@ -1202,6 +1379,7 @@ def build_render_props(
     height: int = DEFAULT_VIDEO_HEIGHT,
     fps: int = DEFAULT_VIDEO_FPS,
     staged_assets: StagedAssetsResult | None = None,
+    speaker_timeline: Sequence[SpeakerTimelineSegment | Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Builds a secret-free, deterministic `render_props.json` dictionary for Remotion.
 
@@ -1286,6 +1464,14 @@ def build_render_props(
 
     if top_level_assets is not None:
         props["assets"] = top_level_assets
+
+    validated_speaker_timeline = validate_speaker_timeline(
+        speaker_timeline,
+        audio_duration_sec=clean_duration,
+        channel_slug=episode_input.channel_slug,
+    )
+    if validated_speaker_timeline is not None:
+        props["speakerTimeline"] = [seg.to_dict() for seg in validated_speaker_timeline]
 
     return props
 

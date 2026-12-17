@@ -163,6 +163,8 @@ export interface RohanCameraPlan {
   subBeats?: RohanCameraSubBeat[];
 }
 
+export type RohanVisibleActorId = "kiko" | "pak_kumis" | "bara";
+
 export interface RohanSceneItem {
   timeRange: string;
   durationSec: number;
@@ -172,6 +174,7 @@ export interface RohanSceneItem {
   camera: string;
   highlightText: string;
   cameraPlan?: RohanCameraPlan;
+  visibleActors?: RohanVisibleActorId[];
 }
 
 export interface RohanOutput {

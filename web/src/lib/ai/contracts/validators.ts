@@ -18,6 +18,7 @@ import type {
   RohanInput,
   RohanOutput,
   RohanSceneItem,
+  RohanVisibleActorId,
   SerializedPlatformCaption,
   TifaHookOption,
   TifaInput,
@@ -666,6 +667,40 @@ export function validateTifaOutput(
   };
 }
 
+const DISTRIKLOL_VISIBLE_ACTOR_ALIAS_MAP: Readonly<Record<string, RohanVisibleActorId>> = {
+  kiko: "kiko",
+  "pak kumis": "pak_kumis",
+  pakkumis: "pak_kumis",
+  bara: "bara",
+};
+
+const DISTRIKLOL_ACTOR_MANIFEST_KEY: Readonly<Record<RohanVisibleActorId, string>> = {
+  kiko: "kiko",
+  pak_kumis: "pak kumis",
+  bara: "bara",
+};
+
+/**
+ * Deterministically normalizes a Distriklol visual cast actor label using a strict allowlist.
+ * Returns `null` for unknown, narrator, compound, or non-string values (never guesses).
+ */
+export function normalizeDistriklolVisibleActorId(
+  raw: unknown
+): RohanVisibleActorId | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  if (!normalized) {
+    return null;
+  }
+  return DISTRIKLOL_VISIBLE_ACTOR_ALIAS_MAP[normalized] ?? null;
+}
+
 /**
  * Validates Rohan storyboard output: structured scenes with 1–3s hard-cut cadence,
  * strict `MM:SS-MM:SS` `timeRange` consistent with `durationSec` (±0.5s rounding
@@ -779,6 +814,41 @@ export function validateRohanOutput(
       ? sanitizeRohanCameraPlan(rawScene.cameraPlan)
       : undefined;
 
+    let visibleActors: RohanVisibleActorId[] | undefined;
+    if (allowCameraPlan && rawScene.visibleActors !== undefined) {
+      if (!Array.isArray(rawScene.visibleActors)) {
+        return {
+          valid: false,
+          reason: "`visibleActors` Rohan harus berupa array ID karakter kanonik.",
+        };
+      }
+      const deduped: RohanVisibleActorId[] = [];
+      const seen = new Set<RohanVisibleActorId>();
+      for (const rawActor of rawScene.visibleActors) {
+        const canonical = normalizeDistriklolVisibleActorId(rawActor);
+        if (!canonical) {
+          return {
+            valid: false,
+            reason: `Karakter '${String(rawActor)}' pada \`visibleActors\` tidak dikenal atau tidak didukung.`,
+          };
+        }
+        if (
+          allowedCharacterSet !== null &&
+          !allowedCharacterSet.has(DISTRIKLOL_ACTOR_MANIFEST_KEY[canonical])
+        ) {
+          return {
+            valid: false,
+            reason: `Karakter '${canonical}' pada \`visibleActors\` tidak terdaftar pada manifest channel.`,
+          };
+        }
+        if (!seen.has(canonical)) {
+          seen.add(canonical);
+          deduped.push(canonical);
+        }
+      }
+      visibleActors = deduped;
+    }
+
     scenes.push({
       timeRange,
       durationSec,
@@ -788,6 +858,7 @@ export function validateRohanOutput(
       camera,
       highlightText,
       ...(cameraPlan !== undefined ? { cameraPlan } : {}),
+      ...(visibleActors !== undefined ? { visibleActors } : {}),
     });
   }
 
