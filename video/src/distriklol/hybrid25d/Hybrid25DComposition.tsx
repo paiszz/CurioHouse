@@ -57,6 +57,8 @@ export type Hybrid25DCompositionProps = RenderProps & {
   speakerTimeline?: Hybrid25DFrameOptions["speakerTimeline"];
   /** Optional verified Pak Kumis accessory variant override. */
   pakKumisAccessoryVariant?: Hybrid25DFrameOptions["pakKumisAccessoryVariant"];
+  /** Optional explicit scene actor presence list (decoupled from speech activity). */
+  visibleActors?: Hybrid25DFrameOptions["visibleActors"];
   /** Optional diagnostics overlay (default `false`; hidden in normal renders). */
   showDiagnostics?: boolean;
 };
@@ -173,6 +175,7 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
       buildHybrid25DFrameState(props, frame, fps, {
         speakerTimeline: props?.speakerTimeline,
         pakKumisAccessoryVariant: props?.pakKumisAccessoryVariant,
+        visibleActors: props?.visibleActors,
       }),
     [props, frame, fps]
   );

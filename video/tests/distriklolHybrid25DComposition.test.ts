@@ -253,7 +253,7 @@ test("3.6F [7-17]: all 5 environments, fallback, lighting/props, 1/2/3 actors, a
   assert.equal(fb.frameState?.environmentId, "sidewalk_street");
   assert.equal(fb.frameState?.usedFallback, true);
 
-  // 11-16. 1-char (solo Kiko when no speaker) vs 3-char (when verified speaker triggers listeners)
+  // 11-16. 1-char (solo Kiko when no speaker) vs explicit 3-char ensemble
   const soloRes = renderCompositionForTest({ props: createGenericEpisodeProps(), frame: 15 });
   assert.equal(soloRes.sceneProps?.kiko.visible, true);
   assert.equal(soloRes.sceneProps?.pakKumis.visible, false);
@@ -261,6 +261,7 @@ test("3.6F [7-17]: all 5 environments, fallback, lighting/props, 1/2/3 actors, a
 
   const multiRes = renderCompositionForTest({
     props: createGenericEpisodeProps({
+      visibleActors: ["kiko", "pak_kumis", "bara"],
       speakerTimeline: [{ speaker: "kiko", startSec: 0, endSec: 3 }],
     }),
     frame: 15,
@@ -452,4 +453,397 @@ test("3.6F [29-38]: SVG texture cache integration, audio path safety, subtitle s
 
   cache.disposeAll();
   assert.equal(cache.getStats().activeEntries, 0);
+});
+
+test("3.6G Stage 2B-Fix [Tests 1-4]: Pak Kumis & Kiko active speech and inter-word gaps keep all 3 actors visible with zero camera snap", () => {
+  const gapWords = [
+    // Active 0.10..0.74, INTER-WORD GAP 0.74..1.52, Active 1.52..2.10
+    { word: "Stop", offsetTicks: 1000000, durationTicks: 6400000, startSec: 0.1, endSec: 0.74, durationSec: 0.64 },
+    { word: "Sebelum", offsetTicks: 15200000, durationTicks: 5800000, startSec: 1.52, endSec: 2.1, durationSec: 0.58 },
+  ];
+
+  // Test 1 & 2: Pak Kumis active speech (F012 = 0.40s) vs inter-word gap (F033 = 1.10s) in explicit 3-char ensemble
+  const pkProps = createGenericEpisodeProps({
+    words: gapWords,
+    visibleActors: ["kiko", "pak_kumis", "bara"],
+    speakerTimeline: [{ speaker: "pak_kumis", startSec: 0.1, endSec: 2.5, verified: true }],
+  });
+  const pkActive = renderCompositionForTest({ props: pkProps, frame: 12 });
+  const pkGap = renderCompositionForTest({ props: pkProps, frame: 33 });
+
+  // Test 1: active speech
+  assert.equal(pkActive.sceneProps?.kiko.visible, true);
+  assert.equal(pkActive.sceneProps?.pakKumis.visible, true);
+  assert.equal(pkActive.sceneProps?.bara.visible, true);
+  assert.equal(pkActive.frameState?.speaker.activeSpeaker, "pak_kumis");
+  assert.equal(pkActive.frameState?.actors.pak_kumis.isSpeaking, true);
+  assert.notEqual(pkActive.frameState?.actors.pak_kumis.face.viseme, "REST");
+
+  // Test 2: inter-word gap -> ALL 3 stay visible, REST mouth, ZERO camera snap!
+  assert.equal(pkGap.sceneProps?.kiko.visible, true);
+  assert.equal(pkGap.sceneProps?.pakKumis.visible, true);
+  assert.equal(pkGap.sceneProps?.bara.visible, true);
+  assert.equal(pkGap.frameState?.speaker.activeSpeaker, "none");
+  assert.equal(pkGap.frameState?.speaker.resolutionReason, "no_active_word");
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(pkGap.frameState?.actors[id].face.viseme, "REST");
+    assert.equal(pkGap.frameState?.actors[id].isSpeaking, false);
+  }
+  // Camera X must NOT snap to solo Kiko (-0.88); stays smoothly in 3-char framing
+  const camDeltaX = Math.abs(
+    pkGap.sceneProps!.camera.position[0] - pkActive.sceneProps!.camera.position[0]
+  );
+  assert.ok(camDeltaX < 0.05, `Camera snapped during Pak Kumis inter-word gap (deltaX=${camDeltaX})`);
+
+  // Test 3 & 4: Kiko active speech (F012 = 0.40s) vs inter-word gap (F033 = 1.10s) in explicit 3-char ensemble
+  const kikoProps = createGenericEpisodeProps({
+    words: gapWords,
+    visibleActors: ["kiko", "pak_kumis", "bara"],
+    speakerTimeline: [{ speaker: "kiko", startSec: 0.1, endSec: 2.5, verified: true }],
+  });
+  const kikoActive = renderCompositionForTest({ props: kikoProps, frame: 12 });
+  const kikoGap = renderCompositionForTest({ props: kikoProps, frame: 33 });
+
+  assert.equal(kikoActive.sceneProps?.kiko.visible, true);
+  assert.equal(kikoActive.sceneProps?.pakKumis.visible, true);
+  assert.equal(kikoActive.sceneProps?.bara.visible, true);
+  assert.equal(kikoActive.frameState?.speaker.activeSpeaker, "kiko");
+  assert.notEqual(kikoActive.frameState?.actors.kiko.face.viseme, "REST");
+
+  assert.equal(kikoGap.sceneProps?.kiko.visible, true);
+  assert.equal(kikoGap.sceneProps?.pakKumis.visible, true);
+  assert.equal(kikoGap.sceneProps?.bara.visible, true);
+  assert.equal(kikoGap.frameState?.speaker.activeSpeaker, "none");
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(kikoGap.frameState?.actors[id].face.viseme, "REST");
+  }
+  const kikoCamDeltaX = Math.abs(
+    kikoGap.sceneProps!.camera.position[0] - kikoActive.sceneProps!.camera.position[0]
+  );
+  assert.ok(kikoCamDeltaX < 0.05, `Camera snapped during Kiko inter-word gap (deltaX=${kikoCamDeltaX})`);
+});
+
+test("3.6G Stage 2B-Fix [Tests 5-8]: narrator presence, unverified fail-closed, explicit 1/2-char scenes, and 12-preset camera stability", () => {
+  // Test 5: Narrator with explicit 3-char scene context -> all 3 present, all REST
+  const narratorRes = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      visibleActors: ["kiko", "pak_kumis", "bara"],
+      speakerTimeline: [{ speaker: "narrator", startSec: 0, endSec: 6 }],
+    }),
+    frame: 15,
+  });
+  assert.equal(narratorRes.sceneProps?.kiko.visible, true);
+  assert.equal(narratorRes.sceneProps?.pakKumis.visible, true);
+  assert.equal(narratorRes.sceneProps?.bara.visible, true);
+  assert.equal(narratorRes.frameState?.speaker.activeSpeaker, "none");
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(narratorRes.frameState?.actors[id].face.viseme, "REST");
+  }
+
+  // Test 6: Unknown / unverified speaker stays fail-closed
+  const unverifiedRes = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      visibleActors: ["kiko", "pak_kumis"],
+      speakerTimeline: [{ speaker: "kiko", startSec: 0, endSec: 6, verified: false }],
+    }),
+    frame: 15,
+  });
+  assert.equal(unverifiedRes.frameState?.speaker.activeSpeaker, "none");
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(unverifiedRes.frameState?.actors[id].face.viseme, "REST");
+  }
+
+  // Test 7: Scene with explicit 1-char or 2-char cast never forces 3 characters
+  const soloExplicit = renderCompositionForTest({
+    props: createGenericEpisodeProps({ visibleActors: ["kiko"] }),
+    frame: 15,
+  });
+  assert.equal(soloExplicit.sceneProps?.kiko.visible, true);
+  assert.equal(soloExplicit.sceneProps?.pakKumis.visible, false);
+  assert.equal(soloExplicit.sceneProps?.bara.visible, false);
+
+  const duoExplicit = renderCompositionForTest({
+    props: createGenericEpisodeProps({ visibleActors: ["kiko", "pak_kumis"] }),
+    frame: 15,
+  });
+  assert.equal(duoExplicit.sceneProps?.kiko.visible, true);
+  assert.equal(duoExplicit.sceneProps?.pakKumis.visible, true);
+  assert.equal(duoExplicit.sceneProps?.bara.visible, false);
+
+  // Test 8: All 12 camera presets keep actor presence unchanged between active word and gap
+  const gapWords = [
+    { word: "Stop", offsetTicks: 1000000, durationTicks: 6000000, startSec: 0.1, endSec: 0.7, durationSec: 0.6 },
+    { word: "Portal", offsetTicks: 15000000, durationTicks: 6000000, startSec: 1.5, endSec: 2.1, durationSec: 0.6 },
+  ];
+  for (const preset of DISTRIKLOL_CAMERA_PRESETS) {
+    const p = createGenericEpisodeProps({
+      words: gapWords,
+      speakerTimeline: [{ speaker: "pak_kumis", startSec: 0.1, endSec: 2.5, verified: true }],
+      timeline: [
+        {
+          sceneIndex: 0, startSec: 0, endSec: 3, durationSec: 3, originalDurationSec: 3,
+          timeRange: "00:00-00:03", location: "Pos Satpam", character: "Pak Kumis",
+          expressionOrPose: "tegas", camera: preset, cameraPlan: { preset }, highlightText: "",
+        },
+      ],
+    });
+    const activeF = renderCompositionForTest({ props: p, frame: 12 });
+    const gapF = renderCompositionForTest({ props: p, frame: 33 });
+    assert.equal(activeF.frameState?.cameraPreset, preset);
+    assert.equal(gapF.frameState?.cameraPreset, preset);
+    assert.deepEqual(
+      HYBRID25D_ACTOR_IDS.map((id) => activeF.frameState?.actors[id].visible),
+      HYBRID25D_ACTOR_IDS.map((id) => gapF.frameState?.actors[id].visible),
+      `Preset ${preset}: actor presence changed on inter-word gap`
+    );
+  }
+});
+
+test("3.6G Stage 2B-Fix.1 [Tests 1-14]: safe actor visibility fallback priority (explicit, verified speakerTimeline subset, safe solo default)", () => {
+  const gapWords = [
+    { word: "Stop", offsetTicks: 1000000, durationTicks: 6400000, startSec: 0.1, endSec: 0.74, durationSec: 0.64 },
+    { word: "Portal", offsetTicks: 15200000, durationTicks: 5800000, startSec: 1.52, endSec: 2.1, durationSec: 0.58 },
+  ];
+
+  // 1. Explicit solo Kiko -> ONLY Kiko visible (even if speakerTimeline mentions others)
+  const expSolo = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      visibleActors: ["kiko"],
+      speakerTimeline: [
+        { speaker: "kiko", startSec: 0, endSec: 3, verified: true },
+        { speaker: "pak_kumis", startSec: 3, endSec: 6, verified: true },
+      ],
+    }),
+    frame: 15,
+  });
+  assert.equal(expSolo.sceneProps?.kiko.visible, true);
+  assert.equal(expSolo.sceneProps?.pakKumis.visible, false);
+  assert.equal(expSolo.sceneProps?.bara.visible, false);
+
+  // 2. Explicit duo Kiko + Pak Kumis -> ONLY Kiko & Pak Kumis visible
+  const expDuo = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      visibleActors: ["kiko", "pak_kumis"],
+      speakerTimeline: [{ speaker: "bara", startSec: 0, endSec: 3, verified: true }],
+    }),
+    frame: 15,
+  });
+  assert.equal(expDuo.sceneProps?.kiko.visible, true);
+  assert.equal(expDuo.sceneProps?.pakKumis.visible, true);
+  assert.equal(expDuo.sceneProps?.bara.visible, false);
+
+  // 3. Explicit ensemble -> all 3 visible
+  const expEnsemble = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      visibleActors: ["kiko", "pak_kumis", "bara"],
+    }),
+    frame: 15,
+  });
+  assert.equal(expEnsemble.sceneProps?.kiko.visible, true);
+  assert.equal(expEnsemble.sceneProps?.pakKumis.visible, true);
+  assert.equal(expEnsemble.sceneProps?.bara.visible, true);
+
+  // 4. Explicit empty visibleActors: [] -> ALL false (must NOT silently fall back to ensemble or solo Kiko)
+  const expEmpty = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      visibleActors: [],
+      speakerTimeline: [{ speaker: "kiko", startSec: 0, endSec: 3, verified: true }],
+    }),
+    frame: 15,
+  });
+  assert.equal(expEmpty.sceneProps?.kiko.visible, false);
+  assert.equal(expEmpty.sceneProps?.pakKumis.visible, false);
+  assert.equal(expEmpty.sceneProps?.bara.visible, false);
+
+  // 5. Verified speaker Kiko WITHOUT visibleActors -> ONLY Kiko visible
+  const tlKiko = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      speakerTimeline: [{ speaker: "kiko", startSec: 0, endSec: 3, verified: true }],
+    }),
+    frame: 15,
+  });
+  assert.equal(tlKiko.sceneProps?.kiko.visible, true);
+  assert.equal(tlKiko.sceneProps?.pakKumis.visible, false);
+  assert.equal(tlKiko.sceneProps?.bara.visible, false);
+
+  // 6. Verified speaker Pak Kumis WITHOUT visibleActors -> ONLY Pak Kumis visible
+  const tlPakKumis = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      speakerTimeline: [{ speaker: "pak_kumis", startSec: 0, endSec: 3, verified: true }],
+    }),
+    frame: 15,
+  });
+  assert.equal(tlPakKumis.sceneProps?.kiko.visible, false);
+  assert.equal(tlPakKumis.sceneProps?.pakKumis.visible, true);
+  assert.equal(tlPakKumis.sceneProps?.bara.visible, false);
+
+  // 7. Verified speakers Kiko + Pak Kumis WITHOUT visibleActors -> ONLY Kiko & Pak Kumis visible
+  const tlKikoPk = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      speakerTimeline: [
+        { speaker: "kiko", startSec: 0, endSec: 3, verified: true },
+        { speaker: "pak_kumis", startSec: 3, endSec: 6, verified: true },
+      ],
+    }),
+    frame: 15,
+  });
+  assert.equal(tlKikoPk.sceneProps?.kiko.visible, true);
+  assert.equal(tlKikoPk.sceneProps?.pakKumis.visible, true);
+  assert.equal(tlKikoPk.sceneProps?.bara.visible, false);
+
+  // 8. Verified speakers Kiko + Bara WITHOUT visibleActors -> ONLY Kiko & Bara visible
+  const tlKikoBara = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      speakerTimeline: [
+        { speaker: "kiko", startSec: 0, endSec: 3, verified: true },
+        { speaker: "bara", startSec: 3, endSec: 6, verified: true },
+      ],
+    }),
+    frame: 15,
+  });
+  assert.equal(tlKikoBara.sceneProps?.kiko.visible, true);
+  assert.equal(tlKikoBara.sceneProps?.pakKumis.visible, false);
+  assert.equal(tlKikoBara.sceneProps?.bara.visible, true);
+
+  // 9. Repeated speaker entries in speakerTimeline -> deduplicated cleanly, no extra actors
+  const tlRepeated = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      speakerTimeline: [
+        { speaker: "kiko", startSec: 0, endSec: 1.5, verified: true },
+        { speaker: "Kiko", startSec: 1.5, endSec: 3, verified: true },
+        { speaker: "narrator", startSec: 3, endSec: 4, verified: true },
+        { speaker: "kiko", startSec: 4, endSec: 6, verified: true },
+      ],
+    }),
+    frame: 15,
+  });
+  assert.equal(tlRepeated.sceneProps?.kiko.visible, true);
+  assert.equal(tlRepeated.sceneProps?.pakKumis.visible, false);
+  assert.equal(tlRepeated.sceneProps?.bara.visible, false);
+
+  // 10. Narrator-only WITHOUT visibleActors -> fallback solo Kiko, all mouths REST
+  const tlNarrator = renderCompositionForTest({
+    props: createGenericEpisodeProps({
+      speakerTimeline: [{ speaker: "narrator", startSec: 0, endSec: 6, verified: true }],
+    }),
+    frame: 15,
+  });
+  assert.equal(tlNarrator.sceneProps?.kiko.visible, true);
+  assert.equal(tlNarrator.sceneProps?.pakKumis.visible, false);
+  assert.equal(tlNarrator.sceneProps?.bara.visible, false);
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(tlNarrator.frameState?.actors[id].face.viseme, "REST");
+  }
+
+  // 11. Empty or undefined speakerTimeline WITHOUT visibleActors -> fallback solo Kiko, all mouths REST
+  for (const emptyTl of [undefined, []]) {
+    const tlEmpty = renderCompositionForTest({
+      props: createGenericEpisodeProps({ speakerTimeline: emptyTl }),
+      frame: 15,
+    });
+    assert.equal(tlEmpty.sceneProps?.kiko.visible, true);
+    assert.equal(tlEmpty.sceneProps?.pakKumis.visible, false);
+    assert.equal(tlEmpty.sceneProps?.bara.visible, false);
+    for (const id of HYBRID25D_ACTOR_IDS) {
+      assert.equal(tlEmpty.frameState?.actors[id].face.viseme, "REST");
+    }
+  }
+
+  // 12. Unknown or unverified (verified: false) speaker WITHOUT visibleActors -> fail-closed REST, fallback solo Kiko
+  for (const untrustedTl of [
+    [{ speaker: "unknown_npc", startSec: 0, endSec: 6, verified: true }],
+    [{ speaker: "pak_kumis", startSec: 0, endSec: 6, verified: false }],
+    [{ speaker: "kiko dan pak_kumis", startSec: 0, endSec: 6, verified: true }],
+  ]) {
+    const tlUntrusted = renderCompositionForTest({
+      props: createGenericEpisodeProps({ speakerTimeline: untrustedTl }),
+      frame: 15,
+    });
+    assert.equal(tlUntrusted.sceneProps?.kiko.visible, true);
+    assert.equal(tlUntrusted.sceneProps?.pakKumis.visible, false);
+    assert.equal(tlUntrusted.sceneProps?.bara.visible, false);
+    assert.equal(tlUntrusted.frameState?.speaker.activeSpeaker, "none");
+    for (const id of HYBRID25D_ACTOR_IDS) {
+      assert.equal(tlUntrusted.frameState?.actors[id].face.viseme, "REST");
+    }
+  }
+
+  // 13. Inter-word gap visibility consistency across solo, duo, and ensemble (before, during, after gap)
+  const gapCases: Array<{
+    label: string;
+    props: ReturnType<typeof createGenericEpisodeProps>;
+    expected: [boolean, boolean, boolean];
+  }> = [
+    {
+      label: "solo_pak_kumis_from_timeline",
+      props: createGenericEpisodeProps({
+        words: gapWords,
+        speakerTimeline: [{ speaker: "pak_kumis", startSec: 0.1, endSec: 2.5, verified: true }],
+      }),
+      expected: [false, true, false],
+    },
+    {
+      label: "duo_kiko_pak_kumis_from_timeline",
+      props: createGenericEpisodeProps({
+        words: gapWords,
+        speakerTimeline: [
+          { speaker: "kiko", startSec: 0.1, endSec: 1.0, verified: true },
+          { speaker: "pak_kumis", startSec: 1.0, endSec: 2.5, verified: true },
+        ],
+      }),
+      expected: [true, true, false],
+    },
+    {
+      label: "ensemble_explicit",
+      props: createGenericEpisodeProps({
+        words: gapWords,
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+        speakerTimeline: [{ speaker: "pak_kumis", startSec: 0.1, endSec: 2.5, verified: true }],
+      }),
+      expected: [true, true, true],
+    },
+  ];
+  for (const c of gapCases) {
+    for (const frame of [12, 33, 54]) {
+      const res = renderCompositionForTest({ props: c.props, frame });
+      assert.deepEqual(
+        HYBRID25D_ACTOR_IDS.map((id) => res.frameState?.actors[id].visible),
+        c.expected,
+        `${c.label} frame=${frame}: visibility drifted`
+      );
+    }
+  }
+
+  // 14. Camera stability across all 12 presets for duo scene without extra actors spawning
+  for (const preset of DISTRIKLOL_CAMERA_PRESETS) {
+    const p = createGenericEpisodeProps({
+      words: gapWords,
+      speakerTimeline: [
+        { speaker: "kiko", startSec: 0.1, endSec: 1.0, verified: true },
+        { speaker: "pak_kumis", startSec: 1.0, endSec: 2.5, verified: true },
+      ],
+      timeline: [
+        {
+          sceneIndex: 0, startSec: 0, endSec: 3, durationSec: 3, originalDurationSec: 3,
+          timeRange: "00:00-00:03", location: "Pos Satpam", character: "Pak Kumis",
+          expressionOrPose: "tegas", camera: preset, cameraPlan: { preset }, highlightText: "",
+        },
+      ],
+    });
+    const activeF = renderCompositionForTest({ props: p, frame: 12 });
+    const gapF = renderCompositionForTest({ props: p, frame: 33 });
+    assert.deepEqual(
+      HYBRID25D_ACTOR_IDS.map((id) => activeF.frameState?.actors[id].visible),
+      [true, true, false],
+      `Preset ${preset}: duo visibility mismatch on active word`
+    );
+    assert.deepEqual(
+      HYBRID25D_ACTOR_IDS.map((id) => gapF.frameState?.actors[id].visible),
+      [true, true, false],
+      `Preset ${preset}: duo visibility mismatch on inter-word gap`
+    );
+    for (const v of [...gapF.sceneProps!.camera.position, ...gapF.sceneProps!.camera.lookAt, gapF.sceneProps!.camera.fov]) {
+      assert.ok(Number.isFinite(v), `Preset ${preset}: non-finite camera value on gap`);
+    }
+  }
 });

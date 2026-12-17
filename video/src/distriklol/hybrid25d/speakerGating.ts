@@ -362,6 +362,12 @@ export type EvaluatedActorGating = {
 
 export type SpeakerGatingEvaluationResult = {
   activeSpeaker: PrototypeSpeakerId;
+  /**
+   * Verified segment owner at `currentSec` even during brief inter-word pauses
+   * (`no_active_word`). Used ONLY for camera focus continuity — NEVER activates
+   * mouth/visemes or overrides fail-closed `activeSpeaker`.
+   */
+  designatedSegmentSpeaker: Hybrid25DActorId | null;
   reason: Hybrid25DSpeakerResolutionReason;
   actors: Record<Hybrid25DActorId, EvaluatedActorGating>;
 };
@@ -516,6 +522,7 @@ export function evaluateHybrid25DSpeakerGating(params: {
 
   return {
     activeSpeaker: effectiveActiveSpeaker,
+    designatedSegmentSpeaker: verifiedSpeakerActor,
     reason: effectiveReason,
     actors: result,
   };

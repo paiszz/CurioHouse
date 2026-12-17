@@ -108,6 +108,12 @@ export type Hybrid25DFrameOptions = {
   speakerTimeline?: readonly Hybrid25DSpeakerSegment[] | null;
   /** Optional verified Pak Kumis accessory override (`satpam | pak_rt | pedagang | bos`). */
   pakKumisAccessoryVariant?: string | null;
+  /**
+   * Optional explicit scene actor presence list (`kiko`, `pak_kumis`, `bara`).
+   * Decouples actor visibility from per-frame speaker/word activity so actors
+   * never vanish during inter-word pauses.
+   */
+  visibleActors?: readonly Hybrid25DActorId[] | null;
 };
 
 export type Hybrid25DSpeakerState = {

@@ -53,13 +53,17 @@ import {
   type Hybrid25DEnvironmentActorAnchor,
 } from "./environmentRegistry";
 import { resolvePakKumisAccessoryVariant } from "./pakKumisVariants";
-import { evaluateHybrid25DSpeakerGating } from "./speakerGating";
-import type {
-  Hybrid25DActorId,
-  Hybrid25DActorSlotState,
-  Hybrid25DFrameOptions,
-  Hybrid25DFrameState,
-  PakKumisAccessoryVariant,
+import {
+  classifySpeakerLabel,
+  evaluateHybrid25DSpeakerGating,
+} from "./speakerGating";
+import {
+  HYBRID25D_ACTOR_IDS,
+  type Hybrid25DActorId,
+  type Hybrid25DActorSlotState,
+  type Hybrid25DFrameOptions,
+  type Hybrid25DFrameState,
+  type PakKumisAccessoryVariant,
 } from "./types";
 
 const SUBTITLE_GROUPING_OPTIONS = {
@@ -193,8 +197,58 @@ function cloneSubtitleLine(line: SubtitleLine | null): SubtitleLine | null {
   };
 }
 
+/**
+ * Resolves scene-level actor visibility decoupled from per-frame word/speaker activity:
+ * 1. Explicit `options.visibleActors` (array, including `[]`) -> strictly honors the declared
+ *    scene cast without adding other actors or silently falling back to ensemble/solo Kiko.
+ * 2. Verified `options.speakerTimeline` (when `visibleActors` is omitted/null) -> shows ONLY
+ *    the unique verified canonical actors (`kiko | pak_kumis | bara`) actually present in
+ *    `speakerTimeline` (ignoring `narrator`, `unknown`, `ambiguous`, and `verified: false`).
+ * 3. Safe default -> solo `kiko` visible (in `REST` if no active verified speaker).
+ */
+function resolveSceneActorVisibility(
+  options?: Hybrid25DFrameOptions
+): Record<Hybrid25DActorId, boolean> {
+  if (Array.isArray(options?.visibleActors)) {
+    const allowed = new Set<Hybrid25DActorId>();
+    for (const id of options.visibleActors) {
+      if (id === "kiko" || id === "pak_kumis" || id === "bara") {
+        allowed.add(id);
+      }
+    }
+    return {
+      kiko: allowed.has("kiko"),
+      pak_kumis: allowed.has("pak_kumis"),
+      bara: allowed.has("bara"),
+    };
+  }
+
+  if (Array.isArray(options?.speakerTimeline)) {
+    const verifiedActors = new Set<Hybrid25DActorId>();
+    for (const seg of options.speakerTimeline) {
+      if (!seg || typeof seg !== "object" || seg.verified === false) {
+        continue;
+      }
+      const classified = classifySpeakerLabel(seg.speaker);
+      if (classified.kind === "actor") {
+        verifiedActors.add(classified.actorId);
+      }
+    }
+    if (verifiedActors.size > 0) {
+      return {
+        kiko: verifiedActors.has("kiko"),
+        pak_kumis: verifiedActors.has("pak_kumis"),
+        bara: verifiedActors.has("bara"),
+      };
+    }
+  }
+
+  return { kiko: true, pak_kumis: false, bara: false };
+}
+
 function buildBaselineActorSlot(
   actorId: Hybrid25DActorId,
+  visible: boolean,
   anchor: Hybrid25DEnvironmentActorAnchor,
   cameraPosition: Vec3,
   accessoryVariant: PakKumisAccessoryVariant,
@@ -208,7 +262,7 @@ function buildBaselineActorSlot(
 ): Hybrid25DActorSlotState {
   return {
     actorId,
-    visible: actorId === "kiko" || gating.isSpeaking || gating.role === "listener",
+    visible,
     isSpeaking: gating.isSpeaking,
     role: gating.role,
     accessoryVariant,
@@ -344,16 +398,13 @@ export function buildHybrid25DFrameState(
     speakerTimeline: options?.speakerTimeline,
   });
 
-  const actorCameraAnchors = (
-    ["kiko", "pak_kumis", "bara"] as const
-  ).map((actorId) => {
-    const gating = speakerEval.actors[actorId];
-    return {
-      actorId,
-      visible: actorId === "kiko" || gating.isSpeaking || gating.role === "listener",
-      groundPos: envConfig.actors[actorId].groundPos,
-    };
-  });
+  const actorVisibility = resolveSceneActorVisibility(options);
+
+  const actorCameraAnchors = HYBRID25D_ACTOR_IDS.map((actorId) => ({
+    actorId,
+    visible: actorVisibility[actorId],
+    groundPos: envConfig.actors[actorId].groundPos,
+  }));
 
   const cameraResult = mapProductionCameraToHybrid3D({
     frame: safeFrame,
@@ -365,7 +416,9 @@ export function buildHybrid25DFrameState(
     cameraPlan: activeScene?.cameraPlan ?? null,
     environmentId: envConfig.id,
     actors: actorCameraAnchors,
-    activeSpeaker: speakerEval.activeSpeaker,
+    // Keep camera focus steady across inter-word pauses inside a verified speaker segment
+    activeSpeaker:
+      speakerEval.designatedSegmentSpeaker ?? speakerEval.activeSpeaker,
   });
 
   const camera = cameraResult.camera;
@@ -373,6 +426,7 @@ export function buildHybrid25DFrameState(
   const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
     kiko: buildBaselineActorSlot(
       "kiko",
+      actorVisibility.kiko,
       envConfig.actors.kiko,
       camera.position,
       "none",
@@ -380,6 +434,7 @@ export function buildHybrid25DFrameState(
     ),
     pak_kumis: buildBaselineActorSlot(
       "pak_kumis",
+      actorVisibility.pak_kumis,
       envConfig.actors.pak_kumis,
       camera.position,
       pakKumisVariantRes.variant,
@@ -387,6 +442,7 @@ export function buildHybrid25DFrameState(
     ),
     bara: buildBaselineActorSlot(
       "bara",
+      actorVisibility.bara,
       envConfig.actors.bara,
       camera.position,
       "none",
