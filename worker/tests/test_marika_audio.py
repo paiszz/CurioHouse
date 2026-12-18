@@ -1337,5 +1337,168 @@ class MarikaAudioEngineTests(unittest.TestCase):
             self.assertEqual(fake.episodes[EPISODE_ID]["selected_script"], raw_script)
 
 
+class TestIncrement36MC2DialogueTurnsReader(unittest.TestCase):
+    """Increment 3.6M-C2: Worker Marika reader tests for `episodes.dialogue_turns_json`."""
+
+    SAMPLE_SCRIPT = (
+        "[00:00 - 00:04] Narator: Di distrik ini ada aturan baru soal galon kosong.\n"
+        "[00:04 - 00:09] Pak Kumis: Kiko, galon kamu belum dicap stempel RT!\n"
+        "[00:09 - 00:14] Kiko: Lah Pak Kumis, ini galon baru saya beli di warung!\n"
+        "[00:14 - 00:18] Bara: Waduh, aku pura-pura tidak lihat saja deh."
+    )
+
+    VALID_TURNS = [
+        {"speaker": "narrator", "text": "Di distrik ini ada aturan baru soal galon kosong."},
+        {"speaker": "pak_kumis", "text": "Kiko, galon kamu belum dicap stempel RT!"},
+        {"speaker": "kiko", "text": "Lah Pak Kumis, ini galon baru saya beli di warung!"},
+        {"speaker": "bara", "text": "Waduh, aku pura-pura tidak lihat saja deh."},
+    ]
+
+    def _build_fake_supabase(
+        self,
+        *,
+        channel_slug: str = "distriklol",
+        selected_script: str | None = None,
+        dialogue_turns_json: Any = None,
+    ) -> Any:
+        from worker.src.marika.storage_repo import fetch_episode_audio_input
+
+        script_value = self.SAMPLE_SCRIPT if selected_script is None else selected_script
+        channel_id = "ch-distriklol-1" if channel_slug == "distriklol" else "ch-lunavault-1"
+
+        class _ReaderFakeSupabase:
+            def __init__(self) -> None:
+                self.episodes = [
+                    {
+                        "id": EPISODE_ID,
+                        "channel_id": channel_id,
+                        "episode_number": 9003,
+                        "status": "script_approved",
+                        "selected_script": script_value,
+                        "dialogue_turns_json": dialogue_turns_json,
+                    }
+                ]
+                self.channels = [
+                    {
+                        "id": channel_id,
+                        "slug": channel_slug,
+                        "voice_id": DEFAULT_VOICE_ID,
+                    }
+                ]
+
+            def table(self, name: str) -> _FakeTableQuery:
+                if name == "episodes":
+                    return _FakeTableQuery(self.episodes, name)
+                if name == "channels":
+                    return _FakeTableQuery(self.channels, name)
+                raise AssertionError(f"Unexpected table: {name}")
+
+        return _ReaderFakeSupabase(), fetch_episode_audio_input
+
+    def test_distriklol_valid_dialogue_turns_loaded(self) -> None:
+        fake, fetch_fn = self._build_fake_supabase(
+            channel_slug="distriklol",
+            dialogue_turns_json=self.VALID_TURNS,
+        )
+        ep_input = fetch_fn(fake, EPISODE_ID)
+        self.assertIsNotNone(ep_input.dialogue_turns)
+        assert ep_input.dialogue_turns is not None
+        self.assertEqual(len(ep_input.dialogue_turns), 4)
+        self.assertEqual(ep_input.dialogue_turns[0].speaker, "narrator")
+        self.assertEqual(ep_input.dialogue_turns[1].speaker, "pak_kumis")
+        self.assertEqual(ep_input.dialogue_turns[2].speaker, "kiko")
+        self.assertEqual(ep_input.dialogue_turns[3].speaker, "bara")
+        # selected_script is never mutated
+        self.assertEqual(ep_input.selected_script, self.SAMPLE_SCRIPT)
+
+    def test_legacy_episode_with_null_dialogue_turns_remains_valid(self) -> None:
+        fake, fetch_fn = self._build_fake_supabase(
+            channel_slug="distriklol",
+            dialogue_turns_json=None,
+        )
+        ep_input = fetch_fn(fake, EPISODE_ID)
+        self.assertIsNone(ep_input.dialogue_turns)
+        self.assertEqual(ep_input.selected_script, self.SAMPLE_SCRIPT)
+
+    def test_unknown_speaker_rejected_fail_closed(self) -> None:
+        bad_turns = [dict(t) for t in self.VALID_TURNS]
+        bad_turns[2]["speaker"] = "pak_rt_asing"
+        fake, fetch_fn = self._build_fake_supabase(
+            channel_slug="distriklol",
+            dialogue_turns_json=bad_turns,
+        )
+        with self.assertRaises(PermanentJobError) as ctx:
+            fetch_fn(fake, EPISODE_ID)
+        self.assertIn("unsupported speaker", str(ctx.exception))
+
+    def test_empty_text_rejected(self) -> None:
+        bad_turns = [dict(t) for t in self.VALID_TURNS]
+        bad_turns[1]["text"] = "   "
+        fake, fetch_fn = self._build_fake_supabase(
+            channel_slug="distriklol",
+            dialogue_turns_json=bad_turns,
+        )
+        with self.assertRaises(PermanentJobError) as ctx:
+            fetch_fn(fake, EPISODE_ID)
+        self.assertIn("non-empty string", str(ctx.exception))
+
+    def test_malformed_metadata_structure_rejected(self) -> None:
+        for bad_payload in ({}, [], ["not-an-object"], "invalid-string"):
+            fake, fetch_fn = self._build_fake_supabase(
+                channel_slug="distriklol",
+                dialogue_turns_json=bad_payload,
+            )
+            with self.assertRaises(PermanentJobError):
+                fetch_fn(fake, EPISODE_ID)
+
+    def test_inconsistent_metadata_with_selected_script_rejected(self) -> None:
+        # Case A: Missing trailing dialogue turn
+        fake_missing, fetch_fn = self._build_fake_supabase(
+            channel_slug="distriklol",
+            dialogue_turns_json=self.VALID_TURNS[:3],
+        )
+        with self.assertRaises(PermanentJobError) as ctx_a:
+            fetch_fn(fake_missing, EPISODE_ID)
+        self.assertIn("inconsistent with selected_script", str(ctx_a.exception))
+
+        # Case B: Swapped speaker against explicit prefix in selected_script
+        swapped = [dict(t) for t in self.VALID_TURNS]
+        swapped[1]["speaker"] = "kiko"
+        swapped[2]["speaker"] = "pak_kumis"
+        fake_swapped, fetch_fn = self._build_fake_supabase(
+            channel_slug="distriklol",
+            dialogue_turns_json=swapped,
+        )
+        with self.assertRaises(PermanentJobError) as ctx_b:
+            fetch_fn(fake_swapped, EPISODE_ID)
+        self.assertIn("inconsistent with selected_script", str(ctx_b.exception))
+
+        # selected_script in DB remains untouched
+        self.assertEqual(fake_swapped.episodes[0]["selected_script"], self.SAMPLE_SCRIPT)
+
+    def test_lunavault_episode_ignores_dialogue_turns_and_stays_isolated(self) -> None:
+        luna_script = (
+            "Di arsip gelap tahun 1974, ditemukan pita rekaman misterius tanpa label pengirim."
+        )
+        fake_null, fetch_fn = self._build_fake_supabase(
+            channel_slug="lunavault",
+            selected_script=luna_script,
+            dialogue_turns_json=None,
+        )
+        ep_null = fetch_fn(fake_null, EPISODE_ID)
+        self.assertEqual(ep_null.channel_slug, "lunavault")
+        self.assertIsNone(ep_null.dialogue_turns)
+        self.assertEqual(ep_null.selected_script, luna_script)
+
+        # Even if unexpected non-null value existed, LunaVault is never forced to process it
+        fake_non_null, fetch_fn = self._build_fake_supabase(
+            channel_slug="lunavault",
+            selected_script=luna_script,
+            dialogue_turns_json=[{"speaker": "unknown", "text": ""}],
+        )
+        ep_ignored = fetch_fn(fake_non_null, EPISODE_ID)
+        self.assertIsNone(ep_ignored.dialogue_turns)
+
+
 if __name__ == "__main__":
     unittest.main()

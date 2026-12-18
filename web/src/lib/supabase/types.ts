@@ -159,6 +159,7 @@ export interface Database {
           status: EpisodeStatus;
           hooks_json: Json;
           selected_script: string | null;
+          dialogue_turns_json: Json | null;
           storyboard_json: Json;
           captions_json: Json;
           audio_url: string | null;
@@ -177,6 +178,7 @@ export interface Database {
           status?: EpisodeStatus;
           hooks_json?: Json;
           selected_script?: string | null;
+          dialogue_turns_json?: Json | null;
           storyboard_json?: Json;
           captions_json?: Json;
           audio_url?: string | null;
@@ -195,6 +197,7 @@ export interface Database {
           status?: EpisodeStatus;
           hooks_json?: Json;
           selected_script?: string | null;
+          dialogue_turns_json?: Json | null;
           storyboard_json?: Json;
           captions_json?: Json;
           audio_url?: string | null;

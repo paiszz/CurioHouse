@@ -1423,6 +1423,295 @@ async function run() {
     );
   });
 
+  // =========================================================================
+  // Increment 3.6M-C2 — Persistent Dialogue Handoff Tests
+  // =========================================================================
+  const { buildValidatedDomainPayload } = loadTsModule(
+    path.join(SRC_ROOT, "lib/ai/domain-payload.ts")
+  );
+
+  const DISTRIKLOL_HANDOFF_SCRIPT =
+    "[00:00 - 00:04] Narator: Di distrik ini ada aturan baru soal galon kosong yang bikin heboh warga.\n" +
+    "[00:04 - 00:09] Pak Kumis: Kiko, galon kamu belum dicap stempel RT, langsung bayar denda sekarang!\n" +
+    "[00:09 - 00:14] Kiko: Lah Pak Kumis, ini galon baru saya beli dari warung depan, masa kena denda juga?\n" +
+    "[00:14 - 00:18] Bara: Waduh, aku pura-pura tidak lihat saja deh sebelum ikut ditagih juga.";
+
+  const DISTRIKLOL_HANDOFF_TURNS = [
+    {
+      speaker: "narrator",
+      text: "Di distrik ini ada aturan baru soal galon kosong yang bikin heboh warga.",
+    },
+    {
+      speaker: "pak_kumis",
+      text: "Kiko, galon kamu belum dicap stempel RT, langsung bayar denda sekarang!",
+    },
+    {
+      speaker: "kiko",
+      text: "Lah Pak Kumis, ini galon baru saya beli dari warung depan, masa kena denda juga?",
+    },
+    {
+      speaker: "bara",
+      text: "Waduh, aku pura-pura tidak lihat saja deh sebelum ikut ditagih juga.",
+    },
+  ];
+
+  const VALID_HOOKS = [
+    {
+      label: "A",
+      text: "Aturan galon kosong di distrik bikin warga panik mendadak!",
+      score: 91,
+      rationale: "Langsung buka konflik lokal yang absurd.",
+      isWinner: true,
+    },
+    {
+      label: "B",
+      text: "Kenapa galon air di pos satpam harus pakai stempel resmi?",
+      score: 82,
+      rationale: "Pemicu rasa penasaran yang jelas.",
+      isWinner: false,
+    },
+    {
+      label: "C",
+      text: "Pak Kumis bikin aturan baru yang bikin Kiko melongo.",
+      score: 79,
+      rationale: "Fokus ke dinamika karakter utama.",
+      isWinner: false,
+    },
+  ];
+
+  await test("Increment 3.6M-C2: Direct Tifa Distriklol persists dialogue_turns_json atomically with selected_script", async () => {
+    const { client, db } = createMockSupabase({
+      episodes: [
+        {
+          id: EPISODE_ID,
+          channel_id: CHANNEL_ID,
+          episode_number: 9003,
+          status: "researching",
+          hooks_json: [],
+          selected_script: null,
+          dialogue_turns_json: null,
+          hook_score: 0,
+          hype_score: 0,
+        },
+      ],
+      ideas_ledger: [
+        {
+          id: IDEA_ID,
+          channel_id: CHANNEL_ID,
+          title: "Aturan Stempel Galon Pos Satpam",
+          summary: "Pak Kumis mewajibkan stempel RT untuk setiap galon yang lewat pos.",
+          status: "new",
+        },
+      ],
+    });
+
+    const result = await runTifaScriptwriter(
+      { episodeId: EPISODE_ID, ideaId: IDEA_ID },
+      {
+        supabase: client,
+        fetchSnapshot: async () => FAKE_SNAPSHOT,
+        generateJson: async ({ validate }) => {
+          const v = validate({
+            hooks: VALID_HOOKS,
+            selectedHookLabel: "A",
+            hookScore: 91,
+            hypeScore: 88,
+            estimatedDurationSec: 50,
+            fullScript: DISTRIKLOL_HANDOFF_SCRIPT,
+            dialogueTurns: DISTRIKLOL_HANDOFF_TURNS,
+          });
+          assert.equal(v.valid, true);
+          return { ok: true, data: v.value, metadata: FAKE_AI_META };
+        },
+      }
+    );
+
+    assert.equal(result.ok, true);
+    const savedEp = db.episodes[0];
+    assert.equal(savedEp.selected_script, DISTRIKLOL_HANDOFF_SCRIPT);
+    assert.deepEqual(savedEp.dialogue_turns_json, DISTRIKLOL_HANDOFF_TURNS);
+  });
+
+  await test("Increment 3.6M-C2: Direct Tifa LunaVault persists dialogue_turns_json as null", async () => {
+    const lunaChannelId = "44444444-4444-4444-8444-444444444444";
+    const lunaScript =
+      "Di arsip lama tahun 1974, ditemukan catatan rekaman radio yang tidak pernah disiarkan ke publik. " +
+      "Dokumen itu mencatat koordinat stasiun pemancar di tengah hutan yang hilang dari peta resmi dua minggu kemudian. " +
+      "Hingga hari ini, tidak satu pun saksi yang berani membuka identitas pengirim sinyal misterius tersebut.";
+    const { client, db } = createMockSupabase({
+      channels: [
+        {
+          id: lunaChannelId,
+          slug: "lunavault",
+          name: "LunaVault",
+          style_type: "documentary_collage",
+          tone_prompt: "Misteri arsip dokumenter Bahasa Indonesia yang tenang dan investigatif.",
+          voice_id: "id-ID-ArdiNeural",
+          character_manifest_json: { characters: ["Sang Arsiparis"] },
+        },
+      ],
+      episodes: [
+        {
+          id: EPISODE_ID,
+          channel_id: lunaChannelId,
+          episode_number: 201,
+          status: "researching",
+          hooks_json: [],
+          selected_script: null,
+          dialogue_turns_json: null,
+          hook_score: 0,
+          hype_score: 0,
+        },
+      ],
+      ideas_ledger: [
+        {
+          id: IDEA_ID,
+          channel_id: lunaChannelId,
+          title: "Rekaman Radio Arsip 1974",
+          summary: "Sinyal aneh tercatat pada log pemancar stasiun tua.",
+          status: "new",
+        },
+      ],
+    });
+
+    const result = await runTifaScriptwriter(
+      { episodeId: EPISODE_ID, ideaId: IDEA_ID },
+      {
+        supabase: client,
+        fetchSnapshot: async () => FAKE_SNAPSHOT,
+        generateJson: async ({ validate }) => {
+          const v = validate({
+            hooks: VALID_HOOKS,
+            selectedHookLabel: "A",
+            hookScore: 89,
+            hypeScore: 85,
+            estimatedDurationSec: 52,
+            fullScript: lunaScript,
+          });
+          assert.equal(v.valid, true);
+          return { ok: true, data: v.value, metadata: FAKE_AI_META };
+        },
+      }
+    );
+
+    assert.equal(result.ok, true);
+    const savedEp = db.episodes[0];
+    assert.equal(savedEp.selected_script, lunaScript);
+    assert.equal(savedEp.dialogue_turns_json, null);
+  });
+
+  await test("Increment 3.6M-C2: domain-payload includes dialogue_turns_json for Tifa Distriklol", async () => {
+    const res = buildValidatedDomainPayload(
+      "tifa",
+      {
+        hooks: VALID_HOOKS,
+        selectedHookLabel: "A",
+        hookScore: 91,
+        hypeScore: 88,
+        estimatedDurationSec: 50,
+        fullScript: DISTRIKLOL_HANDOFF_SCRIPT,
+        dialogueTurns: DISTRIKLOL_HANDOFF_TURNS,
+      },
+      {
+        agent_id: "tifa",
+        domain_context: {
+          channel_slug: "distriklol",
+          idea_id: IDEA_ID,
+        },
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.domainPayload.selected_script, DISTRIKLOL_HANDOFF_SCRIPT);
+    assert.deepEqual(
+      res.domainPayload.dialogue_turns_json,
+      DISTRIKLOL_HANDOFF_TURNS
+    );
+  });
+
+  await test("Increment 3.6M-C2: domain-payload omits dialogue_turns_json for Tifa LunaVault", async () => {
+    const lunaScript =
+      "Di ruang arsip gelap, satu gulungan pita magnetik menyimpan koordinat yang dihapus dari peta resmi.";
+    const res = buildValidatedDomainPayload(
+      "tifa",
+      {
+        hooks: VALID_HOOKS,
+        selectedHookLabel: "A",
+        hookScore: 87,
+        hypeScore: 84,
+        estimatedDurationSec: 52,
+        fullScript: lunaScript,
+      },
+      {
+        agent_id: "tifa",
+        domain_context: {
+          channel_slug: "lunavault",
+          idea_id: IDEA_ID,
+        },
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.domainPayload.selected_script, lunaScript);
+    assert.equal("dialogue_turns_json" in res.domainPayload, false);
+  });
+
+  await test("Increment 3.6M-C2: domain-payload stays backward compatible for legacy Distriklol Tifa without dialogueTurns", async () => {
+    const res = buildValidatedDomainPayload(
+      "tifa",
+      {
+        hooks: VALID_HOOKS,
+        selectedHookLabel: "A",
+        hookScore: 91,
+        hypeScore: 88,
+        estimatedDurationSec: 50,
+        fullScript: DISTRIKLOL_HANDOFF_SCRIPT,
+      },
+      {
+        agent_id: "tifa",
+        domain_context: {
+          channel_slug: "distriklol",
+          idea_id: IDEA_ID,
+        },
+      }
+    );
+
+    assert.equal(res.ok, true);
+    assert.equal(res.domainPayload.selected_script, DISTRIKLOL_HANDOFF_SCRIPT);
+    assert.equal("dialogue_turns_json" in res.domainPayload, false);
+  });
+
+  await test("Increment 3.6M-C2: domain-payload rejects Distriklol Tifa with inconsistent dialogueTurns", async () => {
+    const res = buildValidatedDomainPayload(
+      "tifa",
+      {
+        hooks: VALID_HOOKS,
+        selectedHookLabel: "A",
+        hookScore: 91,
+        hypeScore: 88,
+        estimatedDurationSec: 50,
+        fullScript: DISTRIKLOL_HANDOFF_SCRIPT,
+        dialogueTurns: [
+          {
+            speaker: "kiko",
+            text: "Kalimat fiktif yang tidak pernah ada di dalam naskah utama.",
+          },
+        ],
+      },
+      {
+        agent_id: "tifa",
+        domain_context: {
+          channel_slug: "distriklol",
+          idea_id: IDEA_ID,
+        },
+      }
+    );
+
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 400);
+    assert.equal(res.code, "VALIDATION_FAILED");
+  });
+
   const passed = results.filter((r) => r.ok).length;
   console.log(
     `\nSUMMARY: ${passed}/${results.length} Nolan & Tifa unit tests passed.`

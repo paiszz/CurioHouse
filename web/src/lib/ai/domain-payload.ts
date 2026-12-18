@@ -203,6 +203,14 @@ export function buildValidatedDomainPayload(
 
     const rawIdeaId = domainContext.idea_id;
     const ideaId = isUuidString(rawIdeaId) ? rawIdeaId.trim() : null;
+    const isDistriklol = channelSlug?.trim().toLowerCase() === "distriklol";
+    const dialogueTurnsJson: Json | null =
+      isDistriklol && validation.value.dialogueTurns
+        ? validation.value.dialogueTurns.map((turn) => ({
+            speaker: turn.speaker,
+            text: turn.text,
+          }))
+        : null;
 
     return {
       ok: true,
@@ -210,6 +218,9 @@ export function buildValidatedDomainPayload(
         agent_id: "tifa",
         hooks_json: validation.value.hooks as unknown as Json,
         selected_script: validation.value.fullScript,
+        ...(dialogueTurnsJson !== null
+          ? { dialogue_turns_json: dialogueTurnsJson }
+          : {}),
         hook_score: validation.value.hookScore,
         hype_score: validation.value.hypeScore,
         ...(ideaId ? { idea_id: ideaId } : {}),

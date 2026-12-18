@@ -410,11 +410,21 @@ export async function runTifaScriptwriter(
       isWinner: h.isWinner,
     }));
 
+    const dialogueTurnsJson: Json | null =
+      channel.slug.trim().toLowerCase() === "distriklol" &&
+      aiRes.data.dialogueTurns
+        ? aiRes.data.dialogueTurns.map((turn) => ({
+            speaker: turn.speaker,
+            text: turn.text,
+          }))
+        : null;
+
     const { data: savedEpRows, error: saveEpErr } = await supabase
       .from("episodes")
       .update({
         hooks_json: hooksJson,
         selected_script: aiRes.data.fullScript,
+        dialogue_turns_json: dialogueTurnsJson,
         hook_score: aiRes.data.hookScore,
         hype_score: aiRes.data.hypeScore,
         status: "scripting",
