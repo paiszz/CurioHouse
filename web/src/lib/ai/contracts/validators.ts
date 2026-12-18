@@ -1,6 +1,8 @@
 import type { AiValidationResult } from "@/lib/ai/types";
 import type {
   ChannelDna,
+  DialogueSpeaker,
+  DialogueTurn,
   EvelynInput,
   EvelynOutput,
   HookLabel,
@@ -76,6 +78,7 @@ export interface ValidateTifaOptions {
     min: number;
     max: number;
   };
+  channelSlug?: string;
 }
 
 export interface ValidateRohanOptions {
@@ -540,6 +543,200 @@ export function validateNolanOutput(
   return { valid: true, value: { ideas } };
 }
 
+const TIFA_DIALOGUE_SPEAKER_ALLOWLIST: Readonly<Record<string, DialogueSpeaker>> = {
+  kiko: "kiko",
+  "pak kumis": "pak_kumis",
+  pakkumis: "pak_kumis",
+  bara: "bara",
+  narrator: "narrator",
+  narator: "narrator",
+};
+
+const MAX_TIFA_DIALOGUE_TURNS = 80;
+
+/**
+ * Deterministically normalizes a Tifa Distriklol dialogue speaker label.
+ * Accepts ONLY canonical actors (`kiko`, `pak_kumis`, `bara`) and `narrator`.
+ * Returns `null` for unknown, empty, compound, or non-string inputs (never falls back to Kiko).
+ */
+export function normalizeDialogueSpeaker(raw: unknown): DialogueSpeaker | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const normalized = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ");
+  if (!normalized) {
+    return null;
+  }
+  return TIFA_DIALOGUE_SPEAKER_ALLOWLIST[normalized] ?? null;
+}
+
+const LEADING_TIMECODE_REGEX =
+  /^[ \t]*\[[ \t]*\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]*[-–—][ \t]*\d{1,2}:\d{2}(?::\d{2})?)?[ \t]*\][ \t]*/;
+const LEADING_EDITORIAL_CUE_REGEX =
+  /^[ \t]*(?:hard[ \t-]?cut|jump[ \t-]?cut|smash[ \t-]?cut|punch[ \t-]?cut)[ \t]*[!:.–—-]*[ \t]*/i;
+const LEADING_SPEAKER_PREFIX_REGEX = /^([A-Za-z][A-Za-z0-9 _-]{0,30})\s*:\s*/;
+
+interface ScriptToken {
+  word: string;
+  explicitSpeaker: DialogueSpeaker | null;
+}
+
+function tokenizeNormalizedWords(text: string): string[] {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned ? cleaned.split(" ") : [];
+}
+
+/**
+ * Parses `fullScript` line-by-line into ordered spoken word tokens:
+ * - Strips explicit leading bracket timecodes (`[00:00-00:03]`) and explicit leading cut cues (`Hard-cut!`).
+ * - Detects explicit canonical speaker prefixes (`Kiko:`, `Pak Kumis:`, `Bara:`, `Narator:`/`Narrator:`)
+ *   and attaches `explicitSpeaker` metadata to every token on that line without deleting dialogue words.
+ */
+function parseScriptTokens(fullScript: string): ScriptToken[] {
+  const lines = fullScript.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const tokens: ScriptToken[] = [];
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+
+    // Strip leading timecode(s) and explicit editorial cut cue(s) at start of line only
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const withoutTime = line.replace(LEADING_TIMECODE_REGEX, "");
+      if (withoutTime !== line) {
+        line = withoutTime.trimStart();
+        changed = true;
+      }
+      const withoutCue = line.replace(LEADING_EDITORIAL_CUE_REGEX, "");
+      if (withoutCue !== line) {
+        line = withoutCue.trimStart();
+        changed = true;
+      }
+    }
+
+    if (!line) {
+      continue;
+    }
+
+    let explicitSpeaker: DialogueSpeaker | null = null;
+    const prefixMatch = LEADING_SPEAKER_PREFIX_REGEX.exec(line);
+    if (prefixMatch) {
+      const parsedSpeaker = normalizeDialogueSpeaker(prefixMatch[1]);
+      if (parsedSpeaker !== null) {
+        explicitSpeaker = parsedSpeaker;
+        line = line.slice(prefixMatch[0].length).trimStart();
+      }
+    }
+
+    const lineWords = tokenizeNormalizedWords(line);
+    for (const word of lineWords) {
+      tokens.push({ word, explicitSpeaker });
+    }
+  }
+
+  return tokens;
+}
+
+/**
+ * Strictly validates one-to-one sequential alignment between `dialogueTurns` and `fullScript`:
+ * - Rejects empty/cue-only scripts.
+ * - Each script token can be consumed at most once (blocks duplicate turns).
+ * - Each turn must match sequentially from the current cursor (blocks reordering & fabricated turns):
+ *   short turns (<=3 words) require 100% match; longer turns require >=90% match.
+ * - Gaps between/before/after turns cannot skip entire dialogue lines (<=1 token local skip tolerance,
+ *   and >=95% global script coverage + >=95% global turn token match).
+ * - Explicit speaker prefixes in `fullScript` (`Pak Kumis:`, `Kiko:`, `Bara:`, `Narator:`)
+ *   MUST match `turn.speaker` on every consumed token.
+ */
+function areDialogueTurnsConsistentWithFullScript(
+  turns: readonly DialogueTurn[],
+  fullScript: string
+): boolean {
+  const scriptTokens = parseScriptTokens(fullScript);
+  if (scriptTokens.length === 0) {
+    return false;
+  }
+
+  let cursor = 0;
+  let totalTurnTokens = 0;
+  let totalMatchedTokens = 0;
+
+  for (const turn of turns) {
+    const turnTokens = tokenizeNormalizedWords(turn.text);
+    if (turnTokens.length === 0) {
+      return false;
+    }
+    totalTurnTokens += turnTokens.length;
+
+    const prevCursor = cursor;
+    let turnMatched = 0;
+    let firstMatchIdx = -1;
+
+    for (const token of turnTokens) {
+      // Allow bounded local lookahead (<= 2 tokens) so minor word/punctuation splits stay tolerant
+      // without ever jumping across an omitted dialogue turn.
+      const maxSearchIdx = Math.min(scriptTokens.length - 1, cursor + 2);
+      let foundIdx = -1;
+      for (let i = cursor; i <= maxSearchIdx; i += 1) {
+        if (scriptTokens[i].word === token) {
+          foundIdx = i;
+          break;
+        }
+      }
+
+      if (foundIdx !== -1) {
+        const matchedScriptToken = scriptTokens[foundIdx];
+        if (
+          matchedScriptToken.explicitSpeaker !== null &&
+          matchedScriptToken.explicitSpeaker !== turn.speaker
+        ) {
+          return false;
+        }
+        if (firstMatchIdx === -1) {
+          firstMatchIdx = foundIdx;
+        }
+        turnMatched += 1;
+        cursor = foundIdx + 1;
+      }
+    }
+
+    // Per-turn match completeness (blocks fabricated turns & duplicate turns)
+    const minTurnMatchRatio = turnTokens.length <= 3 ? 1.0 : 0.9;
+    if (turnMatched / turnTokens.length < minTurnMatchRatio) {
+      return false;
+    }
+
+    // Reject skipped script dialogue before this turn (allow at most 1 stray token)
+    if (firstMatchIdx === -1 || firstMatchIdx - prevCursor > 1) {
+      return false;
+    }
+
+    totalMatchedTokens += turnMatched;
+  }
+
+  // Reject unconsumed trailing script dialogue (allow at most 1 stray token)
+  const trailingUnconsumed = scriptTokens.length - cursor;
+  if (trailingUnconsumed > 1) {
+    return false;
+  }
+
+  const orderedMatchRatio = totalMatchedTokens / totalTurnTokens;
+  const scriptCoverageRatio = totalMatchedTokens / scriptTokens.length;
+  return orderedMatchRatio >= 0.95 && scriptCoverageRatio >= 0.95;
+}
+
 /**
  * Validates Tifa output: exactly 3 hooks (A, B, C) with scores 0–100,
  * single winner matching `selectedHookLabel`, target duration (default 45–60s
@@ -654,6 +851,63 @@ export function validateTifaOutput(
     return { valid: false, reason: "`fullScript` wajib diisi." };
   }
 
+  const normalizedChannelSlug =
+    typeof options?.channelSlug === "string"
+      ? options.channelSlug.trim().toLowerCase()
+      : null;
+  const allowDialogueTurns =
+    normalizedChannelSlug === null || normalizedChannelSlug === "distriklol";
+
+  let dialogueTurns: DialogueTurn[] | undefined;
+  if (allowDialogueTurns && parsed.dialogueTurns !== undefined) {
+    if (
+      !Array.isArray(parsed.dialogueTurns) ||
+      parsed.dialogueTurns.length === 0 ||
+      parsed.dialogueTurns.length > MAX_TIFA_DIALOGUE_TURNS
+    ) {
+      return {
+        valid: false,
+        reason: `\`dialogueTurns\` harus berupa array non-kosong (maks ${MAX_TIFA_DIALOGUE_TURNS} item).`,
+      };
+    }
+
+    const validatedTurns: DialogueTurn[] = [];
+    for (let idx = 0; idx < parsed.dialogueTurns.length; idx += 1) {
+      const rawTurn = parsed.dialogueTurns[idx];
+      if (!isRecord(rawTurn)) {
+        return {
+          valid: false,
+          reason: `\`dialogueTurns[${idx}]\` harus berupa objek { speaker, text }.`,
+        };
+      }
+      const speaker = normalizeDialogueSpeaker(rawTurn.speaker);
+      if (!speaker) {
+        return {
+          valid: false,
+          reason: `Speaker '${String(rawTurn.speaker)}' pada \`dialogueTurns[${idx}]\` tidak dikenal atau kosong.`,
+        };
+      }
+      const text = readNonEmptyString(rawTurn.text, 1000);
+      if (!text) {
+        return {
+          valid: false,
+          reason: `\`dialogueTurns[${idx}].text\` wajib berupa string non-kosong.`,
+        };
+      }
+      validatedTurns.push({ speaker, text });
+    }
+
+    if (!areDialogueTurnsConsistentWithFullScript(validatedTurns, fullScript)) {
+      return {
+        valid: false,
+        reason:
+          "`dialogueTurns` tidak konsisten dengan isi atau urutan `fullScript`.",
+      };
+    }
+
+    dialogueTurns = validatedTurns;
+  }
+
   return {
     valid: true,
     value: {
@@ -663,6 +917,7 @@ export function validateTifaOutput(
       hypeScore,
       estimatedDurationSec: estDuration,
       fullScript,
+      ...(dialogueTurns !== undefined ? { dialogueTurns } : {}),
     },
   };
 }

@@ -373,12 +373,12 @@ export async function runTifaScriptwriter(
     const aiRes = await generateJson<TifaOutput>({
       ...prompt,
       validate: (parsed) =>
-        validateTifaOutput(
-          parsed,
-          payload.targetDurationSec
+        validateTifaOutput(parsed, {
+          ...(payload.targetDurationSec
             ? { targetDurationSec: payload.targetDurationSec }
-            : undefined
-        ),
+            : {}),
+          channelSlug: channel.slug,
+        }),
     });
 
     if (!aiRes.ok) {

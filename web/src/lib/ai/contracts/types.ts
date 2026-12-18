@@ -85,6 +85,13 @@ export interface TifaHookOption {
   isWinner: boolean;
 }
 
+export type DialogueSpeaker = RohanVisibleActorId | "narrator";
+
+export interface DialogueTurn {
+  speaker: DialogueSpeaker;
+  text: string;
+}
+
 export interface TifaOutput {
   hooks: [TifaHookOption, TifaHookOption, TifaHookOption];
   selectedHookLabel: HookLabel;
@@ -92,6 +99,7 @@ export interface TifaOutput {
   hypeScore: number;
   estimatedDurationSec: number;
   fullScript: string;
+  dialogueTurns?: DialogueTurn[];
 }
 
 // ============================================================================

@@ -181,10 +181,14 @@ export function buildValidatedDomainPayload(
     const targetDurationSec = validationOptions
       ? readTargetDurationSec(validationOptions.targetDurationSec)
       : undefined;
-    const validation = validateTifaOutput(
-      candidateOutput,
-      targetDurationSec ? { targetDurationSec } : undefined
-    );
+    const channelSlug =
+      typeof domainContext.channel_slug === "string"
+        ? domainContext.channel_slug
+        : undefined;
+    const validation = validateTifaOutput(candidateOutput, {
+      ...(targetDurationSec ? { targetDurationSec } : {}),
+      ...(channelSlug ? { channelSlug } : {}),
+    });
 
     if (!validation.valid) {
       return {

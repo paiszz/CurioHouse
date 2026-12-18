@@ -1,5 +1,7 @@
 export type {
   ChannelDna,
+  DialogueSpeaker,
+  DialogueTurn,
   EvelynInput,
   EvelynOutput,
   EvelynSocialCaptionPackage,
@@ -43,6 +45,7 @@ export type {
 } from "@/lib/ai/contracts/validators";
 
 export {
+  normalizeDialogueSpeaker,
   normalizeDistriklolVisibleActorId,
   sanitizeRohanCameraPlan,
   toSerializedPlatformCaptions,

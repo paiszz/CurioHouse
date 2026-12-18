@@ -1147,6 +1147,369 @@ async function run() {
     }
   });
 
+  await test("25. Increment 3.6M-B: Tifa structured dialogueTurns (Distriklol speakers, narrator, order, consistency, rejections, legacy, LunaVault isolation)", async () => {
+    const baseHooks = [
+      { label: "A", text: "Hook A", score: 75, rationale: "ok", isWinner: false },
+      { label: "B", text: "Hook B", score: 92, rationale: "terkuat", isWinner: true },
+      { label: "C", text: "Hook C", score: 80, rationale: "bagus", isWinner: false },
+    ];
+
+    // 1. Prompt isolation: Distriklol requests dialogueTurns; LunaVault unchanged
+    const distPrompt = contracts.buildTifaPrompt({
+      channelDna: DISTRIKLOL_DNA,
+      selectedIdea: { title: "Portal Komplek", summary: "Satpam nanya alasan hidup", sourceReference: null },
+    });
+    assert.match(distPrompt.systemPrompt, /dialogueTurns/);
+    assert.match(distPrompt.systemPrompt, /pak_kumis/);
+    assert.match(distPrompt.systemPrompt, /narrator/);
+
+    const lunaPrompt = contracts.buildTifaPrompt({
+      channelDna: LUNAVAULT_DNA,
+      selectedIdea: { title: "Arsip 1977", summary: "Sinyal radio misterius", sourceReference: null },
+    });
+    assert.doesNotMatch(lunaPrompt.systemPrompt, /dialogueTurns/);
+
+    // 2. Mixed character (Kiko, Pak Kumis, Bara) + narrator in exact order, tolerant of punctuation/whitespace
+    const fullScript =
+      "Di distrik ini, beli galon saja butuh alasan hidup.\n" +
+      "Pak Kumis: Stop! Sebelum portal dibuka, sebutkan alasan hidup lo!\n" +
+      "Kiko: Saya cuma mau beli galon, Pak.\n" +
+      "Bara: Santai aja, ini prosedur standar komplek.";
+    const validMixed = contracts.validateTifaOutput(
+      {
+        hooks: baseHooks,
+        selectedHookLabel: "B",
+        hypeScore: 88,
+        estimatedDurationSec: 52,
+        fullScript,
+        dialogueTurns: [
+          { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+          { speaker: "Pak Kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+          { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+          { speaker: "BARA", text: "Santai aja ini prosedur standar komplek." },
+        ],
+      },
+      { channelSlug: "distriklol" }
+    );
+    assert.equal(validMixed.valid, true);
+    assert.deepEqual(validMixed.value.dialogueTurns, [
+      { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+      { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+      { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+      { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+    ]);
+
+    // 3. Reject unknown speaker, empty speaker, empty text, empty array, non-array
+    const badTurnPayloads = [
+      [{ speaker: "unknown_npc", text: "Halo semua" }],
+      [{ speaker: "kiko dan bara", text: "Halo semua" }],
+      [{ speaker: "", text: "Halo semua" }],
+      [{ speaker: "kiko", text: "   " }],
+      [],
+      "not-an-array",
+    ];
+    for (const badTurns of badTurnPayloads) {
+      const res = contracts.validateTifaOutput(
+        {
+          hooks: baseHooks,
+          selectedHookLabel: "B",
+          hypeScore: 85,
+          estimatedDurationSec: 50,
+          fullScript: "Halo semua",
+          dialogueTurns: badTurns,
+        },
+        { channelSlug: "distriklol" }
+      );
+      assert.equal(res.valid, false, `Expected invalid dialogueTurns to fail: ${JSON.stringify(badTurns)}`);
+    }
+
+    // 4. Reject dialogueTurns inconsistent with fullScript or reversed order
+    const inconsistentRes = contracts.validateTifaOutput(
+      {
+        hooks: baseHooks,
+        selectedHookLabel: "B",
+        hypeScore: 85,
+        estimatedDurationSec: 50,
+        fullScript,
+        dialogueTurns: [
+          { speaker: "kiko", text: "Kalimat ini sama sekali tidak ada di naskah utama." },
+          { speaker: "bara", text: "Konten karangan lain yang tidak cocok." },
+        ],
+      },
+      { channelSlug: "distriklol" }
+    );
+    assert.equal(inconsistentRes.valid, false);
+
+    const reversedOrderRes = contracts.validateTifaOutput(
+      {
+        hooks: baseHooks,
+        selectedHookLabel: "B",
+        hypeScore: 85,
+        estimatedDurationSec: 50,
+        fullScript,
+        dialogueTurns: [
+          { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+          { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+          { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+          { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        ],
+      },
+      { channelSlug: "distriklol" }
+    );
+    assert.equal(reversedOrderRes.valid, false);
+
+    // 5. Legacy output without dialogueTurns remains valid and omits key
+    const legacyRes = contracts.validateTifaOutput(
+      {
+        hooks: baseHooks,
+        selectedHookLabel: "B",
+        hypeScore: 85,
+        estimatedDurationSec: 50,
+        fullScript,
+      },
+      { channelSlug: "distriklol" }
+    );
+    assert.equal(legacyRes.valid, true);
+    assert.equal("dialogueTurns" in legacyRes.value, false);
+
+    // 6. LunaVault isolation: strips/ignores injected dialogueTurns completely
+    const lunaRes = contracts.validateTifaOutput(
+      {
+        hooks: baseHooks,
+        selectedHookLabel: "B",
+        hypeScore: 89,
+        estimatedDurationSec: 55,
+        fullScript: "Berkas rahasia dibuka malam ini.",
+        dialogueTurns: [{ speaker: "kiko", text: "Berkas rahasia dibuka malam ini." }],
+      },
+      { channelSlug: "lunavault" }
+    );
+    assert.equal(lunaRes.valid, true);
+    assert.equal("dialogueTurns" in lunaRes.value, false);
+  });
+
+  await test("26. Increment 3.6M-B Fix: hardened dialogueTurns validator (all 10 primary + 7 additional edge cases)", async () => {
+    const baseHooks = [
+      { label: "A", text: "Hook A", score: 75, rationale: "ok", isWinner: false },
+      { label: "B", text: "Hook B", score: 92, rationale: "terkuat", isWinner: true },
+      { label: "C", text: "Hook C", score: 80, rationale: "bagus", isWinner: false },
+    ];
+    const check = (script, turns) =>
+      contracts.validateTifaOutput(
+        {
+          hooks: baseHooks,
+          selectedHookLabel: "B",
+          hypeScore: 88,
+          estimatedDurationSec: 52,
+          fullScript: script,
+          dialogueTurns: turns,
+        },
+        { channelSlug: "distriklol" }
+      );
+
+    const script4 =
+      "Di distrik ini, beli galon saja butuh alasan hidup.\n" +
+      "Pak Kumis: Stop! Sebelum portal dibuka, sebutkan alasan hidup lo!\n" +
+      "Kiko: Saya cuma mau beli galon, Pak.\n" +
+      "Bara: Santai aja, ini prosedur standar komplek.";
+
+    // 1. All complete & ordered -> PASS
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      true
+    );
+
+    // 2. 50% dialog missing -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+      ]).valid,
+      false
+    );
+
+    // 3. One important dialog missing (Kiko turn dropped) -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      false
+    );
+
+    // 4. Order changed (swap Pak Kumis & Kiko) -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      false
+    );
+
+    // 5. Fabricated extra turn -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+        { speaker: "kiko", text: "Tambahan fiktif lima kata ekstra." },
+      ]).valid,
+      false
+    );
+
+    // 6. Unknown speaker -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "alien", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+      ]).valid,
+      false
+    );
+
+    // 7. Duplicate turn -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "pak_kumis", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      false
+    );
+
+    // 8. Whitespace & punctuation tolerance -> PASS
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di  distrik ini... beli galon saja, butuh alasan hidup!" },
+        { speaker: "pak_kumis", text: "Stop, sebelum portal dibuka sebutkan alasan hidup lo?" },
+        { speaker: "kiko", text: "Saya cuma mau beli galon... Pak!" },
+        { speaker: "bara", text: "Santai aja; ini prosedur standar komplek" },
+      ]).valid,
+      true
+    );
+
+    // 9. Explicit speaker prefixes + bracket timestamps -> PASS when consistent
+    const timedPrefixedScript =
+      "[00:00-00:03] NARATOR: Di distrik ini, beli galon saja butuh alasan hidup.\n" +
+      "[00:03-00:06] Hard-cut! PAK KUMIS: \"Stop! Sebelum portal dibuka, sebutkan alasan hidup lo!\"\n" +
+      "[00:06-00:09] KIKO: \"Saya cuma mau beli galon, Pak.\"\n" +
+      "[00:09-00:12] BARA: \"Santai aja, ini prosedur standar komplek.\"";
+    assert.equal(
+      check(timedPrefixedScript, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "pak_kumis", text: "Stop sebelum portal dibuka sebutkan alasan hidup lo." },
+        { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "bara", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      true
+    );
+
+    // 10. Speaker conflicts with explicit prefix in script -> REJECT
+    assert.equal(
+      check(script4, [
+        { speaker: "narrator", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "bara", text: "Stop! Sebelum portal dibuka sebutkan alasan hidup lo!" },
+        { speaker: "kiko", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "pak_kumis", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      false
+    );
+
+    // 11. Two turns with identical text but different speakers -> PASS when matching prefixes, REJECT when swapped
+    const sameTextScript = "Kiko: Apa?\nPak Kumis: Apa?";
+    assert.equal(
+      check(sameTextScript, [
+        { speaker: "kiko", text: "Apa?" },
+        { speaker: "pak_kumis", text: "Apa?" },
+      ]).valid,
+      true
+    );
+    assert.equal(
+      check(sameTextScript, [
+        { speaker: "pak_kumis", text: "Apa?" },
+        { speaker: "kiko", text: "Apa?" },
+      ]).valid,
+      false
+    );
+
+    // 12. Short 1-2 word dialogue -> PASS when exact, REJECT if fabricated
+    assert.equal(
+      check("Pak Kumis: Stop!\nKiko: Siap Pak.", [
+        { speaker: "pak_kumis", text: "Stop!" },
+        { speaker: "kiko", text: "Siap Pak." },
+      ]).valid,
+      true
+    );
+    assert.equal(
+      check("Pak Kumis: Stop!\nKiko: Siap Pak.", [
+        { speaker: "pak_kumis", text: "Jalan!" },
+        { speaker: "kiko", text: "Siap Pak." },
+      ]).valid,
+      false
+    );
+
+    // 13. Repeated text in multiple parts of script -> PASS when all occurrences covered in order
+    const repeatedScript =
+      "Pak Kumis: Stop!\nKiko: Kenapa Pak?\nPak Kumis: Stop!";
+    assert.equal(
+      check(repeatedScript, [
+        { speaker: "pak_kumis", text: "Stop!" },
+        { speaker: "kiko", text: "Kenapa Pak?" },
+        { speaker: "pak_kumis", text: "Stop!" },
+      ]).valid,
+      true
+    );
+
+    // 14. Narration containing character names mid-sentence -> PASS as narrator
+    const narrationWithNames =
+      "Kiko berjalan mendekati Pak Kumis yang menjaga portal bersama Bara.";
+    assert.equal(
+      check(narrationWithNames, [
+        { speaker: "narrator", text: "Kiko berjalan mendekati Pak Kumis yang menjaga portal bersama Bara." },
+      ]).valid,
+      true
+    );
+
+    // 15. Script with timestamps but NO speaker prefixes -> PASS
+    const timedNoPrefix =
+      "[00:00-00:03] Portal komplek ini aneh banget.\n[00:03-00:06] Saya cuma mau beli galon.";
+    assert.equal(
+      check(timedNoPrefix, [
+        { speaker: "narrator", text: "Portal komplek ini aneh banget." },
+        { speaker: "kiko", text: "Saya cuma mau beli galon." },
+      ]).valid,
+      true
+    );
+
+    // 16. Script containing ONLY timestamps / editorial cues -> REJECT
+    assert.equal(
+      check("[00:00-00:02] Hard-cut!\n[00:02-00:04] Jump-cut!", [
+        { speaker: "narrator", text: "Hard-cut!" },
+      ]).valid,
+      false
+    );
+
+    // 17. All text correct but speaker order swapped against explicit prefixes -> REJECT
+    assert.equal(
+      check(timedPrefixedScript, [
+        { speaker: "kiko", text: "Di distrik ini beli galon saja butuh alasan hidup." },
+        { speaker: "narrator", text: "Stop sebelum portal dibuka sebutkan alasan hidup lo." },
+        { speaker: "bara", text: "Saya cuma mau beli galon Pak." },
+        { speaker: "pak_kumis", text: "Santai aja ini prosedur standar komplek." },
+      ]).valid,
+      false
+    );
+  });
+
   const passed = results.filter((r) => r.ok).length;
   console.log(`\nSUMMARY: ${passed}/${results.length} readiness & contract unit tests passed.`);
 }
