@@ -1034,3 +1034,41 @@ test("3.6I-C [Tests 1-12]: RenderProps per-scene visibleActors, direct speakerTi
     }
   }
 });
+
+test("Increment 3.6M-F-B: Root.tsx additively registers DistriklolHybrid25D alongside legacy compositions with unique IDs", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const rootPath = path.resolve(process.cwd(), "video/src/Root.tsx");
+  const fallbackRootPath = path.resolve(process.cwd(), "src/Root.tsx");
+  const resolvedRoot = fs.existsSync(rootPath) ? rootPath : fallbackRootPath;
+  const source = fs.readFileSync(resolvedRoot, "utf8");
+
+  const idMatches = [...source.matchAll(/<Composition[\s\S]*?id="([^"]+)"/g)].map(
+    (m) => m[1]
+  );
+  assert.ok(idMatches.length >= 9, `Expected >= 9 compositions, got ${idMatches.length}`);
+  assert.equal(
+    new Set(idMatches).size,
+    idMatches.length,
+    `Duplicate composition IDs found in Root.tsx: ${idMatches.join(", ")}`
+  );
+
+  // Additive registration of DistriklolHybrid25D
+  assert.ok(idMatches.includes("DistriklolHybrid25D"));
+  assert.match(
+    source,
+    /<Composition[\s\S]*?id="DistriklolHybrid25D"[\s\S]*?component=\{Hybrid25DComposition\}/
+  );
+
+  // Legacy production compositions remain intact
+  assert.ok(idMatches.includes("Distriklol"));
+  assert.match(
+    source,
+    /<Composition[\s\S]*?id="Distriklol"[\s\S]*?component=\{DistriklolComposition\}/
+  );
+  assert.ok(idMatches.includes("LunaVaultComposition"));
+  assert.match(
+    source,
+    /<Composition[\s\S]*?id="LunaVaultComposition"[\s\S]*?component=\{LunaVaultComposition\}/
+  );
+});

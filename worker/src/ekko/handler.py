@@ -140,7 +140,23 @@ def create_ekko_render_handler(
                     f"Job channel_slug '{job_channel}' does not match episode channel '{ep_input.channel_slug}'."
                 )
 
-            composition_id = resolve_composition_id_for_channel(ep_input.channel_slug)
+            # Pin composition routing once at job start (never re-read env mid-job)
+            pinned_hybrid25d_enabled = bool(config.distriklol_hybrid25d_enabled)
+            pinned_speaker_aware_enabled = bool(
+                config.speaker_aware_synthesis_enabled
+            )
+            composition_id = resolve_composition_id_for_channel(
+                ep_input.channel_slug,
+                distriklol_hybrid25d_enabled=pinned_hybrid25d_enabled,
+            )
+            ctx.log(
+                "Ekko render routing pinned: "
+                f"episode_id={ep_input.episode_id}, "
+                f"channel_slug={ep_input.channel_slug}, "
+                f"composition_id={composition_id}, "
+                f"hybrid25d_enabled={str(pinned_hybrid25d_enabled).lower()}, "
+                f"speaker_aware_synthesis_enabled={str(pinned_speaker_aware_enabled).lower()}"
+            )
 
             # 2. Hydrate Marika artifacts (`final_audio.mp3` + `timestamps.json`)
             _assert_lease_active(ctx, "before_hydrate")
@@ -274,6 +290,7 @@ def create_ekko_render_handler(
             return {
                 "videoUrl": video_uri,
                 "compositionId": composition_id,
+                "hybrid25dEnabled": pinned_hybrid25d_enabled,
                 "channelSlug": ep_input.channel_slug,
                 "episodeId": ep_input.episode_id,
                 "elapsedSec": render_res.elapsed_sec,

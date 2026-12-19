@@ -40,17 +40,35 @@ CHANNEL_COMPOSITION_MAP: dict[str, str] = {
     "lunavault": "LunaVaultComposition",
 }
 
+DISTRIKLOL_HYBRID25D_COMPOSITION_ID = "DistriklolHybrid25D"
 
-def resolve_composition_id_for_channel(channel_slug: str) -> str:
-    """Maps a validated CurioHouse channel slug to its production Remotion composition ID."""
+
+def resolve_composition_id_for_channel(
+    channel_slug: str,
+    *,
+    distriklol_hybrid25d_enabled: bool = False,
+) -> str:
+    """Maps a validated CurioHouse channel slug to its Remotion composition ID.
+
+    Default routing always returns the legacy production composition from
+    ``CHANNEL_COMPOSITION_MAP``. Only ``distriklol`` with
+    ``distriklol_hybrid25d_enabled=True`` routes to ``DistriklolHybrid25D``.
+    ``lunavault`` is never routed to Hybrid 2.5D, and unknown channels fail closed.
+    """
     if not isinstance(channel_slug, str) or not channel_slug.strip():
         raise PermanentJobError("Invalid channel_slug: expected non-empty string.")
+    if not isinstance(distriklol_hybrid25d_enabled, bool):
+        raise PermanentJobError(
+            "Invalid distriklol_hybrid25d_enabled flag: expected boolean."
+        )
     clean = channel_slug.strip().lower()
     comp_id = CHANNEL_COMPOSITION_MAP.get(clean)
     if comp_id is None:
         raise PermanentJobError(
             f"Unsupported channel_slug for Remotion composition mapping: '{clean}'."
         )
+    if clean == "distriklol" and distriklol_hybrid25d_enabled:
+        return DISTRIKLOL_HYBRID25D_COMPOSITION_ID
     return comp_id
 
 MIN_SCENE_DURATION_SEC = 0.05

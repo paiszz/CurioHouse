@@ -1815,5 +1815,240 @@ class TestStage3H71TimeoutAndStageTimings(unittest.TestCase):
             self.assertNotIn("total=n/a", line)
 
 
+class Hybrid25DRoutingAndFeatureFlagTests(unittest.TestCase):
+    """Increment 3.6M-F-B — Feature flag parsing, composition routing, pinning & observability."""
+
+    def _base_env(self, **extra: str) -> dict[str, str]:
+        env = {
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_SECRET_KEY": "secret-test-key",
+            "WORKER_ID": "worker-flag-test",
+        }
+        env.update(extra)
+        return env
+
+    def test_01_flag_defaults_false_and_rejects_invalid_env_values(self) -> None:
+        cfg_default = WorkerConfig.from_env(env=self._base_env())
+        self.assertFalse(cfg_default.distriklol_hybrid25d_enabled)
+        self.assertFalse(cfg_default.speaker_aware_synthesis_enabled)
+
+        for raw in ("false", "0", "no", "off", "FALSE", ""):
+            cfg = WorkerConfig.from_env(
+                env=self._base_env(WORKER_DISTRIKLOL_HYBRID25D_ENABLED=raw)
+            )
+            self.assertFalse(cfg.distriklol_hybrid25d_enabled, f"Expected False for {raw!r}")
+
+        for raw in ("true", "1", "yes", "on", "TRUE"):
+            cfg = WorkerConfig.from_env(
+                env=self._base_env(WORKER_DISTRIKLOL_HYBRID25D_ENABLED=raw)
+            )
+            self.assertTrue(cfg.distriklol_hybrid25d_enabled, f"Expected True for {raw!r}")
+
+        for bad in ("maybe", "2", "hybrid", "enabled"):
+            with self.assertRaises(ValueError):
+                WorkerConfig.from_env(
+                    env=self._base_env(WORKER_DISTRIKLOL_HYBRID25D_ENABLED=bad)
+                )
+
+    def test_02_flags_are_independent(self) -> None:
+        cfg_a = WorkerConfig.from_env(
+            env=self._base_env(
+                WORKER_DISTRIKLOL_HYBRID25D_ENABLED="true",
+                WORKER_SPEAKER_AWARE_SYNTHESIS_ENABLED="false",
+            )
+        )
+        self.assertTrue(cfg_a.distriklol_hybrid25d_enabled)
+        self.assertFalse(cfg_a.speaker_aware_synthesis_enabled)
+
+        cfg_b = WorkerConfig.from_env(
+            env=self._base_env(
+                WORKER_DISTRIKLOL_HYBRID25D_ENABLED="false",
+                WORKER_SPEAKER_AWARE_SYNTHESIS_ENABLED="true",
+            )
+        )
+        self.assertFalse(cfg_b.distriklol_hybrid25d_enabled)
+        self.assertTrue(cfg_b.speaker_aware_synthesis_enabled)
+
+    def test_03_composition_routing_matrix_and_fail_closed(self) -> None:
+        from worker.src.ekko.contracts import (
+            CHANNEL_COMPOSITION_MAP,
+            DISTRIKLOL_HYBRID25D_COMPOSITION_ID,
+        )
+
+        # Default map must stay legacy
+        self.assertEqual(CHANNEL_COMPOSITION_MAP["distriklol"], "Distriklol")
+        self.assertEqual(CHANNEL_COMPOSITION_MAP["lunavault"], "LunaVaultComposition")
+        self.assertEqual(DISTRIKLOL_HYBRID25D_COMPOSITION_ID, "DistriklolHybrid25D")
+
+        # Distriklol OFF vs ON
+        self.assertEqual(resolve_composition_id_for_channel("distriklol"), "Distriklol")
+        self.assertEqual(
+            resolve_composition_id_for_channel(
+                "distriklol", distriklol_hybrid25d_enabled=False
+            ),
+            "Distriklol",
+        )
+        self.assertEqual(
+            resolve_composition_id_for_channel(
+                "distriklol", distriklol_hybrid25d_enabled=True
+            ),
+            "DistriklolHybrid25D",
+        )
+
+        # LunaVault never routed to Hybrid 2.5D
+        self.assertEqual(
+            resolve_composition_id_for_channel(
+                "lunavault", distriklol_hybrid25d_enabled=False
+            ),
+            "LunaVaultComposition",
+        )
+        self.assertEqual(
+            resolve_composition_id_for_channel(
+                "lunavault", distriklol_hybrid25d_enabled=True
+            ),
+            "LunaVaultComposition",
+        )
+
+        # Unknown channel and non-bool flag fail closed
+        for unknown in ("unknown", "other_channel", "", "   "):
+            with self.assertRaises(PermanentJobError):
+                resolve_composition_id_for_channel(
+                    unknown, distriklol_hybrid25d_enabled=True
+                )
+        with self.assertRaises(PermanentJobError):
+            resolve_composition_id_for_channel(
+                "distriklol", distriklol_hybrid25d_enabled="true"  # type: ignore[arg-type]
+            )
+
+    def test_04_handler_distriklol_default_off_uses_legacy_and_logs_routing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="distriklol")
+            cfg = _make_config(tmp_path)
+            self.assertFalse(cfg.distriklol_hybrid25d_enabled)
+
+            logs: list[str] = []
+            base_ctx = _make_ctx(work_dir, channel_slug="distriklol")
+            ctx = JobExecutionContext(
+                job=base_ctx.job,
+                work_dir=base_ctx.work_dir,
+                lease_lost_event=base_ctx.lease_lost_event,
+                shutdown_event=base_ctx.shutdown_event,
+                log=logs.append,
+            )
+
+            captured_cmds: list[list[str]] = []
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+                return _FakePopen(cmd, on_start=captured_cmds.append, **kwargs)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                popen_factory=_fake_popen,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            result = handler(ctx)
+
+            self.assertEqual(result["compositionId"], "Distriklol")
+            self.assertFalse(result["hybrid25dEnabled"])
+            self.assertIn("Distriklol", captured_cmds[0])
+            self.assertNotIn("DistriklolHybrid25D", captured_cmds[0])
+
+            routing_logs = [l for l in logs if l.startswith("Ekko render routing pinned:")]
+            self.assertEqual(len(routing_logs), 1)
+            rlog = routing_logs[0]
+            self.assertIn(f"episode_id={EPISODE_ID}", rlog)
+            self.assertIn("channel_slug=distriklol", rlog)
+            self.assertIn("composition_id=Distriklol", rlog)
+            self.assertIn("hybrid25d_enabled=false", rlog)
+            self.assertIn("speaker_aware_synthesis_enabled=false", rlog)
+            self.assertNotIn("secret-test-key", rlog)
+
+    def test_05_handler_distriklol_flag_on_routes_hybrid25d_and_pins_mid_job(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="distriklol")
+            cfg = _make_config(
+                tmp_path,
+                distriklol_hybrid25d_enabled=True,
+                speaker_aware_synthesis_enabled=False,
+            )
+
+            logs: list[str] = []
+            base_ctx = _make_ctx(work_dir, channel_slug="distriklol")
+            ctx = JobExecutionContext(
+                job=base_ctx.job,
+                work_dir=base_ctx.work_dir,
+                lease_lost_event=base_ctx.lease_lost_event,
+                shutdown_event=base_ctx.shutdown_event,
+                log=logs.append,
+            )
+
+            captured_cmds: list[list[str]] = []
+            prev_env = os.environ.get("WORKER_DISTRIKLOL_HYBRID25D_ENABLED")
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+                # Mutate env mid-job to prove composition_id stays pinned
+                os.environ["WORKER_DISTRIKLOL_HYBRID25D_ENABLED"] = "false"
+                return _FakePopen(cmd, on_start=captured_cmds.append, **kwargs)
+
+            try:
+                handler = create_ekko_render_handler(
+                    supabase,
+                    cfg,
+                    popen_factory=_fake_popen,
+                    subprocess_runner=_make_ffprobe_runner(),
+                )
+                result = handler(ctx)
+            finally:
+                if prev_env is None:
+                    os.environ.pop("WORKER_DISTRIKLOL_HYBRID25D_ENABLED", None)
+                else:
+                    os.environ["WORKER_DISTRIKLOL_HYBRID25D_ENABLED"] = prev_env
+
+            self.assertEqual(result["compositionId"], "DistriklolHybrid25D")
+            self.assertTrue(result["hybrid25dEnabled"])
+            self.assertIn("DistriklolHybrid25D", captured_cmds[0])
+
+            routing_logs = [l for l in logs if l.startswith("Ekko render routing pinned:")]
+            self.assertEqual(len(routing_logs), 1)
+            rlog = routing_logs[0]
+            self.assertIn("composition_id=DistriklolHybrid25D", rlog)
+            self.assertIn("hybrid25d_enabled=true", rlog)
+            self.assertIn("speaker_aware_synthesis_enabled=false", rlog)
+
+    def test_06_handler_lunavault_stays_lunavault_even_when_hybrid_flag_on(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="lunavault")
+            cfg = _make_config(tmp_path, distriklol_hybrid25d_enabled=True)
+
+            captured_cmds: list[list[str]] = []
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+                return _FakePopen(cmd, on_start=captured_cmds.append, **kwargs)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                popen_factory=_fake_popen,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            result = handler(_make_ctx(work_dir, channel_slug="lunavault"))
+
+            self.assertEqual(result["compositionId"], "LunaVaultComposition")
+            self.assertIn("LunaVaultComposition", captured_cmds[0])
+            self.assertNotIn("DistriklolHybrid25D", captured_cmds[0])
+
+
 if __name__ == "__main__":
     unittest.main()
