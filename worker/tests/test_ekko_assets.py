@@ -948,6 +948,149 @@ class EkkoAssetResolverTests(unittest.TestCase):
         self.assertIsNone(lv_res.visible_actor_assets)
         self.assertEqual(lv_res.character_id, "sang_arsiparis")
 
+    def test_10_all_empty_cast_staging_without_channel_assets_and_mixed_regression(self) -> None:
+        """Increment 3.6M-E-B.1: All-scenes empty-cast episode stages & serializes cleanly."""
+        from worker.src.ekko.contracts import (
+            DEFAULT_STORAGE_BUCKET,
+            build_render_props,
+            normalize_scene_timeline,
+            validate_episode_render_input,
+            validate_timestamps_document,
+        )
+
+        resolver = AssetResolver.from_assets_dir(REAL_ASSETS_DIR)
+        ep_id = "22222222-2222-4222-8222-222222222222"
+        ch_id = "11111111-1111-4111-8111-111111111111"
+
+        empty_storyboard_raw = [
+            {
+                "timeRange": "00:00-00:02",
+                "durationSec": 2.0,
+                "location": "Pos Satpam",
+                "character": "Kiko",
+                "expressionOrPose": "datar",
+                "camera": "Medium Shot",
+                "highlightText": "EMPTY 1",
+                "visibleActors": [],
+            },
+            {
+                "timeRange": "00:02-00:04",
+                "durationSec": 2.0,
+                "location": "Pos Satpam",
+                "character": "Pak Kumis",
+                "expressionOrPose": "marah",
+                "camera": "Wide Shot",
+                "highlightText": "EMPTY 2",
+                "visibleActors": [],
+            },
+            {
+                "timeRange": "00:04-00:06",
+                "durationSec": 2.0,
+                "location": "Pos Satpam",
+                "character": "Bara",
+                "expressionOrPose": "kaget",
+                "camera": "Wide Shot",
+                "highlightText": "EMPTY 3",
+                "visibleActors": [],
+            },
+        ]
+        ep_input = validate_episode_render_input(
+            episode_id=ep_id,
+            channel_id=ch_id,
+            channel_slug="distriklol",
+            episode_number=9200,
+            status="rendering",
+            audio_url=f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{ep_id}/audio/final_audio.mp3",
+            storyboard_json=empty_storyboard_raw,
+            style_type="hybrid_25d",
+        )
+        timeline = normalize_scene_timeline(ep_input.storyboard, 6.0)
+        ts_doc = validate_timestamps_document(
+            {
+                "version": 1,
+                "episodeId": ep_id,
+                "channelSlug": "distriklol",
+                "voiceId": "id-ID-ArdiNeural",
+                "durationSec": 6.0,
+                "voiceoverDurationSec": 6.0,
+                "wordCount": 1,
+                "words": [
+                    {
+                        "word": "Halo",
+                        "offsetTicks": 0,
+                        "durationTicks": 5_000_000,
+                        "startSec": 0.0,
+                        "endSec": 0.5,
+                        "durationSec": 0.5,
+                    }
+                ],
+            },
+            expected_episode_id=ep_id,
+            expected_channel_slug="distriklol",
+        )
+
+        # 1. All-scenes empty-cast WITHOUT channel elements -> 0 files staged, 0 fake dirs, 0 fallback
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "all-empty-no-elements"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            staged = resolver.stage_for_render(
+                channel_slug="distriklol",
+                storyboard=ep_input.storyboard,
+                work_dir=work_dir,
+                include_channel_elements=False,
+            )
+            self.assertFalse(staged.staging_root.exists())
+            self.assertEqual(staged.staged_files, {})
+            for res in staged.scene_resolutions:
+                self.assertEqual(res.visible_actor_assets, ())
+                self.assertIsNone(res.character_id)
+                self.assertIsNone(res.character_asset)
+
+            props = build_render_props(
+                episode_input=ep_input,
+                normalized_timeline=timeline,
+                final_audio_local_path=work_dir / "final_audio.mp3",
+                timestamps_local_path=work_dir / "timestamps.json",
+                audio_duration_sec=6.0,
+                timestamps=ts_doc,
+                staged_assets=staged,
+            )
+            self.assertEqual(props["schemaVersion"], 1)
+            for tl_scene in props["timeline"]:
+                self.assertEqual(tl_scene["visibleActors"], [])
+                self.assertEqual(tl_scene["assets"]["visibleActorAssets"], [])
+                self.assertIsNone(tl_scene["assets"]["characterId"])
+                self.assertNotIn("character", tl_scene["assets"])
+
+        # 2. Mixed empty-cast + character scene -> only requested character staged
+        mixed_raw = [dict(s) for s in empty_storyboard_raw]
+        mixed_raw[1]["visibleActors"] = ["bara"]
+        ep_mixed = validate_episode_render_input(
+            episode_id=ep_id,
+            channel_id=ch_id,
+            channel_slug="distriklol",
+            episode_number=9201,
+            status="rendering",
+            audio_url=f"storage://{DEFAULT_STORAGE_BUCKET}/distriklol/{ep_id}/audio/final_audio.mp3",
+            storyboard_json=mixed_raw,
+            style_type="hybrid_25d",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "mixed-empty-and-bara"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            staged_mixed = resolver.stage_for_render(
+                channel_slug="distriklol",
+                storyboard=ep_mixed.storyboard,
+                work_dir=work_dir,
+                include_channel_elements=False,
+            )
+            self.assertTrue(staged_mixed.staging_root.is_dir())
+            self.assertEqual(len(staged_mixed.staged_files), 1)
+            self.assertTrue(all("bara" in k for k in staged_mixed.staged_files.keys()))
+            self.assertEqual(staged_mixed.scene_resolutions[0].visible_actor_assets, ())
+            self.assertEqual(len(staged_mixed.scene_resolutions[1].visible_actor_assets or ()), 1)
+            self.assertEqual(staged_mixed.scene_resolutions[2].visible_actor_assets, ())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1197,7 +1197,27 @@ def _validate_and_serialize_staged_assets(
         raise PermanentJobError("Invalid staged_assets: work_dir and staging_root must be Path objects.")
     if staged_assets.work_dir.is_symlink() or not staged_assets.work_dir.is_dir():
         raise PermanentJobError("Invalid staged_assets: work_dir must be a real directory.")
-    if staged_assets.staging_root.is_symlink() or not staged_assets.staging_root.is_dir():
+    if staged_assets.staging_root.is_symlink():
+        raise PermanentJobError("Invalid staged_assets: staging_root must be a real directory.")
+
+    has_any_referenced_assets = (
+        bool(staged_assets.staged_files)
+        or bool(staged_assets.element_assets)
+        or any(
+            (
+                isinstance(res, ResolvedSceneAssets)
+                and (
+                    (res.visible_actor_assets is not None and len(res.visible_actor_assets) > 0)
+                    or res.character_asset is not None
+                    or res.accessory_asset is not None
+                )
+            )
+            for res in staged_assets.scene_resolutions
+        )
+    )
+    if staged_assets.staging_root.exists() and not staged_assets.staging_root.is_dir():
+        raise PermanentJobError("Invalid staged_assets: staging_root must be a real directory.")
+    if has_any_referenced_assets and not staged_assets.staging_root.is_dir():
         raise PermanentJobError("Invalid staged_assets: staging_root must be a real directory.")
 
     resolved_work_dir = staged_assets.work_dir.resolve()
