@@ -185,6 +185,7 @@ def prepare_render_workspace(
         height=height,
         fps=fps,
         staged_assets=staged_assets,
+        speaker_timeline=hydrated_artifacts.timestamps.speaker_segments,
     )
 
     # 5. Write render_props.json ONLY after all staging and contract validations succeed

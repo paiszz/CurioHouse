@@ -1595,6 +1595,243 @@ class EkkoContractsTests(unittest.TestCase):
         for s in luna_props["timeline"]:
             self.assertNotIn("visibleActors", s)
 
+    # =========================================================================
+    # Increment 3.6M-D-B — Ekko Speaker Timeline Handoff Contract & Prep Tests
+    # =========================================================================
+
+    def test_19_timestamps_speaker_segments_validation_matrix(self) -> None:
+        base_distrik = _sample_timestamps_doc(channel_slug="distriklol")
+        base_distrik["durationSec"] = 10.0
+
+        # A.1 Distriklol valid speakerSegments
+        valid_segments = [
+            {"speaker": "pak_kumis", "startSec": 0.5, "endSec": 3.25, "verified": True},
+            {"speaker": "kiko", "startSec": 3.5, "endSec": 6.8, "verified": True},
+            {"speaker": "bara", "startSec": 7.0, "endSec": 9.95, "verified": True},
+        ]
+        doc_valid = validate_timestamps_document(
+            {**base_distrik, "speakerSegments": valid_segments},
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        self.assertIsNotNone(doc_valid.speaker_segments)
+        assert doc_valid.speaker_segments is not None
+        self.assertEqual(
+            [s.to_dict() for s in doc_valid.speaker_segments],
+            valid_segments,
+        )
+
+        # A.2 Distriklol without speakerSegments -> None (legacy)
+        doc_absent = validate_timestamps_document(
+            base_distrik,
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        self.assertIsNone(doc_absent.speaker_segments)
+
+        # A.3 Distriklol with speakerSegments: null -> None (legacy)
+        doc_null = validate_timestamps_document(
+            {**base_distrik, "speakerSegments": None},
+            expected_episode_id=EPISODE_ID,
+            expected_channel_slug="distriklol",
+        )
+        self.assertIsNone(doc_null.speaker_segments)
+
+        # A.4–A.15 All invalid Distriklol speakerSegments must fail-closed with PermanentJobError
+        invalid_distrik_cases: list[Any] = [
+            [],  # A.4 empty array
+            "not-a-list",  # wrong root type
+            ["not-an-object"],  # wrong item type
+            [{"speaker": "narrator", "startSec": 0.0, "endSec": 2.0, "verified": True}],  # A.5 narrator
+            [{"speaker": "alien", "startSec": 0.0, "endSec": 2.0, "verified": True}],  # A.6 unknown speaker
+            [{"speaker": "Pak Kumis", "startSec": 0.0, "endSec": 2.0, "verified": True}],  # alias rejected (no silent normalization)
+            [{"speaker": "kiko", "startSec": 0.0, "endSec": 2.0, "verified": False}],  # A.7 verified: false
+            [{"speaker": "kiko", "startSec": 0.0, "endSec": 2.0, "verified": 1}],  # A.8 verified: 1
+            [{"speaker": "kiko", "endSec": 2.0, "verified": True}],  # A.9 missing startSec
+            [{"speaker": "kiko", "startSec": 0.0, "verified": True}],  # A.9 missing endSec
+            [{"speaker": "kiko", "startSec": True, "endSec": 2.0, "verified": True}],  # bool timestamp
+            [{"speaker": "kiko", "startSec": float("nan"), "endSec": 2.0, "verified": True}],  # A.10 NaN
+            [{"speaker": "kiko", "startSec": 0.0, "endSec": float("inf"), "verified": True}],  # A.10 Infinity
+            [{"speaker": "kiko", "startSec": -0.1, "endSec": 2.0, "verified": True}],  # A.11 negative start
+            [{"speaker": "kiko", "startSec": 2.0, "endSec": 2.0, "verified": True}],  # A.12 endSec == startSec
+            [{"speaker": "kiko", "startSec": 3.0, "endSec": 2.0, "verified": True}],  # A.12 endSec < startSec
+            [  # A.13 overlap
+                {"speaker": "kiko", "startSec": 0.0, "endSec": 3.0, "verified": True},
+                {"speaker": "bara", "startSec": 2.5, "endSec": 4.0, "verified": True},
+            ],
+            [  # A.14 out-of-order
+                {"speaker": "kiko", "startSec": 4.0, "endSec": 6.0, "verified": True},
+                {"speaker": "bara", "startSec": 1.0, "endSec": 2.0, "verified": True},
+            ],
+            [{"speaker": "kiko", "startSec": 0.0, "endSec": 10.5, "verified": True}],  # A.15 endSec > durationSec
+        ]
+        for bad_segs in invalid_distrik_cases:
+            with self.assertRaises(PermanentJobError):
+                validate_timestamps_document(
+                    {**base_distrik, "speakerSegments": bad_segs},
+                    expected_episode_id=EPISODE_ID,
+                    expected_channel_slug="distriklol",
+                )
+
+        # A.16–A.18 LunaVault isolation
+        base_luna = _sample_timestamps_doc(channel_slug="lunavault")
+        base_luna["durationSec"] = 10.0
+        self.assertIsNone(
+            validate_timestamps_document(
+                base_luna,
+                expected_episode_id=EPISODE_ID,
+                expected_channel_slug="lunavault",
+            ).speaker_segments
+        )
+        self.assertIsNone(
+            validate_timestamps_document(
+                {**base_luna, "speakerSegments": None},
+                expected_episode_id=EPISODE_ID,
+                expected_channel_slug="lunavault",
+            ).speaker_segments
+        )
+        with self.assertRaises(PermanentJobError):
+            validate_timestamps_document(
+                {**base_luna, "speakerSegments": valid_segments},
+                expected_episode_id=EPISODE_ID,
+                expected_channel_slug="lunavault",
+            )
+
+    def test_20_prepare_render_workspace_speaker_timeline_handoff(self) -> None:
+        from worker.src.ekko.render_prep import prepare_render_workspace
+
+        repo_assets_dir = Path(__file__).resolve().parents[2] / "assets"
+        audio_key = f"distriklol/{EPISODE_ID}/audio/final_audio.mp3"
+        ts_key = f"distriklol/{EPISODE_ID}/audio/timestamps.json"
+
+        storyboard_with_visible = _sample_storyboard()
+        storyboard_with_visible[0]["visibleActors"] = ["kiko", "pak_kumis", "bara"]
+
+        ep_input = validate_episode_render_input(
+            episode_id=EPISODE_ID,
+            channel_id=CHANNEL_ID,
+            channel_slug="distriklol",
+            episode_number=9010,
+            status="rendering",
+            audio_url=f"storage://{DEFAULT_STORAGE_BUCKET}/{audio_key}",
+            storyboard_json=storyboard_with_visible,
+            style_type="hybrid_25d",
+        )
+
+        valid_segments = [
+            {"speaker": "pak_kumis", "startSec": 0.4, "endSec": 2.1, "verified": True},
+            {"speaker": "kiko", "startSec": 2.3, "endSec": 4.9, "verified": True},
+        ]
+
+        # B.1, B.2, B.6, B.7: Valid speakerSegments flows hydrate -> prepare -> render_props.json
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work_valid"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            ts_payload = {
+                **_sample_timestamps_doc(channel_slug="distriklol"),
+                "durationSec": 5.0,
+                "voiceoverDurationSec": 5.0,
+                "speakerSegments": valid_segments,
+            }
+            fake_sb = _FakeSupabaseClient(
+                [],
+                [],
+                {
+                    audio_key: b"FAKE-MP3-BYTES",
+                    ts_key: json.dumps(ts_payload).encode("utf-8"),
+                },
+            )
+            hydrated = hydrate_marika_artifacts(
+                fake_sb,
+                episode_input=ep_input,
+                work_dir=work_dir,
+                subprocess_runner=_fake_audio_ffprobe_runner(duration=5.0),
+            )
+            prepared = prepare_render_workspace(
+                episode_input=ep_input,
+                hydrated_artifacts=hydrated,
+                work_dir=work_dir,
+                assets_dir=repo_assets_dir,
+            )
+            written_props = json.loads(prepared.render_props_path.read_text(encoding="utf-8"))
+            self.assertEqual(written_props["schemaVersion"], 1)
+            self.assertEqual(written_props["speakerTimeline"], valid_segments)
+            self.assertEqual(
+                written_props["timeline"][0]["visibleActors"],
+                ["kiko", "pak_kumis", "bara"],
+            )
+            self.assertIn("visibleActorAssets", written_props["timeline"][0]["assets"])
+
+        # B.3 & B.4: Legacy without speakerSegments and explicit null -> omitted from render_props.json
+        for extra_ts in ({}, {"speakerSegments": None}):
+            with tempfile.TemporaryDirectory() as tmp:
+                work_dir = Path(tmp) / "work_legacy"
+                work_dir.mkdir(parents=True, exist_ok=True)
+                ts_payload = {
+                    **_sample_timestamps_doc(channel_slug="distriklol"),
+                    "durationSec": 5.0,
+                    "voiceoverDurationSec": 5.0,
+                    **extra_ts,
+                }
+                fake_sb = _FakeSupabaseClient(
+                    [],
+                    [],
+                    {
+                        audio_key: b"FAKE-MP3-BYTES",
+                        ts_key: json.dumps(ts_payload).encode("utf-8"),
+                    },
+                )
+                hydrated = hydrate_marika_artifacts(
+                    fake_sb,
+                    episode_input=ep_input,
+                    work_dir=work_dir,
+                    subprocess_runner=_fake_audio_ffprobe_runner(duration=5.0),
+                )
+                prepared = prepare_render_workspace(
+                    episode_input=ep_input,
+                    hydrated_artifacts=hydrated,
+                    work_dir=work_dir,
+                    assets_dir=repo_assets_dir,
+                )
+                written_props = json.loads(prepared.render_props_path.read_text(encoding="utf-8"))
+                self.assertEqual(written_props["schemaVersion"], 1)
+                self.assertNotIn("speakerTimeline", written_props)
+
+        # B.5: FFprobe audio duration shorter than speakerSegment endSec -> PermanentJobError, zero render_props.json
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp) / "work_invalid_dur"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            ts_payload = {
+                **_sample_timestamps_doc(channel_slug="distriklol"),
+                "durationSec": 6.0,
+                "voiceoverDurationSec": 6.0,
+                "speakerSegments": [
+                    {"speaker": "kiko", "startSec": 0.5, "endSec": 5.8, "verified": True}
+                ],
+            }
+            fake_sb = _FakeSupabaseClient(
+                [],
+                [],
+                {
+                    audio_key: b"FAKE-MP3-BYTES",
+                    ts_key: json.dumps(ts_payload).encode("utf-8"),
+                },
+            )
+            hydrated = hydrate_marika_artifacts(
+                fake_sb,
+                episode_input=ep_input,
+                work_dir=work_dir,
+                subprocess_runner=_fake_audio_ffprobe_runner(duration=4.5),
+            )
+            with self.assertRaises(PermanentJobError):
+                prepare_render_workspace(
+                    episode_input=ep_input,
+                    hydrated_artifacts=hydrated,
+                    work_dir=work_dir,
+                    assets_dir=repo_assets_dir,
+                )
+            self.assertFalse((work_dir / "render_props.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

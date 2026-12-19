@@ -481,6 +481,7 @@ class MarikaTimestampsDocument:
     voiceover_duration_sec: float
     word_count: int
     words: tuple[WordTimestampItem, ...]
+    speaker_segments: tuple[SpeakerTimelineSegment, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -846,6 +847,71 @@ def validate_timestamps_document(
             )
         )
 
+    parsed_speaker_segments: tuple[SpeakerTimelineSegment, ...] | None = None
+    if "speakerSegments" in raw_doc and raw_doc.get("speakerSegments") is not None:
+        if channel_slug != "distriklol":
+            raise PermanentJobError(
+                f"timestamps.speakerSegments is only allowed for 'distriklol', got '{channel_slug}'."
+            )
+        raw_speaker_segments = raw_doc.get("speakerSegments")
+        if not isinstance(raw_speaker_segments, list) or len(raw_speaker_segments) == 0:
+            raise PermanentJobError(
+                "timestamps.speakerSegments must be a non-empty list when present."
+            )
+        parsed_seg_list: list[SpeakerTimelineSegment] = []
+        prev_seg_end = 0.0
+        for s_idx, seg_entry in enumerate(raw_speaker_segments):
+            if not isinstance(seg_entry, Mapping):
+                raise PermanentJobError(
+                    f"timestamps.speakerSegments[{s_idx}] must be an object."
+                )
+            raw_speaker = seg_entry.get("speaker")
+            if (
+                not isinstance(raw_speaker, str)
+                or raw_speaker not in DISTRIKLOL_VISIBLE_ACTOR_IDS
+            ):
+                raise PermanentJobError(
+                    f"timestamps.speakerSegments[{s_idx}].speaker must be a canonical visual actor "
+                    f"in {list(DISTRIKLOL_VISIBLE_ACTOR_IDS)}, got {raw_speaker!r}."
+                )
+            if seg_entry.get("verified") is not True:
+                raise PermanentJobError(
+                    f"timestamps.speakerSegments[{s_idx}].verified must be strict boolean True."
+                )
+            seg_start = _require_finite_float(
+                seg_entry.get("startSec"),
+                f"timestamps.speakerSegments[{s_idx}].startSec",
+                min_value=0.0,
+                max_value=duration_sec,
+                strict_min=False,
+            )
+            seg_end = _require_finite_float(
+                seg_entry.get("endSec"),
+                f"timestamps.speakerSegments[{s_idx}].endSec",
+                min_value=0.0,
+                max_value=duration_sec,
+                strict_min=True,
+            )
+            if seg_end <= seg_start:
+                raise PermanentJobError(
+                    f"timestamps.speakerSegments[{s_idx}]: endSec ({seg_end}) must be greater than startSec ({seg_start})."
+                )
+            if parsed_seg_list and seg_start < prev_seg_end:
+                raise PermanentJobError(
+                    f"timestamps.speakerSegments[{s_idx}]: overlapping or out-of-order segment "
+                    f"({seg_start} < {prev_seg_end})."
+                )
+            parsed_seg_list.append(
+                SpeakerTimelineSegment(
+                    speaker=raw_speaker,
+                    start_sec=round(seg_start, 4),
+                    end_sec=round(seg_end, 4),
+                    verified=True,
+                )
+            )
+            prev_seg_end = seg_end
+        parsed_speaker_segments = tuple(parsed_seg_list)
+
     return MarikaTimestampsDocument(
         version=1,
         episode_id=episode_id,
@@ -855,6 +921,7 @@ def validate_timestamps_document(
         voiceover_duration_sec=round(voiceover_duration_sec, 3),
         word_count=len(parsed_words),
         words=tuple(parsed_words),
+        speaker_segments=parsed_speaker_segments,
     )
 
 
