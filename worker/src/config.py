@@ -132,6 +132,7 @@ class WorkerConfig:
     render_concurrency: int = 1
     render_timeout_sec: int = 300
     voice_direction_enabled: bool = False
+    speaker_aware_synthesis_enabled: bool = False
     web_studio_url: str | None = None
     worker_api_token: str | None = field(default=None, repr=False)
 
@@ -261,6 +262,9 @@ class WorkerConfig:
         voice_direction_enabled = _parse_bool(
             source, "WORKER_VOICE_DIRECTION_ENABLED", False
         )
+        speaker_aware_synthesis_enabled = _parse_bool(
+            source, "WORKER_SPEAKER_AWARE_SYNTHESIS_ENABLED", False
+        )
 
         raw_web_studio_url = source.get("WEB_STUDIO_URL", "").strip()
         web_studio_url: str | None = None
@@ -296,6 +300,7 @@ class WorkerConfig:
             render_concurrency=render_concurrency,
             render_timeout_sec=render_timeout_sec,
             voice_direction_enabled=voice_direction_enabled,
+            speaker_aware_synthesis_enabled=speaker_aware_synthesis_enabled,
             web_studio_url=web_studio_url,
             worker_api_token=worker_api_token,
         )

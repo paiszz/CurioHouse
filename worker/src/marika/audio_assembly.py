@@ -55,7 +55,11 @@ from worker.src.marika.providers.base import (
     validate_synthesis_result,
 )
 from worker.src.marika.tts import TICKS_PER_SECOND, WordTimestamp
-from worker.src.marika.voice_direction import DirectedSpeechSegment
+from worker.src.marika.voice_direction import (
+    ALLOWED_TURN_SPEAKERS,
+    VISUAL_DISTRIKLOL_SPEAKERS,
+    DirectedSpeechSegment,
+)
 from worker.src.temp_storage import safe_resolve_child_path
 
 DEFAULT_MAX_SEGMENT_RETRIES = 2  # Maks 2 retry tambahan (3 percobaan total)
@@ -695,6 +699,8 @@ class AssembledSegmentTiming:
     trim_policy_id: str = "none"
     fade_applied: bool = False
     trim_analysis_sec: float = 0.0
+    speaker: str | None = None
+    turn_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -884,6 +890,8 @@ class AudioAssembler:
                         trim_policy_id=trim_policy_id,
                         fade_applied=effective_fade_frames > 0,
                         trim_analysis_sec=round(seg_trim_sec, 6),
+                        speaker=item.segment.speaker,
+                        turn_index=item.segment.turn_index,
                     ),
                     effective_fade_frames,
                 )
@@ -1025,6 +1033,24 @@ class AudioAssembler:
 
 
 @dataclass(frozen=True)
+class SpeakerSegmentTiming:
+    """Verified visual speaker interval reconstructed strictly from integer PCM frame offsets."""
+
+    speaker: str
+    start_sec: float
+    end_sec: float
+    verified: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "speaker": self.speaker,
+            "startSec": self.start_sec,
+            "endSec": self.end_sec,
+            "verified": self.verified,
+        }
+
+
+@dataclass(frozen=True)
 class ReconstructedTimestamps:
     """Hasil rekonstruksi timestamp global bebas drift floating-point."""
 
@@ -1032,6 +1058,7 @@ class ReconstructedTimestamps:
     has_word_timestamps: bool
     total_pcm_frames: int
     sample_rate: int
+    speaker_segments: tuple[SpeakerSegmentTiming, ...] = ()
 
 
 class TimestampReconstructor:
@@ -1052,6 +1079,7 @@ class TimestampReconstructor:
         *,
         sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
         supports_word_timestamps: bool = True,
+        max_audio_duration_sec: float | None = None,
     ) -> ReconstructedTimestamps:
         if not segment_timings:
             raise PermanentJobError("Cannot reconstruct timestamps for empty segments.")
@@ -1067,12 +1095,15 @@ class TimestampReconstructor:
                 has_word_timestamps=False,
                 total_pcm_frames=total_frames,
                 sample_rate=int(sample_rate),
+                speaker_segments=(),
             )
 
         reconstructed: list[WordTimestamp] = []
+        raw_speaker_groups: list[list[Any]] = []
         cumulative_pcm_frames = 0
         prev_offset_ticks = -1
         prev_start_sec = -1.0
+        has_open_visual_group = False
 
         for seg in segment_timings:
             pcm_frames = _require_int_not_bool(
@@ -1095,7 +1126,36 @@ class TimestampReconstructor:
                     "that declares supports_word_timestamps=True."
                 )
 
-            segment_offset_ticks = pcm_frames_to_ticks(cumulative_pcm_frames, sample_rate)
+            seg_start_frames = cumulative_pcm_frames
+            seg_end_frames = cumulative_pcm_frames + pcm_frames
+            segment_offset_ticks = pcm_frames_to_ticks(seg_start_frames, sample_rate)
+
+            if seg.speaker is not None:
+                clean_speaker = seg.speaker.strip().lower()
+                if clean_speaker not in ALLOWED_TURN_SPEAKERS:
+                    raise PermanentJobError(
+                        f"Unsupported speaker metadata on segment {seg.segment_index}: {seg.speaker!r}."
+                    )
+                if clean_speaker in VISUAL_DISTRIKLOL_SPEAKERS:
+                    if (
+                        has_open_visual_group
+                        and raw_speaker_groups
+                        and seg.turn_index is not None
+                        and raw_speaker_groups[-1][1] == seg.turn_index
+                        and raw_speaker_groups[-1][0] == clean_speaker
+                    ):
+                        # Merge contiguous sub-segments belonging to the exact same DialogueTurn
+                        raw_speaker_groups[-1][3] = seg_end_frames
+                    else:
+                        raw_speaker_groups.append(
+                            [clean_speaker, seg.turn_index, seg_start_frames, seg_end_frames]
+                        )
+                        has_open_visual_group = True
+                else:
+                    # `narrator` advances PCM frames normally but never creates a visual speaker segment
+                    has_open_visual_group = False
+            else:
+                has_open_visual_group = False
 
             for w_idx, wt in enumerate(seg.local_timestamps):
                 word = wt.word.strip() if isinstance(wt.word, str) else ""
@@ -1161,11 +1221,67 @@ class TimestampReconstructor:
 
             cumulative_pcm_frames += pcm_frames + silence_frames
 
+        # Reconstruct visual speaker segments strictly from integer PCM frame boundaries
+        speaker_segments: list[SpeakerSegmentTiming] = []
+        prev_speaker_end_sec = 0.0
+        bounded_max_dur = (
+            _require_finite_float(max_audio_duration_sec, "max_audio_duration_sec")
+            if max_audio_duration_sec is not None
+            else None
+        )
+        if bounded_max_dur is not None and bounded_max_dur <= 0.0:
+            raise PermanentJobError("max_audio_duration_sec must be positive.")
+
+        last_group_idx = len(raw_speaker_groups) - 1
+        for grp_idx, (spk, _turn_idx, start_frames, end_frames) in enumerate(
+            raw_speaker_groups
+        ):
+            start_ticks = pcm_frames_to_ticks(start_frames, sample_rate)
+            end_ticks = pcm_frames_to_ticks(end_frames, sample_rate)
+            start_sec = round(start_ticks / TICKS_PER_SECOND, 4)
+            end_sec = round(end_ticks / TICKS_PER_SECOND, 4)
+
+            if bounded_max_dur is not None and end_sec > bounded_max_dur:
+                floored_max_dur = math.floor(bounded_max_dur * 10000) / 10000.0
+                if (
+                    grp_idx == last_group_idx
+                    and end_sec - bounded_max_dur <= FINAL_DURATION_SANITY_TOLERANCE_SEC
+                    and floored_max_dur > start_sec
+                ):
+                    end_sec = floored_max_dur
+                else:
+                    raise PermanentJobError(
+                        f"Reconstructed speakerSegments[{grp_idx}] endSec ({end_sec:.4f}s) "
+                        f"exceeds final audio duration ({bounded_max_dur:.4f}s)."
+                    )
+
+            if start_sec < 0.0 or end_sec <= start_sec:
+                raise PermanentJobError(
+                    f"Invalid reconstructed speakerSegments[{grp_idx}] range "
+                    f"({start_sec:.4f}s..{end_sec:.4f}s)."
+                )
+            if speaker_segments and start_sec < prev_speaker_end_sec:
+                raise PermanentJobError(
+                    f"Overlapping reconstructed speakerSegments[{grp_idx}] "
+                    f"({start_sec:.4f}s < {prev_speaker_end_sec:.4f}s)."
+                )
+
+            speaker_segments.append(
+                SpeakerSegmentTiming(
+                    speaker=spk,
+                    start_sec=start_sec,
+                    end_sec=end_sec,
+                    verified=True,
+                )
+            )
+            prev_speaker_end_sec = end_sec
+
         return ReconstructedTimestamps(
             words=tuple(reconstructed),
             has_word_timestamps=len(reconstructed) > 0,
             total_pcm_frames=cumulative_pcm_frames,
             sample_rate=int(sample_rate),
+            speaker_segments=tuple(speaker_segments),
         )
 
 
@@ -1367,3 +1483,57 @@ class AudioValidator:
 
             prev_offset_ticks = offset_ticks
             prev_start_sec = start_sec
+
+        # Validasi opsional `speakerSegments[]` (khusus Distriklol speaker-aware synthesis)
+        if "speakerSegments" in timestamps_doc:
+            channel_slug_clean = str(timestamps_doc.get("channelSlug") or "").strip().lower()
+            if channel_slug_clean != "distriklol":
+                raise PermanentJobError(
+                    f"timestamps_doc.speakerSegments is only permitted for 'distriklol', got '{channel_slug_clean}'."
+                )
+
+            raw_speaker_segments = timestamps_doc.get("speakerSegments")
+            if not isinstance(raw_speaker_segments, list) or len(raw_speaker_segments) == 0:
+                raise PermanentJobError(
+                    "timestamps_doc.speakerSegments must be a non-empty list when present."
+                )
+
+            prev_seg_end_sec = 0.0
+            for s_idx, seg_entry in enumerate(raw_speaker_segments):
+                if not isinstance(seg_entry, Mapping):
+                    raise PermanentJobError(
+                        f"timestamps.speakerSegments[{s_idx}] must be an object."
+                    )
+                seg_speaker = seg_entry.get("speaker")
+                if not isinstance(seg_speaker, str) or seg_speaker not in VISUAL_DISTRIKLOL_SPEAKERS:
+                    raise PermanentJobError(
+                        f"timestamps.speakerSegments[{s_idx}].speaker must be a canonical visual actor "
+                        f"in {sorted(VISUAL_DISTRIKLOL_SPEAKERS)}, got {seg_speaker!r}."
+                    )
+                if seg_entry.get("verified") is not True:
+                    raise PermanentJobError(
+                        f"timestamps.speakerSegments[{s_idx}].verified must be boolean True."
+                    )
+
+                seg_start = _require_finite_float(
+                    seg_entry.get("startSec"), f"timestamps.speakerSegments[{s_idx}].startSec"
+                )
+                seg_end = _require_finite_float(
+                    seg_entry.get("endSec"), f"timestamps.speakerSegments[{s_idx}].endSec"
+                )
+                if seg_start < 0.0 or seg_end <= seg_start:
+                    raise PermanentJobError(
+                        f"Invalid timestamps.speakerSegments[{s_idx}] range "
+                        f"({seg_start:.4f}s..{seg_end:.4f}s)."
+                    )
+                if seg_end > final_dur:
+                    raise PermanentJobError(
+                        f"timestamps.speakerSegments[{s_idx}].endSec ({seg_end:.4f}s) "
+                        f"exceeds final audio duration ({final_dur:.4f}s)."
+                    )
+                if s_idx > 0 and seg_start < prev_seg_end_sec:
+                    raise PermanentJobError(
+                        f"Overlapping or out-of-order timestamps.speakerSegments[{s_idx}] "
+                        f"({seg_start:.4f}s < {prev_seg_end_sec:.4f}s)."
+                    )
+                prev_seg_end_sec = seg_end

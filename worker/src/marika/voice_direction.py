@@ -37,6 +37,13 @@ MAX_PAUSE_MS = 800
 DEFAULT_MAX_SEGMENTS = 12
 DEFAULT_TARGET_SEGMENT_WORDS = 20
 
+ALLOWED_TURN_SPEAKERS: frozenset[str] = frozenset(
+    {"kiko", "pak_kumis", "bara", "narrator"}
+)
+VISUAL_DISTRIKLOL_SPEAKERS: frozenset[str] = frozenset(
+    {"kiko", "pak_kumis", "bara"}
+)
+
 # Singkatan umum Bahasa Indonesia yang titiknya bukan akhir kalimat.
 _PROTECTED_ABBREVIATIONS = frozenset(
     {
@@ -671,9 +678,11 @@ class DirectedSpeechSegment:
     applied_controls: tuple[str, ...]
     degraded_controls: tuple[str, ...]
     voice_identity: ProviderVoiceIdentity
+    speaker: str | None = None
+    turn_index: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "index": self.index,
             "text": self.text,
             "deliveryStyle": self.delivery_style,
@@ -686,6 +695,11 @@ class DirectedSpeechSegment:
             "degradedControls": list(self.degraded_controls),
             "voiceIdentity": self.voice_identity.to_dict(),
         }
+        if self.speaker is not None:
+            payload["speaker"] = self.speaker
+        if self.turn_index is not None:
+            payload["turnIndex"] = self.turn_index
+        return payload
 
 
 class ProsodyController:
@@ -849,3 +863,137 @@ def build_voice_direction_plan(
         capabilities=capabilities,
         profile=profile,
     )
+
+
+def build_speaker_directed_plan(
+    *,
+    dialogue_turns: Sequence[Any],
+    channel_slug: str,
+    base_identity: ProviderVoiceIdentity,
+    capabilities: ProviderCapabilities,
+    analyzer: ScriptAnalyzer | None = None,
+    segmenter: SpeechSegmenter | None = None,
+    prosody_controller: ProsodyController | None = None,
+) -> list[DirectedSpeechSegment]:
+    """Builds a deterministic speaker-aware `DirectedSpeechSegment` plan for Distriklol.
+
+    Guarantees:
+    - Strictly restricted to channel `distriklol` (LunaVault is rejected fail-closed).
+    - Preserves exact `dialogue_turns` ordering.
+    - Never merges text across different turns/speakers.
+    - Every sub-segment produced from a long turn inherits the parent `speaker` and `turn_index`.
+    - `narrator` remains a valid audio synthesis speaker (filtered later from visual `speakerSegments`).
+    - Uses `preprocess_script_for_tts()` per turn and keeps the single locked `base_identity` voice ID.
+    """
+    from worker.src.marika.tts import preprocess_script_for_tts
+
+    clean_channel = validate_marika_channel_slug(channel_slug)
+    if clean_channel != "distriklol":
+        raise PermanentJobError(
+            f"Speaker-aware synthesis is strictly restricted to 'distriklol', got '{clean_channel}'."
+        )
+
+    if not dialogue_turns or not isinstance(dialogue_turns, Sequence) or isinstance(
+        dialogue_turns, (str, bytes)
+    ):
+        raise PermanentJobError(
+            "Cannot build speaker-directed plan from empty or invalid dialogue_turns."
+        )
+
+    profile = resolve_voice_direction_profile(clean_channel)
+    active_analyzer = analyzer or ScriptAnalyzer()
+    active_segmenter = segmenter or SpeechSegmenter()
+    active_controller = prosody_controller or ProsodyController()
+
+    default_turn_pause_ms = _clamp_int(
+        profile.get_preset(profile.default_delivery).pause_after_ms,
+        profile.pause_bounds_ms[0],
+        profile.pause_bounds_ms[1],
+    )
+
+    directed_segments: list[DirectedSpeechSegment] = []
+    global_seg_index = 0
+    total_turns = len(dialogue_turns)
+
+    for turn_idx, raw_turn in enumerate(dialogue_turns):
+        if isinstance(raw_turn, Mapping):
+            raw_speaker = raw_turn.get("speaker")
+            raw_text = raw_turn.get("text")
+        else:
+            raw_speaker = getattr(raw_turn, "speaker", None)
+            raw_text = getattr(raw_turn, "text", None)
+
+        if not isinstance(raw_speaker, str):
+            raise PermanentJobError(
+                f"Invalid dialogue_turns[{turn_idx}].speaker: expected canonical speaker string."
+            )
+        clean_speaker = raw_speaker.strip().lower()
+        if clean_speaker not in ALLOWED_TURN_SPEAKERS:
+            raise PermanentJobError(
+                f"Unsupported speaker in dialogue_turns[{turn_idx}]: {raw_speaker!r}."
+            )
+
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise PermanentJobError(
+                f"Empty text in dialogue_turns[{turn_idx}] for speaker '{clean_speaker}'."
+            )
+
+        cleaned_turn_text = preprocess_script_for_tts(raw_text)
+        sentences = active_analyzer.analyze(cleaned_turn_text)
+        planned_sub_segments = active_segmenter.segment(sentences, profile)
+
+        is_last_turn = turn_idx == total_turns - 1
+        last_sub_idx = len(planned_sub_segments) - 1
+
+        for sub_idx, planned_seg in enumerate(planned_sub_segments):
+            is_final_overall = is_last_turn and sub_idx == last_sub_idx
+            if is_final_overall:
+                effective_pause_ms = 0
+            elif sub_idx == last_sub_idx:
+                # Deterministic inter-turn pause (never 0 unless profile clamps it to 0)
+                effective_pause_ms = _clamp_int(
+                    max(planned_seg.pause_after_ms, default_turn_pause_ms),
+                    profile.pause_bounds_ms[0],
+                    profile.pause_bounds_ms[1],
+                )
+            else:
+                effective_pause_ms = planned_seg.pause_after_ms
+
+            reindexed_planned = PlannedSpeechSegment(
+                index=global_seg_index,
+                text=planned_seg.text,
+                delivery_style=planned_seg.delivery_style,
+                pause_after_ms=effective_pause_ms,
+                emotion_hint=planned_seg.emotion_hint,
+                emphasis_level=planned_seg.emphasis_level,
+                sentence_indices=planned_seg.sentence_indices,
+            )
+            resolved = active_controller.resolve_segment(
+                reindexed_planned,
+                base_identity=base_identity,
+                capabilities=capabilities,
+                profile=profile,
+            )
+            directed_segments.append(
+                DirectedSpeechSegment(
+                    index=resolved.index,
+                    text=resolved.text,
+                    delivery_style=resolved.delivery_style,
+                    rate=resolved.rate,
+                    pitch=resolved.pitch,
+                    pause_after_ms=resolved.pause_after_ms,
+                    emotion_hint=resolved.emotion_hint,
+                    emphasis_level=resolved.emphasis_level,
+                    applied_controls=resolved.applied_controls,
+                    degraded_controls=resolved.degraded_controls,
+                    voice_identity=resolved.voice_identity,
+                    speaker=clean_speaker,
+                    turn_index=turn_idx,
+                )
+            )
+            global_seg_index += 1
+
+    if not directed_segments:
+        raise PermanentJobError("Speaker-directed plan produced 0 segments.")
+
+    return directed_segments

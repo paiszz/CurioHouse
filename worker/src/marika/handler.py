@@ -35,7 +35,10 @@ from worker.src.marika.storage_repo import (
     upload_private_media_file,
 )
 from worker.src.marika.tts import CommunicateFactory, preprocess_script_for_tts
-from worker.src.marika.voice_direction import build_voice_direction_plan
+from worker.src.marika.voice_direction import (
+    build_speaker_directed_plan,
+    build_voice_direction_plan,
+)
 from worker.src.marika.voice_profiles import (
     CHANNEL_DEFAULT_PROVIDERS,
     resolve_provider_voice_identity,
@@ -75,19 +78,25 @@ def create_marika_audio_handler(
     subprocess_runner: SubprocessRunner = subprocess.run,
     provider_registry: TtsProviderRegistry | None = None,
     voice_direction_enabled: bool | None = None,
+    speaker_aware_synthesis_enabled: bool | None = None,
     retry_sleep_fn: Callable[[float], None] = time.sleep,
 ) -> JobHandler:
     """Builds the production `audio` job handler for Marika Audio Engine.
 
-    Feature flag `voice_direction_enabled` (default `False` via `WorkerConfig`):
-    - `False` (default): jalur single-shot produksi lama (Step 2A).
-    - `True`: jalur multi-segment Voice Direction + PCM/WAV Assembly +
-      Integer-Tick Timestamp Reconstruction + Pre-Upload AudioValidator (Step 2B+2C).
+    Feature flags (both default `False` via `WorkerConfig`):
+    - `voice_direction_enabled`: jalur multi-segment Voice Direction (Step 2B+2C).
+    - `speaker_aware_synthesis_enabled`: jalur multi-turn speaker-aware khusus Distriklol
+      dengan `dialogue_turns_json` tervalidasi (Increment 3.6M-C3B).
     """
     use_voice_direction = (
         bool(voice_direction_enabled)
         if voice_direction_enabled is not None
         else bool(config.voice_direction_enabled)
+    )
+    use_speaker_aware = (
+        bool(speaker_aware_synthesis_enabled)
+        if speaker_aware_synthesis_enabled is not None
+        else bool(config.speaker_aware_synthesis_enabled)
     )
     registry = provider_registry or TtsProviderRegistry(
         adapters={
@@ -128,19 +137,39 @@ def create_marika_audio_handler(
         extra_result_fields: dict[str, Any] = {}
         tts_script = preprocess_script_for_tts(ep_input.selected_script)
 
-        if use_voice_direction:
-            # --- JALUR MULTI-SEGMENT (Step 2B + Step 2C, feature-flagged) ---
+        run_speaker_aware = (
+            use_speaker_aware
+            and ep_input.channel_slug == "distriklol"
+            and ep_input.dialogue_turns is not None
+            and len(ep_input.dialogue_turns) > 0
+        )
+
+        if run_speaker_aware or use_voice_direction:
+            # --- JALUR MULTI-SEGMENT (Speaker-Aware C3B atau Voice Direction Step 2B+2C) ---
             _assert_lease_active(ctx)
-            ctx.log(
-                f"Planning Voice Direction segments for {ep_input.channel_slug} "
-                f"via {adapter.name} ({voice_identity.voice_id})..."
-            )
-            directed_segments = build_voice_direction_plan(
-                script_text=tts_script,
-                channel_slug=ep_input.channel_slug,
-                base_identity=voice_identity,
-                capabilities=adapter.capabilities,
-            )
+            if run_speaker_aware:
+                assert ep_input.dialogue_turns is not None
+                ctx.log(
+                    f"Planning speaker-aware segments for {ep_input.channel_slug} "
+                    f"({len(ep_input.dialogue_turns)} turns) via {adapter.name} ({voice_identity.voice_id})..."
+                )
+                directed_segments = build_speaker_directed_plan(
+                    dialogue_turns=ep_input.dialogue_turns,
+                    channel_slug=ep_input.channel_slug,
+                    base_identity=voice_identity,
+                    capabilities=adapter.capabilities,
+                )
+            else:
+                ctx.log(
+                    f"Planning Voice Direction segments for {ep_input.channel_slug} "
+                    f"via {adapter.name} ({voice_identity.voice_id})..."
+                )
+                directed_segments = build_voice_direction_plan(
+                    script_text=tts_script,
+                    channel_slug=ep_input.channel_slug,
+                    base_identity=voice_identity,
+                    capabilities=adapter.capabilities,
+                )
             ctx.log(
                 f"Synthesizing {len(directed_segments)} directed segments sequentially..."
             )
@@ -181,6 +210,7 @@ def create_marika_audio_handler(
                 assembled.segment_timings,
                 sample_rate=assembled.sample_rate,
                 supports_word_timestamps=adapter.capabilities.supports_word_timestamps,
+                max_audio_duration_sec=assembled.final_meta.duration_sec,
             )
 
             vo_meta = assembled.voiceover_meta
@@ -189,7 +219,7 @@ def create_marika_audio_handler(
             resolved_provider_name = adapter.name
             final_words = reconstructed.words
 
-            timestamps_doc = {
+            timestamps_doc: dict[str, Any] = {
                 "version": 1,
                 "episodeId": ep_input.episode_id,
                 "channelSlug": ep_input.channel_slug,
@@ -199,6 +229,10 @@ def create_marika_audio_handler(
                 "wordCount": len(final_words),
                 "words": [wt.to_dict() for wt in final_words],
             }
+            if run_speaker_aware and len(reconstructed.speaker_segments) > 0:
+                timestamps_doc["speakerSegments"] = [
+                    seg.to_dict() for seg in reconstructed.speaker_segments
+                ]
 
             # Gate validasi lokal pra-upload (fail-closed untuk Ekko v1; 0 upload bila gagal)
             AudioValidator().validate(
@@ -207,10 +241,15 @@ def create_marika_audio_handler(
                 require_word_timestamps=True,
             )
             extra_result_fields = {
-                "voiceDirectionEnabled": True,
+                "voiceDirectionEnabled": use_voice_direction,
+                "speakerAwareSynthesisEnabled": run_speaker_aware,
                 "segmentCount": len(directed_segments),
                 "assembledWavDurationSec": assembled.assembled_wav_duration_sec,
             }
+            if run_speaker_aware:
+                extra_result_fields["speakerSegmentCount"] = len(
+                    reconstructed.speaker_segments
+                )
         else:
             # --- JALUR PRODUKSI LAMA (Single-Shot Step 2A, DEFAULT) ---
             _assert_lease_active(ctx)
