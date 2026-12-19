@@ -386,6 +386,15 @@ class OfflineSupabaseAdapter:
                 self.job_locked_by = params["p_worker_id"]
                 ttl = int(params.get("p_lease_ttl_seconds") or 90)
                 lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+                pinned_comp = (
+                    "LunaVaultComposition"
+                    if self.channel_slug == "lunavault"
+                    else (
+                        "DistriklolHybrid25D"
+                        if bool(params.get("p_distriklol_hybrid25d_enabled", False))
+                        else "Distriklol"
+                    )
+                )
                 return _MockResp(
                     data={
                         "id": self.job_id,
@@ -393,6 +402,7 @@ class OfflineSupabaseAdapter:
                         "channel_slug": self.channel_slug,
                         "job_type": "render",
                         "payload_json": {},
+                        "composition_id": pinned_comp,
                         "status": "running",
                         "locked_by": self.job_locked_by,
                         "locked_at": "2026-12-01T00:00:00Z",

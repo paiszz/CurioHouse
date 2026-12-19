@@ -20,6 +20,8 @@ from worker.src.ekko.asset_resolver import (
     normalize_lookup_token,
 )
 from worker.src.ekko.contracts import (
+    ALLOWED_COMPOSITION_IDS,
+    CHANNEL_ALLOWED_COMPOSITIONS,
     CHANNEL_COMPOSITION_MAP,
     DEFAULT_STORAGE_BUCKET,
     DEFAULT_VIDEO_FPS,
@@ -37,6 +39,7 @@ from worker.src.ekko.contracts import (
     resolve_composition_id_for_channel,
     serialize_render_props,
     validate_episode_render_input,
+    validate_pinned_composition_for_channel,
     validate_storyboard,
     validate_timestamps_document,
     write_render_props_json,
@@ -68,9 +71,11 @@ from worker.src.ekko.video_probe import (
 )
 
 __all__ = [
+    "ALLOWED_COMPOSITION_IDS",
     "AssetFileSpec",
     "AssetManifest",
     "AssetResolver",
+    "CHANNEL_ALLOWED_COMPOSITIONS",
     "CHANNEL_COMPOSITION_MAP",
     "ChannelManifestEntry",
     "CharacterManifestEntry",
@@ -111,6 +116,7 @@ __all__ = [
     "serialize_render_props",
     "upload_private_video_file",
     "validate_episode_render_input",
+    "validate_pinned_composition_for_channel",
     "validate_production_video_metadata",
     "validate_storyboard",
     "validate_timestamps_document",

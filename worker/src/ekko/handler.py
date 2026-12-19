@@ -31,7 +31,11 @@ from typing import Any
 from worker.src.config import WorkerConfig
 from worker.src.dispatcher import JobExecutionContext, JobHandler
 from worker.src.ekko.asset_resolver import AssetResolver
-from worker.src.ekko.contracts import resolve_composition_id_for_channel
+from worker.src.ekko.contracts import (
+    DISTRIKLOL_HYBRID25D_COMPOSITION_ID,
+    resolve_composition_id_for_channel,
+    validate_pinned_composition_for_channel,
+)
 from worker.src.ekko.remotion_runner import (
     PopenFactory,
     ProcessTreeKiller,
@@ -125,6 +129,10 @@ def create_ekko_render_handler(
             _assert_not_cancelled(ctx, "start")
             _assert_not_shutting_down(ctx, "start")
             _validate_render_job_payload(ctx.job.payload_json)
+            if ctx.job.composition_id is None:
+                raise PermanentJobError(
+                    "MISSING_DURABLE_COMPOSITION_PIN: Render job missing durably pinned composition_id from claim RPC."
+                )
 
             # 1. Load & validate EpisodeRenderInput + channel-to-composition mapping
             ctx.log("Loading episode render input and channel composition profile...")
@@ -140,21 +148,34 @@ def create_ekko_render_handler(
                     f"Job channel_slug '{job_channel}' does not match episode channel '{ep_input.channel_slug}'."
                 )
 
-            # Pin composition routing once at job start (never re-read env mid-job)
-            pinned_hybrid25d_enabled = bool(config.distriklol_hybrid25d_enabled)
+            # Enforce durably pinned composition identity (fail-closed; no in-memory fallback).
+            composition_id = validate_pinned_composition_for_channel(
+                ep_input.channel_slug,
+                ctx.job.composition_id,
+            )
+            config_hybrid25d_enabled = bool(config.distriklol_hybrid25d_enabled)
             pinned_speaker_aware_enabled = bool(
                 config.speaker_aware_synthesis_enabled
             )
-            composition_id = resolve_composition_id_for_channel(
+            config_would_select = resolve_composition_id_for_channel(
                 ep_input.channel_slug,
-                distriklol_hybrid25d_enabled=pinned_hybrid25d_enabled,
+                distriklol_hybrid25d_enabled=config_hybrid25d_enabled,
+            )
+            composition_source = "job_durable_pin"
+            pinned_override_active = composition_id != config_would_select
+
+            effective_hybrid25d_enabled = (
+                composition_id == DISTRIKLOL_HYBRID25D_COMPOSITION_ID
             )
             ctx.log(
                 "Ekko render routing pinned: "
                 f"episode_id={ep_input.episode_id}, "
                 f"channel_slug={ep_input.channel_slug}, "
                 f"composition_id={composition_id}, "
-                f"hybrid25d_enabled={str(pinned_hybrid25d_enabled).lower()}, "
+                f"composition_source={composition_source}, "
+                f"pinned_override_active={str(pinned_override_active).lower()}, "
+                f"worker_config_composition={config_would_select}, "
+                f"hybrid25d_enabled={str(effective_hybrid25d_enabled).lower()}, "
                 f"speaker_aware_synthesis_enabled={str(pinned_speaker_aware_enabled).lower()}"
             )
 
@@ -290,7 +311,8 @@ def create_ekko_render_handler(
             return {
                 "videoUrl": video_uri,
                 "compositionId": composition_id,
-                "hybrid25dEnabled": pinned_hybrid25d_enabled,
+                "compositionSource": composition_source,
+                "hybrid25dEnabled": effective_hybrid25d_enabled,
                 "channelSlug": ep_input.channel_slug,
                 "episodeId": ep_input.episode_id,
                 "elapsedSec": render_res.elapsed_sec,

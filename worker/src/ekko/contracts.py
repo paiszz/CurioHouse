@@ -42,6 +42,48 @@ CHANNEL_COMPOSITION_MAP: dict[str, str] = {
 
 DISTRIKLOL_HYBRID25D_COMPOSITION_ID = "DistriklolHybrid25D"
 
+ALLOWED_COMPOSITION_IDS: frozenset[str] = frozenset(
+    {"Distriklol", DISTRIKLOL_HYBRID25D_COMPOSITION_ID, "LunaVaultComposition"}
+)
+
+CHANNEL_ALLOWED_COMPOSITIONS: dict[str, frozenset[str]] = {
+    "distriklol": frozenset({"Distriklol", DISTRIKLOL_HYBRID25D_COMPOSITION_ID}),
+    "lunavault": frozenset({"LunaVaultComposition"}),
+}
+
+
+def validate_pinned_composition_for_channel(
+    channel_slug: str,
+    pinned_composition_id: Any,
+) -> str:
+    """Validates a durably pinned `composition_id` against the trusted channel allowlist.
+
+    Fail-closed: rejects non-string, unknown, empty, or channel-mismatched
+    composition IDs with `PermanentJobError`. Never falls back silently.
+    """
+    if not isinstance(channel_slug, str) or not channel_slug.strip():
+        raise PermanentJobError("Invalid channel_slug: expected non-empty string.")
+    clean_channel = channel_slug.strip().lower()
+    allowed_for_channel = CHANNEL_ALLOWED_COMPOSITIONS.get(clean_channel)
+    if allowed_for_channel is None:
+        raise PermanentJobError(
+            f"Unsupported channel_slug for Remotion composition mapping: '{clean_channel}'."
+        )
+    if not isinstance(pinned_composition_id, str) or not pinned_composition_id.strip():
+        raise PermanentJobError(
+            "Invalid pinned composition_id: expected non-empty string."
+        )
+    clean_comp = pinned_composition_id.strip()
+    if clean_comp not in ALLOWED_COMPOSITION_IDS:
+        raise PermanentJobError(
+            f"Unknown pinned composition_id '{clean_comp}' (fail-closed)."
+        )
+    if clean_comp not in allowed_for_channel:
+        raise PermanentJobError(
+            f"Pinned composition_id '{clean_comp}' is not allowed for channel '{clean_channel}'."
+        )
+    return clean_comp
+
 
 def resolve_composition_id_for_channel(
     channel_slug: str,

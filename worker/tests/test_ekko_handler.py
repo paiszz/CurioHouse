@@ -231,6 +231,12 @@ class _FakeSupabase:
                 self.job_claimed = True
                 ttl = int(params.get("p_lease_ttl_seconds") or 90)
                 lease_exp = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()
+                pinned_comp = resolve_composition_id_for_channel(
+                    self.channel_slug,
+                    distriklol_hybrid25d_enabled=bool(
+                        params.get("p_distriklol_hybrid25d_enabled", False)
+                    ),
+                )
                 return _FakeResponse(
                     data={
                         "id": JOB_ID,
@@ -238,6 +244,7 @@ class _FakeSupabase:
                         "channel_slug": self.channel_slug,
                         "job_type": "render",
                         "payload_json": {},
+                        "composition_id": pinned_comp,
                         "status": "running",
                         "locked_by": params["p_worker_id"],
                         "locked_at": "2026-11-29T12:00:00Z",
@@ -419,16 +426,29 @@ def _make_config(temp_root: Path, **overrides: Any) -> WorkerConfig:
     return WorkerConfig(**base)
 
 
+_UNSET = object()
+
+
 def _make_ctx(
     work_dir: Path,
     *,
     channel_slug: str = "distriklol",
     payload_json: Any = None,
     lease_lost: bool = False,
+    composition_id: Any = _UNSET,
 ) -> JobExecutionContext:
     lease_ev = threading.Event()
     if lease_lost:
         lease_ev.set()
+    resolved_comp: str | None
+    if composition_id is _UNSET:
+        resolved_comp = (
+            "LunaVaultComposition"
+            if channel_slug.strip().lower() == "lunavault"
+            else "Distriklol"
+        )
+    else:
+        resolved_comp = composition_id
     return JobExecutionContext(
         job=ClaimedJob(
             id=JOB_ID,
@@ -442,6 +462,7 @@ def _make_ctx(
             heartbeat_at="2026-11-29T12:00:00Z",
             attempts=1,
             max_attempts=3,
+            composition_id=resolved_comp,
         ),
         work_dir=work_dir,
         lease_lost_event=lease_ev,
@@ -1930,7 +1951,7 @@ class Hybrid25DRoutingAndFeatureFlagTests(unittest.TestCase):
             self.assertFalse(cfg.distriklol_hybrid25d_enabled)
 
             logs: list[str] = []
-            base_ctx = _make_ctx(work_dir, channel_slug="distriklol")
+            base_ctx = _make_ctx(work_dir, channel_slug="distriklol", composition_id="Distriklol")
             ctx = JobExecutionContext(
                 job=base_ctx.job,
                 work_dir=base_ctx.work_dir,
@@ -1982,7 +2003,11 @@ class Hybrid25DRoutingAndFeatureFlagTests(unittest.TestCase):
             )
 
             logs: list[str] = []
-            base_ctx = _make_ctx(work_dir, channel_slug="distriklol")
+            base_ctx = _make_ctx(
+                work_dir,
+                channel_slug="distriklol",
+                composition_id="DistriklolHybrid25D",
+            )
             ctx = JobExecutionContext(
                 job=base_ctx.job,
                 work_dir=base_ctx.work_dir,
@@ -2048,6 +2073,255 @@ class Hybrid25DRoutingAndFeatureFlagTests(unittest.TestCase):
             self.assertEqual(result["compositionId"], "LunaVaultComposition")
             self.assertIn("LunaVaultComposition", captured_cmds[0])
             self.assertNotIn("DistriklolHybrid25D", captured_cmds[0])
+
+
+class DurableCompositionPinningTests(unittest.TestCase):
+    """Increment 3.6M-F-C.2-B — Durable composition pinning unit tests."""
+
+    def test_01_validate_pinned_composition_for_channel_matrix(self) -> None:
+        from worker.src.ekko.contracts import validate_pinned_composition_for_channel
+
+        self.assertEqual(
+            validate_pinned_composition_for_channel("distriklol", "Distriklol"),
+            "Distriklol",
+        )
+        self.assertEqual(
+            validate_pinned_composition_for_channel("distriklol", "DistriklolHybrid25D"),
+            "DistriklolHybrid25D",
+        )
+        self.assertEqual(
+            validate_pinned_composition_for_channel("lunavault", "LunaVaultComposition"),
+            "LunaVaultComposition",
+        )
+
+        # Channel mismatches & invalid/unknown values fail closed
+        for channel, comp in (
+            ("lunavault", "Distriklol"),
+            ("lunavault", "DistriklolHybrid25D"),
+            ("distriklol", "LunaVaultComposition"),
+            ("distriklol", "UnknownComp"),
+            ("distriklol", ""),
+            ("distriklol", None),
+            ("distriklol", 123),
+            ("unknown_ch", "Distriklol"),
+        ):
+            with self.assertRaises(PermanentJobError, msg=f"Should fail for {channel}/{comp!r}"):
+                validate_pinned_composition_for_channel(channel, comp)
+
+    def test_02_parse_claimed_job_composition_id_validation(self) -> None:
+        from worker.src.supabase_queue import _parse_claimed_job
+
+        base = {
+            "id": JOB_ID,
+            "episode_id": EPISODE_ID,
+            "channel_slug": "distriklol",
+            "job_type": "render",
+            "payload_json": {},
+            "status": "running",
+            "locked_by": "worker-1",
+            "locked_at": "2026-12-19T00:00:00Z",
+            "heartbeat_at": "2026-12-19T00:00:00Z",
+            "attempts": 1,
+            "max_attempts": 1,
+            "fencing_token": 7,
+        }
+        # Legacy omitted key & explicit None -> None
+        self.assertIsNone(_parse_claimed_job(dict(base)).composition_id)  # type: ignore[union-attr]
+        self.assertIsNone(_parse_claimed_job({**base, "composition_id": None}).composition_id)  # type: ignore[union-attr]
+
+        # Valid render pinned compositions
+        for comp in ("Distriklol", "DistriklolHybrid25D", "LunaVaultComposition"):
+            parsed = _parse_claimed_job({**base, "composition_id": comp})
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed.composition_id, comp)  # type: ignore[union-attr]
+
+        # Fail-closed on unknown, empty, non-string, or non-render with composition_id
+        for bad in (
+            {**base, "composition_id": "UnknownComp"},
+            {**base, "composition_id": ""},
+            {**base, "composition_id": 42},
+            {**base, "job_type": "ai_text", "composition_id": "Distriklol"},
+        ):
+            with self.assertRaises(PermanentJobError):
+                _parse_claimed_job(bad)
+
+    def test_03_claim_heavy_job_forwards_hybrid_flag_and_rejects_non_bool(self) -> None:
+        captured_calls: list[tuple[str, dict[str, Any]]] = []
+
+        class _CaptureRpcClient:
+            def rpc(self, fn_name: str, params: dict[str, Any]) -> Any:
+                captured_calls.append((fn_name, dict(params)))
+                return _FakeRpcCall(lambda: _FakeResponse(data=None))
+
+        q = WorkerQueueClient(_CaptureRpcClient())  # type: ignore[arg-type]
+        q.claim_heavy_job("w-1", ("render",), 90)
+        q.claim_heavy_job("w-1", ("render",), 90, distriklol_hybrid25d_enabled=True)
+
+        self.assertEqual(captured_calls[0][0], "worker_claim_heavy_job")
+        self.assertIs(captured_calls[0][1]["p_distriklol_hybrid25d_enabled"], False)
+        self.assertIs(captured_calls[1][1]["p_distriklol_hybrid25d_enabled"], True)
+
+        with self.assertRaises(PermanentJobError):
+            q.claim_heavy_job(
+                "w-1", ("render",), 90, distriklol_hybrid25d_enabled="true"  # type: ignore[arg-type]
+            )
+
+    def test_04_handler_pinned_hybrid_wins_over_config_off_and_logs_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="distriklol")
+            # WorkerConfig has flag OFF, but job is durably pinned to Hybrid
+            cfg = _make_config(tmp_path, distriklol_hybrid25d_enabled=False)
+
+            logs: list[str] = []
+            base_ctx = _make_ctx(work_dir, channel_slug="distriklol")
+            pinned_job = ClaimedJob(
+                **{**base_ctx.job.__dict__, "composition_id": "DistriklolHybrid25D"}
+            )
+            ctx = JobExecutionContext(
+                job=pinned_job,
+                work_dir=base_ctx.work_dir,
+                lease_lost_event=base_ctx.lease_lost_event,
+                shutdown_event=base_ctx.shutdown_event,
+                log=logs.append,
+            )
+
+            captured_cmds: list[list[str]] = []
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+                return _FakePopen(cmd, on_start=captured_cmds.append, **kwargs)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                popen_factory=_fake_popen,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            result = handler(ctx)
+
+            self.assertEqual(result["compositionId"], "DistriklolHybrid25D")
+            self.assertEqual(result["compositionSource"], "job_durable_pin")
+            self.assertTrue(result["hybrid25dEnabled"])
+            self.assertIn("DistriklolHybrid25D", captured_cmds[0])
+
+            rlog = next(l for l in logs if l.startswith("Ekko render routing pinned:"))
+            self.assertIn("composition_source=job_durable_pin", rlog)
+            self.assertIn("pinned_override_active=true", rlog)
+            self.assertIn("worker_config_composition=Distriklol", rlog)
+
+    def test_05_handler_pinned_legacy_wins_over_config_on_and_logs_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="distriklol")
+            # WorkerConfig has flag ON, but job is durably pinned to Legacy Distriklol
+            cfg = _make_config(tmp_path, distriklol_hybrid25d_enabled=True)
+
+            logs: list[str] = []
+            base_ctx = _make_ctx(work_dir, channel_slug="distriklol")
+            pinned_job = ClaimedJob(
+                **{**base_ctx.job.__dict__, "composition_id": "Distriklol"}
+            )
+            ctx = JobExecutionContext(
+                job=pinned_job,
+                work_dir=base_ctx.work_dir,
+                lease_lost_event=base_ctx.lease_lost_event,
+                shutdown_event=base_ctx.shutdown_event,
+                log=logs.append,
+            )
+
+            captured_cmds: list[list[str]] = []
+
+            def _fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+                return _FakePopen(cmd, on_start=captured_cmds.append, **kwargs)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                popen_factory=_fake_popen,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            result = handler(ctx)
+
+            self.assertEqual(result["compositionId"], "Distriklol")
+            self.assertEqual(result["compositionSource"], "job_durable_pin")
+            self.assertFalse(result["hybrid25dEnabled"])
+            self.assertIn("Distriklol", captured_cmds[0])
+            self.assertNotIn("DistriklolHybrid25D", captured_cmds[0])
+
+            rlog = next(l for l in logs if l.startswith("Ekko render routing pinned:"))
+            self.assertIn("pinned_override_active=true", rlog)
+            self.assertIn("worker_config_composition=DistriklolHybrid25D", rlog)
+
+    def test_06_handler_pinned_channel_mismatch_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="lunavault")
+            cfg = _make_config(tmp_path, distriklol_hybrid25d_enabled=True)
+
+            base_ctx = _make_ctx(work_dir, channel_slug="lunavault")
+            bad_job = ClaimedJob(
+                **{**base_ctx.job.__dict__, "composition_id": "DistriklolHybrid25D"}
+            )
+            ctx = JobExecutionContext(
+                job=bad_job,
+                work_dir=base_ctx.work_dir,
+                lease_lost_event=base_ctx.lease_lost_event,
+                shutdown_event=base_ctx.shutdown_event,
+                log=lambda _msg: None,
+            )
+
+            called_render = False
+
+            def _should_not_run(cmd: list[str], **kwargs: Any) -> Any:
+                nonlocal called_render
+                called_render = True
+                return _FakePopen(cmd, **kwargs)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                popen_factory=_should_not_run,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            with self.assertRaises(PermanentJobError):
+                handler(ctx)
+            self.assertFalse(called_render)
+
+    def test_07_missing_durable_pin_fails_closed_before_hydrate_stage_or_render(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            work_dir = tmp_path / "work"
+            work_dir.mkdir()
+            supabase = _FakeSupabase(channel_slug="distriklol")
+            cfg = _make_config(tmp_path, distriklol_hybrid25d_enabled=True)
+            ctx = _make_ctx(work_dir, channel_slug="distriklol", composition_id=None)
+
+            handler = create_ekko_render_handler(
+                supabase,
+                cfg,
+                subprocess_runner=_make_ffprobe_runner(),
+            )
+            with (
+                mock.patch("worker.src.ekko.handler.resolve_composition_id_for_channel") as m_resolve,
+                mock.patch("worker.src.ekko.handler.hydrate_marika_artifacts") as m_hydrate,
+                mock.patch("worker.src.ekko.handler.prepare_render_workspace") as m_prepare,
+                mock.patch("worker.src.ekko.handler.render_remotion_video") as m_render,
+            ):
+                with self.assertRaises(PermanentJobError) as err:
+                    handler(ctx)
+                self.assertIn("MISSING_DURABLE_COMPOSITION_PIN", str(err.exception))
+                m_resolve.assert_not_called()
+                m_hydrate.assert_not_called()
+                m_prepare.assert_not_called()
+                m_render.assert_not_called()
 
 
 if __name__ == "__main__":

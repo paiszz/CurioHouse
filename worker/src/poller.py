@@ -471,6 +471,9 @@ class WorkerPoller:
                 worker_id=self._config.worker_id,
                 job_types=("render",),
                 lease_ttl_seconds=self._heavy_lease_ttl_sec,
+                distriklol_hybrid25d_enabled=bool(
+                    self._config.distriklol_hybrid25d_enabled
+                ),
             )
 
         return None

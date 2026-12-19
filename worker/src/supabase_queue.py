@@ -69,6 +69,9 @@ _PERMANENT_DB_REASONS = (
     "INVALID_LEASE_TIMEOUT",
     "INVALID_LIGHT_JOB_TYPE",
     "INVALID_HEAVY_JOB_TYPE",
+    "INVALID_HYBRID25D_FLAG",
+    "INVALID_PINNED_COMPOSITION",
+    "INVALID_CHANNEL_SLUG",
     "INVALID_QUARANTINE_REPORT_ARGS",
     "INVALID_STATUS_LOOKUP_ARGS",
     "INVALID_AI_TEXT_AGENT",
@@ -101,6 +104,7 @@ class ClaimedJob:
     max_attempts: int
     fencing_token: int | None = None
     config_snapshot_json: dict[str, Any] | None = None
+    composition_id: str | None = None
     lease_expires_at: str | None = None
     fallback_count: int = 0
 
@@ -209,6 +213,25 @@ def _parse_claimed_job(data: Any) -> ClaimedJob | None:
         dict(raw_snapshot) if isinstance(raw_snapshot, Mapping) else None
     )
 
+    job_type = str(data["job_type"])
+    raw_composition_id = data.get("composition_id")
+    composition_id: str | None = None
+    if raw_composition_id is not None:
+        if not isinstance(raw_composition_id, str) or not raw_composition_id.strip():
+            raise PermanentJobError(
+                "Invalid composition_id returned by claim RPC: expected non-empty string."
+            )
+        clean_comp = raw_composition_id.strip()
+        if clean_comp not in {"Distriklol", "DistriklolHybrid25D", "LunaVaultComposition"}:
+            raise PermanentJobError(
+                f"Unknown composition_id '{clean_comp}' returned by claim RPC (fail-closed)."
+            )
+        if job_type.strip().lower() != "render":
+            raise PermanentJobError(
+                f"Non-render job '{job_type}' cannot carry pinned composition_id '{clean_comp}'."
+            )
+        composition_id = clean_comp
+
     raw_expires = data.get("lease_expires_at")
     lease_expires_at = str(raw_expires) if raw_expires is not None else None
 
@@ -219,7 +242,7 @@ def _parse_claimed_job(data: Any) -> ClaimedJob | None:
         id=str(data["id"]),
         episode_id=str(data["episode_id"]),
         channel_slug=str(data.get("channel_slug", "")),
-        job_type=str(data["job_type"]),
+        job_type=job_type,
         payload_json=dict(data.get("payload_json") or {}),
         status=str(data["status"]),
         locked_by=str(data["locked_by"]),
@@ -229,6 +252,7 @@ def _parse_claimed_job(data: Any) -> ClaimedJob | None:
         max_attempts=int(data["max_attempts"]),
         fencing_token=fencing_token,
         config_snapshot_json=config_snapshot,
+        composition_id=composition_id,
         lease_expires_at=lease_expires_at,
         fallback_count=fallback_count,
     )
@@ -365,14 +389,22 @@ class WorkerQueueClient:
         worker_id: str,
         job_types: tuple[str, ...] = ("ai_text", "render"),
         lease_ttl_seconds: int = DEFAULT_HEAVY_LEASE_TTL_SEC,
+        *,
+        distriklol_hybrid25d_enabled: bool = False,
     ) -> ClaimedJob | None:
-        """Claims a heavy job (`ai_text`, `render`) atomically with `heavy_compute` lease."""
+        """Claims a heavy job (`ai_text`, `render`) atomically with `heavy_compute` lease
+        and first-write-once durable `composition_id` pinning (Migration 010)."""
+        if not isinstance(distriklol_hybrid25d_enabled, bool):
+            raise PermanentJobError(
+                "Invalid distriklol_hybrid25d_enabled flag: expected boolean."
+            )
         data = self._exec_rpc(
             "worker_claim_heavy_job",
             {
                 "p_worker_id": worker_id,
                 "p_job_types": list(job_types),
                 "p_lease_ttl_seconds": int(lease_ttl_seconds),
+                "p_distriklol_hybrid25d_enabled": distriklol_hybrid25d_enabled,
             },
         )
         return _parse_claimed_job(data)
