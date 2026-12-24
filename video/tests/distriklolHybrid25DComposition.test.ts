@@ -1878,3 +1878,82 @@ test("Increment 3.6M-G-H3B: Subtitle micro-gap highlight hold, comedy beat separ
   const sharedMicroGap = resolveActiveSubtitleLineAtFrame(sharedLines, 66, 30);
   assert.equal(sharedMicroGap.activeWordIndexInLine, -1);
 });
+
+test("Increment 3.6M-G-H3C-B: Procedural environmental ambience spans merge contiguous scenes, enforce <= 0.08 fade bounds, and fail open", async () => {
+  const {
+    HYBRID25D_AMBIENCE_MAX_VOLUME,
+    buildHybrid25DAmbienceSpans,
+    computeHybrid25DAmbienceVolume,
+    resolveHybrid25DAmbienceSource,
+  } = await import("../src/distriklol/hybrid25d/Hybrid25DComposition");
+  const { resolveHybrid25DEnvironment } = await import(
+    "../src/distriklol/hybrid25d/environmentRegistry"
+  );
+
+  // 1. Only guard_post & shop_warung have ambience; other 3 environments return null
+  assert.ok(resolveHybrid25DAmbienceSource("guard_post")?.endsWith("guard_post_ambience.mp3"));
+  assert.ok(resolveHybrid25DAmbienceSource("shop_warung")?.endsWith("shop_warung_ambience.mp3"));
+  assert.equal(resolveHybrid25DAmbienceSource("house_yard"), null);
+  assert.equal(resolveHybrid25DAmbienceSource("living_room"), null);
+  assert.equal(resolveHybrid25DAmbienceSource("sidewalk_street"), null);
+  assert.ok(resolveHybrid25DEnvironment("guard_post").config.ambienceAssetPath);
+  assert.ok(resolveHybrid25DEnvironment("shop_warung").config.ambienceAssetPath);
+  assert.equal(resolveHybrid25DEnvironment("living_room").config.ambienceAssetPath, null);
+
+  // 2. Contiguous same-environment scenes merge into ONE span (no loop restart), short scene (<1s) skipped,
+  //    non-ambience environment skipped, and zero overlap across spans
+  const timeline = [
+    {
+      sceneIndex: 0, startSec: 0, endSec: 3, durationSec: 3, originalDurationSec: 3,
+      timeRange: "00:00-00:03", location: "Pos Satpam Distrik", character: "Kiko",
+      expressionOrPose: "datar", camera: "medium_shot", highlightText: "",
+    },
+    {
+      sceneIndex: 1, startSec: 3, endSec: 6, durationSec: 3, originalDurationSec: 3,
+      timeRange: "00:03-00:06", location: "Gerbang Portal Satpam", character: "Pak Kumis",
+      expressionOrPose: "tegas", camera: "medium_shot", highlightText: "",
+    },
+    {
+      sceneIndex: 2, startSec: 6, endSec: 6.7, durationSec: 0.7, originalDurationSec: 0.7,
+      timeRange: "00:06-00:07", location: "Warung Kopi Distrik", character: "Bara",
+      expressionOrPose: "datar", camera: "medium_shot", highlightText: "",
+    },
+    {
+      sceneIndex: 3, startSec: 6.7, endSec: 9.7, durationSec: 3, originalDurationSec: 3,
+      timeRange: "00:07-00:10", location: "Ruang Tamu Rumah", character: "Kiko",
+      expressionOrPose: "datar", camera: "medium_shot", highlightText: "",
+    },
+    {
+      sceneIndex: 4, startSec: 9.7, endSec: 13.7, durationSec: 4, originalDurationSec: 4,
+      timeRange: "00:10-00:14", location: "Warung Kopi Distrik", character: "Pak Kumis",
+      expressionOrPose: "senyum", camera: "wide_shot", highlightText: "",
+    },
+  ];
+
+  const spans = buildHybrid25DAmbienceSpans(timeline, 30, 411);
+  assert.equal(spans.length, 2, "Expected 2 spans: merged guard_post [0..180) and shop_warung [291..411)");
+  assert.equal(spans[0].environmentId, "guard_post");
+  assert.equal(spans[0].startFrame, 0);
+  assert.equal(spans[0].endFrame, 180);
+  assert.equal(spans[0].durationInFrames, 180);
+  assert.equal(spans[1].environmentId, "shop_warung");
+  assert.equal(spans[1].startFrame, 291);
+  assert.equal(spans[1].endFrame, 411);
+  assert.ok(spans[0].endFrame <= spans[1].startFrame, "Ambience spans must never overlap");
+
+  // 3. Fade-in & fade-out stay strictly in [0, 0.08] for both normal and short spans
+  for (const dur of [30, 45, 180]) {
+    for (let f = 0; f < dur; f += 1) {
+      const vol = computeHybrid25DAmbienceVolume(f, dur, 30);
+      assert.ok(Number.isFinite(vol) && vol >= 0 && vol <= HYBRID25D_AMBIENCE_MAX_VOLUME);
+    }
+    assert.equal(computeHybrid25DAmbienceVolume(0, dur, 30), 0);
+    assert.equal(computeHybrid25DAmbienceVolume(dur - 1, dur, 30), 0);
+    assert.equal(computeHybrid25DAmbienceVolume(Math.floor(dur / 2), dur, 30), HYBRID25D_AMBIENCE_MAX_VOLUME);
+  }
+
+  // 4. Fail-open when asset resolver returns null (missing asset) or timeline is empty/invalid
+  assert.deepEqual(buildHybrid25DAmbienceSpans(timeline, 30, 411, () => null), []);
+  assert.deepEqual(buildHybrid25DAmbienceSpans([], 30, 411), []);
+  assert.deepEqual(buildHybrid25DAmbienceSpans(null, 30, 411), []);
+});

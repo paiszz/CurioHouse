@@ -64,6 +64,8 @@ export type Hybrid25DEnvironmentConfig = {
   id: DistriklolEnvironmentId;
   label: string;
   description: string;
+  /** Optional relative path to procedural seamless ambience loop (`null` when environment has no ambience). */
+  ambienceAssetPath: string | null;
   actors: Record<Hybrid25DActorId, Hybrid25DEnvironmentActorAnchor>;
   lighting: Hybrid25DEnvironmentLighting;
   palette: Hybrid25DEnvironmentPalette;
@@ -85,6 +87,7 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
     label: "Pos Satpam Komplek",
     description:
       "Pos satpam biru-krem dengan portal palang merah-putih sebagai occluder midground, trotoar kuning-hitam, galon, dan traffic cone.",
+    ambienceAssetPath: "assets/distriklol/ambience/guard_post_ambience.mp3",
     actors: {
       kiko: {
         actorId: "kiko",
@@ -142,6 +145,7 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
     label: "Halaman Rumah Distrik",
     description:
       "Halaman luar rumah komplek dengan pagar rendah, teras atap terakota, rumput hijau, dan ruang interaksi terbuka untuk tiga karakter.",
+    ambienceAssetPath: null,
     actors: {
       kiko: {
         actorId: "kiko",
@@ -199,6 +203,7 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
     label: "Ruang Tamu Rumah",
     description:
       "Ruangan interior hangat berlantai kayu oak dengan dinding ivory, meja tamu rendah yang tidak menghalangi aktor, dan sofa latar.",
+    ambienceAssetPath: null,
     actors: {
       kiko: {
         actorId: "kiko",
@@ -256,6 +261,7 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
     label: "Warung & Etalase Distrik",
     description:
       "Warung pinggir jalan dengan awning bergaris, etalase counter di midground yang rapi untuk Pak Kumis pedagang, serta ruang pelanggan.",
+    ambienceAssetPath: "assets/distriklol/ambience/shop_warung_ambience.mp3",
     actors: {
       kiko: {
         actorId: "kiko",
@@ -313,6 +319,7 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
     label: "Trotoar & Jalan Distrik",
     description:
       "Jalan aspal dan trotoar komplek dengan marka putih, dinding pembatas, pepohonan latar, dan komposisi terbuka untuk tiga karakter.",
+    ambienceAssetPath: null,
     actors: {
       kiko: {
         actorId: "kiko",
@@ -392,6 +399,7 @@ function cloneEnvironmentConfig(
     id: cfg.id,
     label: cfg.label,
     description: cfg.description,
+    ambienceAssetPath: cfg.ambienceAssetPath,
     actors: {
       kiko: cloneAnchor(cfg.actors.kiko),
       pak_kumis: cloneAnchor(cfg.actors.pak_kumis),

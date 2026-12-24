@@ -16,12 +16,17 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   AbsoluteFill,
   Audio,
+  Sequence,
   staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
 import type * as THREE from "three";
-import type { RenderProps } from "../../contracts";
+import type { RenderProps, RenderTimelineScene } from "../../contracts";
+import {
+  matchDistriklolLocation,
+  type DistriklolEnvironmentId,
+} from "../locationMatcher";
 import {
   BaraRigSvg,
   type BaraExpressionId,
@@ -55,6 +60,167 @@ import {
   type Hybrid25DFrameState,
   type PakKumisAccessoryVariant,
 } from "./types";
+
+export const HYBRID25D_AMBIENCE_MAX_VOLUME = 0.08;
+export const HYBRID25D_AMBIENCE_FADE_SEC = 0.4;
+export const HYBRID25D_AMBIENCE_MIN_SPAN_SEC = 1.0;
+
+export type Hybrid25DAmbienceSpan = {
+  environmentId: DistriklolEnvironmentId;
+  src: string;
+  startFrame: number;
+  endFrame: number;
+  durationInFrames: number;
+};
+
+/**
+ * Resolves bundled procedural ambience audio URL for supported environments
+ * (`guard_post`, `shop_warung`). Fails open to `null` for other environments
+ * or if asset resolution is unavailable.
+ */
+export function resolveHybrid25DAmbienceSource(
+  environmentId: DistriklolEnvironmentId
+): string | null {
+  try {
+    if (environmentId === "guard_post") {
+      return new URL(
+        "../../../../assets/distriklol/ambience/guard_post_ambience.mp3",
+        import.meta.url
+      ).href;
+    }
+    if (environmentId === "shop_warung") {
+      return new URL(
+        "../../../../assets/distriklol/ambience/shop_warung_ambience.mp3",
+        import.meta.url
+      ).href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Builds non-overlapping half-open `[startFrame, endFrame)` ambience spans from
+ * the episode timeline, merging consecutive scenes with the same `environmentId`
+ * so the loop never restarts across consecutive shots, and skipping spans < 1s
+ * or environments without an available ambience asset (fail-open).
+ */
+export function buildHybrid25DAmbienceSpans(
+  timeline: readonly RenderTimelineScene[] | null | undefined,
+  fps: number,
+  totalFrames: number,
+  resolveSrc: (envId: DistriklolEnvironmentId) => string | null = resolveHybrid25DAmbienceSource
+): Hybrid25DAmbienceSpan[] {
+  if (
+    !Array.isArray(timeline) ||
+    timeline.length === 0 ||
+    !Number.isFinite(fps) ||
+    fps <= 0 ||
+    !Number.isFinite(totalFrames) ||
+    totalFrames <= 0
+  ) {
+    return [];
+  }
+
+  const maxFrame = Math.floor(totalFrames);
+  const minSpanFrames = Math.max(1, Math.round(fps * HYBRID25D_AMBIENCE_MIN_SPAN_SEC));
+
+  type RawSpan = {
+    environmentId: DistriklolEnvironmentId;
+    startFrame: number;
+    endFrame: number;
+  };
+  const merged: RawSpan[] = [];
+  let prevEndFrame = 0;
+
+  for (const scene of timeline) {
+    if (!scene || typeof scene !== "object") {
+      continue;
+    }
+    const rawStart = Number(scene.startSec);
+    const rawEnd = Number(scene.endSec);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd) || rawEnd <= rawStart) {
+      continue;
+    }
+    const startFrame = Math.max(prevEndFrame, Math.min(maxFrame, Math.round(rawStart * fps)));
+    const endFrame = Math.max(startFrame, Math.min(maxFrame, Math.round(rawEnd * fps)));
+    if (endFrame <= startFrame) {
+      continue;
+    }
+    prevEndFrame = endFrame;
+
+    const envId = matchDistriklolLocation(scene.location).environmentId;
+    const last = merged.length > 0 ? merged[merged.length - 1] : null;
+    if (last && last.environmentId === envId && last.endFrame === startFrame) {
+      last.endFrame = endFrame;
+    } else {
+      merged.push({ environmentId: envId, startFrame, endFrame });
+    }
+  }
+
+  const result: Hybrid25DAmbienceSpan[] = [];
+  for (const span of merged) {
+    const durationInFrames = span.endFrame - span.startFrame;
+    if (durationInFrames < minSpanFrames) {
+      continue;
+    }
+    const src = resolveSrc(span.environmentId);
+    if (typeof src !== "string" || src.trim().length === 0) {
+      continue;
+    }
+    result.push({
+      environmentId: span.environmentId,
+      src,
+      startFrame: span.startFrame,
+      endFrame: span.endFrame,
+      durationInFrames,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Computes bounded fade-in / fade-out volume in `[0, maxVolume]` for a local
+ * frame inside an ambience `<Sequence>`, clamping fade duration on short spans
+ * so fade-in and fade-out never collide.
+ */
+export function computeHybrid25DAmbienceVolume(
+  localFrame: number,
+  durationInFrames: number,
+  fps: number,
+  maxVolume: number = HYBRID25D_AMBIENCE_MAX_VOLUME
+): number {
+  const safeMax =
+    Number.isFinite(maxVolume) && maxVolume > 0
+      ? Math.min(HYBRID25D_AMBIENCE_MAX_VOLUME, maxVolume)
+      : 0;
+  if (
+    safeMax <= 0 ||
+    !Number.isFinite(localFrame) ||
+    !Number.isFinite(durationInFrames) ||
+    durationInFrames <= 0 ||
+    !Number.isFinite(fps) ||
+    fps <= 0
+  ) {
+    return 0;
+  }
+
+  const f = Math.max(0, Math.min(durationInFrames - 1, localFrame));
+  const targetFadeFrames = Math.max(1, Math.round(fps * HYBRID25D_AMBIENCE_FADE_SEC));
+  const fadeFrames = Math.min(targetFadeFrames, Math.max(1, Math.floor(durationInFrames / 3)));
+
+  let envelope = 1;
+  if (f < fadeFrames) {
+    envelope = f / fadeFrames;
+  } else if (f >= durationInFrames - fadeFrames) {
+    envelope = Math.max(0, (durationInFrames - 1 - f) / fadeFrames);
+  }
+
+  const vol = safeMax * Math.max(0, Math.min(1, envelope));
+  return Math.round(vol * 100_000) / 100_000;
+}
 
 export function mapActorExpressionToPakKumisExpression(
   expression: Hybrid25DFrameState["actors"]["pak_kumis"]["face"]["expression"],
@@ -211,6 +377,8 @@ export type Hybrid25DCompositionViewProps = {
   renderScene?: (sceneProps: Hybrid25DSceneProps, state: Hybrid25DFrameState) => React.ReactNode;
   /** Optional audio renderer override for headless SSR/integration tests (defaults to Remotion `<Audio />`). */
   renderAudio?: (audioFileName: string, startFrom: number) => React.ReactNode;
+  /** Optional ambience renderer override for headless SSR/integration tests. */
+  renderAmbience?: (spans: readonly Hybrid25DAmbienceSpan[]) => React.ReactNode;
 };
 
 /**
@@ -227,6 +395,7 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
   textureCache,
   renderScene,
   renderAudio,
+  renderAmbience,
 }) => {
   const ownCacheRef = useRef<SvgTextureCache<THREE.CanvasTexture> | null>(null);
   if (!textureCache && ownCacheRef.current === null) {
@@ -372,6 +541,16 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
     ? buildHybrid25DDiagnostics(state, activeCache.getStats())
     : null;
 
+  const ambienceSpans = useMemo(
+    () =>
+      buildHybrid25DAmbienceSpans(
+        props?.timeline,
+        fps,
+        state.timing.totalFrames
+      ),
+    [props?.timeline, fps, state.timing.totalFrames]
+  );
+
   const activeLine = state.subtitle.line;
   const activeIdx = state.subtitle.activeWordIndexInLine;
 
@@ -399,6 +578,32 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
           />
         )
       ) : null}
+
+      {/* Optional Procedural Environmental Ambience (guard_post & shop_warung only, fail-open, <= 0.08 gain) */}
+      {renderAmbience
+        ? renderAmbience(ambienceSpans)
+        : !renderAudio
+          ? ambienceSpans.map((span) => (
+              <Sequence
+                key={`ambience-${span.environmentId}-${span.startFrame}`}
+                from={span.startFrame}
+                durationInFrames={span.durationInFrames}
+              >
+                <Audio
+                  src={span.src}
+                  loop
+                  volume={(localFrame) =>
+                    computeHybrid25DAmbienceVolume(
+                      localFrame,
+                      span.durationInFrames,
+                      fps,
+                      HYBRID25D_AMBIENCE_MAX_VOLUME
+                    )
+                  }
+                />
+              </Sequence>
+            ))
+          : null}
 
       {/* Layer 1–5: Unified 3D Environment, Props, Ground/Shadow & Cached Character Billboards */}
       {renderScene ? renderScene(sceneProps, state) : <Hybrid25DScene {...sceneProps} />}
