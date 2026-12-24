@@ -1578,3 +1578,197 @@ test("Increment 3.6M-G-F: Listener interaction posture, Bara dynamic handsInPock
   const afterBaraEl = buildHybrid25DBaraRigElement(afterBaraSt.actors.bara);
   assert.equal((afterBaraEl.props as { handsInPockets?: boolean }).handsInPockets, true);
 });
+
+test("Increment 3.6M-G-G: Expressive character acting, conservative expression priority, distinct gestures, desynced idle, and SVG cache correctness", async () => {
+  const { buildHybrid25DFrameState } = await import(
+    "../src/distriklol/hybrid25d/adapter"
+  );
+  const {
+    buildHybrid25DBaraRigElement,
+    buildHybrid25DPakKumisRigElement,
+    mapActorExpressionToPakKumisExpression,
+  } = await import("../src/distriklol/hybrid25d/Hybrid25DComposition");
+  const { evaluateConservativeDialogueCue } = await import(
+    "../src/distriklol/hybrid25d/actingDirector"
+  );
+  const { buildHybrid25DActorVisualKey } = await import(
+    "../src/distriklol/hybrid25d/svgTextureCache"
+  );
+
+  // 1. Ambiguous standalone words MUST NOT trigger non-neutral emotions
+  for (const ambiguous of ["kok", "gratis", "tenang", "betul"]) {
+    assert.equal(
+      evaluateConservativeDialogueCue(ambiguous, "kiko"),
+      null,
+      `Ambiguous word "${ambiguous}" must fall back to null/neutral`
+    );
+    assert.equal(
+      evaluateConservativeDialogueCue(ambiguous, "pak_kumis"),
+      null,
+      `Ambiguous word "${ambiguous}" for Pak Kumis must fall back to null/neutral`
+    );
+  }
+
+  // 2. Priority 1 (explicit storyboard expressionOrPose) > Priority 2 (dialogue cues) > Priority 3 (datar)
+  const expressiveProps = createGenericEpisodeProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 12, totalFrames: 360 },
+    audio: {
+      localPath: "final_audio.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 12,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 9,
+    },
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 4,
+        durationSec: 4,
+        originalDurationSec: 4,
+        timeRange: "00:00-00:04",
+        location: "Pos Satpam Distrik",
+        character: "Kiko",
+        expressionOrPose: "kaget bertanya",
+        camera: "medium_shot",
+        highlightText: "",
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+      },
+      {
+        sceneIndex: 1,
+        startSec: 4,
+        endSec: 8,
+        durationSec: 4,
+        originalDurationSec: 4,
+        timeRange: "00:04-00:08",
+        location: "Warung Kopi Distrik",
+        character: "Pak Kumis",
+        expressionOrPose: "tegas",
+        camera: "medium_shot",
+        highlightText: "",
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+      },
+      {
+        sceneIndex: 2,
+        startSec: 8,
+        endSec: 12,
+        durationSec: 4,
+        originalDurationSec: 4,
+        timeRange: "00:08-00:12",
+        location: "Warung Kopi Distrik",
+        character: "Bara",
+        expressionOrPose: "datar",
+        camera: "medium_shot",
+        highlightText: "",
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+      },
+    ],
+    words: [
+      { word: "Narasi", offsetTicks: 2000000, durationTicks: 5000000, startSec: 0.2, endSec: 0.7, durationSec: 0.5 },
+      { word: "Hah", offsetTicks: 10000000, durationTicks: 6000000, startSec: 1.0, endSec: 1.6, durationSec: 0.6 },
+      { word: "serius", offsetTicks: 18000000, durationTicks: 14000000, startSec: 1.8, endSec: 3.2, durationSec: 1.4 },
+      { word: "Betul", offsetTicks: 42000000, durationTicks: 6000000, startSec: 4.2, endSec: 4.8, durationSec: 0.6 },
+      { word: "syaratnya", offsetTicks: 49000000, durationTicks: 10000000, startSec: 4.9, endSec: 5.9, durationSec: 1.0 },
+      { word: "portal", offsetTicks: 60000000, durationTicks: 12000000, startSec: 6.0, endSec: 7.2, durationSec: 1.2 },
+      { word: "Eh", offsetTicks: 82000000, durationTicks: 6000000, startSec: 8.2, endSec: 8.8, durationSec: 0.6 },
+      { word: "tunggu", offsetTicks: 89000000, durationTicks: 8000000, startSec: 8.9, endSec: 9.7, durationSec: 0.8 },
+      { word: "bukannya", offsetTicks: 98000000, durationTicks: 12000000, startSec: 9.8, endSec: 11.0, durationSec: 1.2 },
+    ],
+    speakerTimeline: [
+      { speaker: "kiko", startSec: 1.0, endSec: 3.4, verified: true },
+      { speaker: "pak_kumis", startSec: 4.2, endSec: 7.4, verified: true },
+      { speaker: "bara", startSec: 8.2, endSec: 11.2, verified: true },
+    ],
+  });
+
+  // 3. Narrator window (0.4s = frame 12): neutral datar, desynchronized idle breathing across all 3 actors
+  const narrSt = buildHybrid25DFrameState(expressiveProps, 12, 30);
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(narrSt.actors[id].face.expression, "datar");
+    assert.equal(narrSt.actors[id].face.viseme, "REST");
+    assert.equal(narrSt.actors[id].isSpeaking, false);
+  }
+  assert.notEqual(
+    narrSt.actors.kiko.pose.torsoTranslateY,
+    narrSt.actors.pak_kumis.pose.torsoTranslateY,
+    "Idle breathing must be desynchronized across characters"
+  );
+  assert.notEqual(
+    narrSt.actors.pak_kumis.pose.torsoTranslateY,
+    narrSt.actors.bara.pose.torsoTranslateY,
+    "Idle breathing must be desynchronized between Pak Kumis and Bara"
+  );
+
+  // 4. Kiko explicit shock onset (1.2s = frame 36): kaget + shock_recoil + shockLines; mid-turn (2.4s = frame 72): point_forward
+  const kikoShockSt = buildHybrid25DFrameState(expressiveProps, 36, 30);
+  assert.equal(kikoShockSt.actors.kiko.face.expression, "kaget");
+  assert.equal(kikoShockSt.actors.kiko.face.showShockLines, true);
+  assert.equal(kikoShockSt.actors.kiko.gesture, "shock_recoil");
+  assert.notEqual(kikoShockSt.actors.kiko.face.viseme, "REST");
+  // Selective listener reaction: Bara raises eyebrow (`bingung` -> `angkat_alis`), Pak Kumis stays calm `datar`, BOTH strictly REST
+  assert.equal(kikoShockSt.actors.bara.face.expression, "bingung");
+  assert.equal(kikoShockSt.actors.pak_kumis.face.expression, "datar");
+  assert.equal(kikoShockSt.actors.bara.face.viseme, "REST");
+  assert.equal(kikoShockSt.actors.pak_kumis.face.viseme, "REST");
+  assert.equal(kikoShockSt.actors.bara.isSpeaking, false);
+  assert.equal(kikoShockSt.actors.pak_kumis.isSpeaking, false);
+
+  const kikoMidSt = buildHybrid25DFrameState(expressiveProps, 72, 30);
+  assert.equal(kikoMidSt.actors.kiko.gesture, "point_forward");
+  assert.equal(kikoMidSt.actors.kiko.face.showShockLines, false);
+
+  // 5. Pak Kumis firm rule cue (4.5s = frame 135): hands_on_hips -> maps to `tegas` in actual SVG markup!
+  const pkFirmSt = buildHybrid25DFrameState(expressiveProps, 135, 30);
+  assert.equal(pkFirmSt.actors.pak_kumis.gesture, "hands_on_hips");
+  assert.equal(
+    mapActorExpressionToPakKumisExpression(
+      pkFirmSt.actors.pak_kumis.face.expression,
+      pkFirmSt.actors.pak_kumis.gesture
+    ),
+    "tegas"
+  );
+  const pkFirmSvg = renderToStaticMarkup(buildHybrid25DPakKumisRigElement(pkFirmSt.actors.pak_kumis));
+  assert.ok(pkFirmSvg.includes("Pak Kumis Rig - tegas ("), "Pak Kumis SVG must visually render `tegas` expression");
+  assert.notEqual(pkFirmSt.actors.pak_kumis.face.viseme, "REST");
+  // Selective listener reaction: Kiko reacts `bingung`, Bara stays deadpan `datar`, both strictly REST
+  assert.equal(pkFirmSt.actors.kiko.face.expression, "bingung");
+  assert.equal(pkFirmSt.actors.bara.face.expression, "datar");
+  assert.equal(pkFirmSt.actors.kiko.face.viseme, "REST");
+  assert.equal(pkFirmSt.actors.bara.face.viseme, "REST");
+
+  // 6. Bara questioning cue (8.5s = frame 255): dialogue cue `eh tunggu bukannya` -> `angkat_alis` in Bara SVG & `curiga` on Pak Kumis listener SVG!
+  const baraAskSt = buildHybrid25DFrameState(expressiveProps, 255, 30);
+  assert.equal(baraAskSt.actors.bara.face.expression, "bingung");
+  assert.notEqual(baraAskSt.actors.bara.face.viseme, "REST");
+  const baraAskSvg = renderToStaticMarkup(buildHybrid25DBaraRigElement(baraAskSt.actors.bara));
+  assert.ok(baraAskSvg.includes("Bara Rig - angkat_alis ("), "Bara SVG must visually render `angkat_alis`");
+  assert.equal(baraAskSt.actors.pak_kumis.face.expression, "bingung");
+  assert.equal(baraAskSt.actors.pak_kumis.face.viseme, "REST");
+  const pkCurigaSvg = renderToStaticMarkup(buildHybrid25DPakKumisRigElement(baraAskSt.actors.pak_kumis));
+  assert.ok(pkCurigaSvg.includes("Pak Kumis Rig - curiga (REST)"), "Pak Kumis listener SVG must visually render `curiga` with REST mouth");
+
+  // 7. SVG cache key distinguishes expression changes & determinism check
+  const keyDatar = buildHybrid25DActorVisualKey({
+    actorId: "pak_kumis",
+    width: 512,
+    height: 768,
+    accessoryVariant: "satpam",
+    face: narrSt.actors.pak_kumis.face,
+    pose: narrSt.actors.pak_kumis.pose,
+  });
+  const keyCuriga = buildHybrid25DActorVisualKey({
+    actorId: "pak_kumis",
+    width: 512,
+    height: 768,
+    accessoryVariant: "satpam",
+    face: baraAskSt.actors.pak_kumis.face,
+    pose: baraAskSt.actors.pak_kumis.pose,
+  });
+  assert.notEqual(keyDatar, keyCuriga, "SVG texture cache key must differ when expression changes");
+
+  // Determinism: identical call produces deep-equal frame state
+  assert.deepEqual(
+    buildHybrid25DFrameState(expressiveProps, 255, 30),
+    baraAskSt
+  );
+});

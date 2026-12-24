@@ -46,6 +46,10 @@ import {
 } from "../prototype/hybrid3d/hybrid3dMath";
 import type { RigFaceState, RigPoseState } from "../prototype/types";
 import { formatDistriklolEpisodeTag } from "../viewModel";
+import {
+  applyHybrid25DActingDirection,
+  type ActingDirectorContext,
+} from "./actingDirector";
 import { mapProductionCameraToHybrid3D } from "./cameraMapping";
 import {
   resolveHybrid25DEnvironment,
@@ -596,6 +600,27 @@ export function buildHybrid25DFrameState(
     ? effectiveSpeakerTimeline
     : [];
 
+  const rawSceneCharacter =
+    typeof activeScene?.character === "string" &&
+    activeScene.character.trim().length > 0
+      ? activeScene.character.trim()
+      : null;
+
+  const rawSceneExpressionOrPose =
+    typeof activeScene?.expressionOrPose === "string" &&
+    activeScene.expressionOrPose.trim().length > 0
+      ? activeScene.expressionOrPose.trim()
+      : null;
+
+  const actingContext: ActingDirectorContext = {
+    currentSec,
+    words: wordsArray,
+    speakerTimeline: safeTimelineList,
+    designatedSpeaker: speakerEval.designatedSegmentSpeaker,
+    sceneCharacter: rawSceneCharacter,
+    sceneExpressionOrPose: rawSceneExpressionOrPose,
+  };
+
   const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
     kiko: buildBaselineActorSlot(
       "kiko",
@@ -610,7 +635,12 @@ export function buildHybrid25DFrameState(
         envActors: envConfig.actors,
         currentSec,
         speakerTimeline: safeTimelineList,
-        gating: speakerEval.actors.kiko,
+        gating: applyHybrid25DActingDirection({
+          actorId: "kiko",
+          visible: actorVisibility.kiko,
+          gating: speakerEval.actors.kiko,
+          context: actingContext,
+        }),
       })
     ),
     pak_kumis: buildBaselineActorSlot(
@@ -626,7 +656,12 @@ export function buildHybrid25DFrameState(
         envActors: envConfig.actors,
         currentSec,
         speakerTimeline: safeTimelineList,
-        gating: speakerEval.actors.pak_kumis,
+        gating: applyHybrid25DActingDirection({
+          actorId: "pak_kumis",
+          visible: actorVisibility.pak_kumis,
+          gating: speakerEval.actors.pak_kumis,
+          context: actingContext,
+        }),
       })
     ),
     bara: buildBaselineActorSlot(
@@ -642,16 +677,15 @@ export function buildHybrid25DFrameState(
         envActors: envConfig.actors,
         currentSec,
         speakerTimeline: safeTimelineList,
-        gating: speakerEval.actors.bara,
+        gating: applyHybrid25DActingDirection({
+          actorId: "bara",
+          visible: actorVisibility.bara,
+          gating: speakerEval.actors.bara,
+          context: actingContext,
+        }),
       })
     ),
   };
-
-  const rawSceneCharacter =
-    typeof activeScene?.character === "string" &&
-    activeScene.character.trim().length > 0
-      ? activeScene.character.trim()
-      : null;
 
   const rawHighlight =
     typeof activeScene?.highlightText === "string" &&

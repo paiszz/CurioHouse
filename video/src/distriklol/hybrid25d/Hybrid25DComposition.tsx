@@ -30,6 +30,7 @@ import {
   KikoRigSvg,
   type KikoRigSvgProps,
 } from "../prototype/KikoRigSvg";
+import type { PakKumisExpressionId } from "../prototype/PakKumisRigSvg";
 import { PROTOTYPE_SUBTITLE_LAYOUT } from "../prototype/KikoPrototypeComposition";
 import {
   HYBRID3D_SVG_HEIGHT,
@@ -54,6 +55,43 @@ import {
   type Hybrid25DFrameState,
   type PakKumisAccessoryVariant,
 } from "./types";
+
+export function mapActorExpressionToPakKumisExpression(
+  expression: Hybrid25DFrameState["actors"]["pak_kumis"]["face"]["expression"],
+  gesture?: string
+): PakKumisExpressionId {
+  if (expression === "bingung" || expression === "kaget") {
+    return "curiga";
+  }
+  if (gesture === "hands_on_hips") {
+    return "tegas";
+  }
+  return "datar";
+}
+
+export function buildHybrid25DPakKumisRigElement(
+  actor: Hybrid25DFrameState["actors"]["pak_kumis"]
+): React.ReactElement {
+  return (
+    <PakKumisHybridRigSvg
+      accessoryVariant={actor.accessoryVariant}
+      pose={actor.pose}
+      face={{
+        expression: mapActorExpressionToPakKumisExpression(
+          actor.face.expression,
+          actor.gesture
+        ),
+        viseme: actor.face.viseme,
+        jawOpen: actor.face.jawOpen,
+        blinkProgress: actor.face.blinkProgress,
+        gaze: actor.face.gaze,
+      }}
+      width={HYBRID3D_SVG_WIDTH}
+      height={HYBRID3D_SVG_HEIGHT}
+      showGroundShadow={false}
+    />
+  );
+}
 
 export function mapActorExpressionToBaraExpression(
   expression: Hybrid25DFrameState["actors"]["bara"]["face"]["expression"]
@@ -267,27 +305,8 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
     ]
   );
   const renderPakKumisSvg = useCallback(
-    () => (
-      <PakKumisHybridRigSvg
-        accessoryVariant={state.actors.pak_kumis.accessoryVariant}
-        pose={state.actors.pak_kumis.pose}
-        face={{
-          expression: "datar",
-          viseme: state.actors.pak_kumis.face.viseme,
-          jawOpen: state.actors.pak_kumis.face.jawOpen,
-          blinkProgress: state.actors.pak_kumis.face.blinkProgress,
-          gaze: state.actors.pak_kumis.face.gaze,
-        }}
-        width={HYBRID3D_SVG_WIDTH}
-        height={HYBRID3D_SVG_HEIGHT}
-        showGroundShadow={false}
-      />
-    ),
-    [
-      state.actors.pak_kumis.accessoryVariant,
-      state.actors.pak_kumis.pose,
-      state.actors.pak_kumis.face,
-    ]
+    () => buildHybrid25DPakKumisRigElement(state.actors.pak_kumis),
+    [state.actors.pak_kumis]
   );
   const pakKumisTex = useHybrid25DSvgTexture({
     visible: state.actors.pak_kumis.visible,
