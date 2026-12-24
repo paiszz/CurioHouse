@@ -1242,3 +1242,219 @@ test("Increment 3.6M-G-C: BaraRigSvg supports all 8 visemes and Hybrid25DComposi
     );
   }
 });
+
+test("Increment 3.6M-G-E: Speaker-aware subtitle chunking enforces speaker/turn boundaries while preserving timestamps and legacy compatibility", async () => {
+  const { groupWordsIntoSpeakerAwareSubtitleLines } = await import(
+    "../src/distriklol/hybrid25d/subtitleChunking"
+  );
+  const { groupWordsIntoSubtitleLines } = await import(
+    "../src/shared/subtitles"
+  );
+  const { buildHybrid25DFrameState } = await import(
+    "../src/distriklol/hybrid25d/adapter"
+  );
+
+  const mkWord = (word: string, startSec: number, endSec: number) => ({
+    word,
+    offsetTicks: Math.round(startSec * 10_000_000),
+    durationTicks: Math.round((endSec - startSec) * 10_000_000),
+    startSec,
+    endSec,
+    durationSec: Number((endSec - startSec).toFixed(6)),
+  });
+
+  const opts = { minWordsPerLine: 2, maxWordsPerLine: 4, maxPauseGapSec: 0.55 };
+
+  // 1 & 4. Two different speakers NEVER share a chunk, even with a tiny 10ms gap
+  const twoSpeakerWords = [
+    mkWord("sepuasnya", 1.5, 1.99),
+    mkWord("Betul", 2.0, 2.3), // only 10ms gap from previous speaker
+    mkWord("Kiko", 2.31, 2.55),
+    mkWord("Tapi", 2.56, 2.85),
+  ];
+  const twoSpeakerTimeline = [
+    { speaker: "kiko", startSec: 1.0, endSec: 1.99, verified: true },
+    { speaker: "pak_kumis", startSec: 2.0, endSec: 2.9, verified: true },
+  ];
+  const twoSpeakerLines = groupWordsIntoSpeakerAwareSubtitleLines(
+    twoSpeakerWords,
+    opts,
+    twoSpeakerTimeline,
+    3.0
+  );
+  assert.deepEqual(
+    twoSpeakerLines.map((l) => l.text),
+    ["sepuasnya", "Betul Kiko Tapi"]
+  );
+  // Contrast: legacy grouping without speakerTimeline merges both speakers into one 4-word line
+  const legacyTwoSpeakerLines = groupWordsIntoSubtitleLines(twoSpeakerWords, opts);
+  assert.deepEqual(
+    legacyTwoSpeakerLines.map((l) => l.text),
+    ["sepuasnya Betul Kiko Tapi"]
+  );
+
+  // 2. Two separate verified turns of the SAME speaker split cleanly at turn boundary
+  const sameSpeakerTwoTurns = [
+    mkWord("Halo", 0.5, 0.8),
+    mkWord("Pak", 0.82, 1.1),
+    mkWord("Tunggu", 1.15, 1.45),
+    mkWord("dulu", 1.47, 1.8),
+  ];
+  const sameSpeakerLines = groupWordsIntoSpeakerAwareSubtitleLines(
+    sameSpeakerTwoTurns,
+    opts,
+    [
+      { speaker: "kiko", startSec: 0.5, endSec: 1.12, verified: true },
+      { speaker: "kiko", startSec: 1.14, endSec: 1.85, verified: true },
+    ],
+    2.5
+  );
+  assert.deepEqual(
+    sameSpeakerLines.map((l) => l.text),
+    ["Halo Pak", "Tunggu dulu"]
+  );
+
+  // 3. Narrator / unattributed words separated from character dialogue (never merged)
+  const narratorAndCharWords = [
+    mkWord("Warga", 0.1, 0.4),
+    mkWord("heboh", 0.42, 0.78),
+    mkWord("Hah", 0.8, 1.1),
+    mkWord("serius", 1.12, 1.45),
+    mkWord("nih", 1.47, 1.75),
+    mkWord("Begitu", 1.8, 2.1),
+    mkWord("katanya", 2.12, 2.45),
+  ];
+  const narratorCharLines = groupWordsIntoSpeakerAwareSubtitleLines(
+    narratorAndCharWords,
+    opts,
+    [{ speaker: "kiko", startSec: 0.79, endSec: 1.78, verified: true }],
+    3.0
+  );
+  assert.deepEqual(
+    narratorCharLines.map((l) => l.text),
+    ["Warga heboh", "Hah serius nih", "Begitu katanya"]
+  );
+
+  // 5, 6, 8, 9. Original word timestamps, order, count preserved identically; no negative or > audioDurationSec
+  const audioDur = 3.0;
+  const flattened = narratorCharLines.flatMap((l) => l.words);
+  assert.equal(flattened.length, narratorAndCharWords.length);
+  for (let i = 0; i < narratorAndCharWords.length; i += 1) {
+    assert.equal(flattened[i].sanitizedIndex, i);
+    assert.deepEqual(flattened[i].word, narratorAndCharWords[i]);
+    assert.ok(flattened[i].effectiveStartSec >= 0);
+    assert.ok(flattened[i].effectiveEndSec >= flattened[i].effectiveStartSec);
+    assert.ok(flattened[i].effectiveEndSec <= audioDur);
+  }
+  for (let idx = 0; idx < narratorCharLines.length; idx += 1) {
+    assert.equal(narratorCharLines[idx].lineIndex, idx);
+    assert.ok(narratorCharLines[idx].startSec >= 0);
+    assert.ok(narratorCharLines[idx].endSec <= audioDur);
+  }
+
+  // 7. Unknown / unverified speaker fails closed without guessing and stays separated from verified character
+  const failClosedWords = [
+    mkWord("Suara", 0.1, 0.4),
+    mkWord("asing", 0.42, 0.75),
+    mkWord("Halo", 0.78, 1.1),
+    mkWord("Kiko", 1.12, 1.45),
+  ];
+  const unknownSpeakerLines = groupWordsIntoSpeakerAwareSubtitleLines(
+    failClosedWords,
+    opts,
+    [
+      { speaker: "mystery_guest", startSec: 0.1, endSec: 0.76, verified: true },
+      { speaker: "kiko", startSec: 0.77, endSec: 1.5, verified: true },
+    ],
+    2.0
+  );
+  assert.deepEqual(
+    unknownSpeakerLines.map((l) => l.text),
+    ["Suara asing", "Halo Kiko"]
+  );
+  const unverifiedSpeakerLines = groupWordsIntoSpeakerAwareSubtitleLines(
+    failClosedWords,
+    opts,
+    [
+      { speaker: "pak_kumis", startSec: 0.1, endSec: 0.76, verified: false },
+      { speaker: "kiko", startSec: 0.77, endSec: 1.5, verified: true },
+    ],
+    2.0
+  );
+  assert.deepEqual(
+    unverifiedSpeakerLines.map((l) => l.text),
+    ["Suara asing", "Halo Kiko"]
+  );
+
+  // 11. Long single-speaker turn still wraps according to existing grouping limits (maxWordsPerLine=4)
+  const longSingleSpeakerWords = [
+    mkWord("Satu", 0.1, 0.3),
+    mkWord("dua", 0.32, 0.5),
+    mkWord("tiga", 0.52, 0.7),
+    mkWord("empat", 0.72, 0.9),
+    mkWord("lima", 0.92, 1.1),
+    mkWord("enam", 1.12, 1.3),
+    mkWord("tujuh", 1.32, 1.5),
+  ];
+  const longLines = groupWordsIntoSpeakerAwareSubtitleLines(
+    longSingleSpeakerWords,
+    opts,
+    [{ speaker: "bara", startSec: 0.05, endSec: 1.6, verified: true }],
+    2.0
+  );
+  assert.deepEqual(
+    longLines.map((l) => l.text),
+    ["Satu dua tiga empat", "lima enam tujuh"]
+  );
+  for (const l of longLines) {
+    assert.ok(l.words.length <= opts.maxWordsPerLine);
+  }
+
+  // 10 & 12. Omitted or empty speakerTimeline preserves exact legacy grouping behavior
+  assert.deepEqual(
+    groupWordsIntoSpeakerAwareSubtitleLines(twoSpeakerWords, opts, undefined, 3.0),
+    groupWordsIntoSubtitleLines(twoSpeakerWords, opts)
+  );
+  assert.deepEqual(
+    groupWordsIntoSpeakerAwareSubtitleLines(twoSpeakerWords, opts, [], 3.0),
+    groupWordsIntoSubtitleLines(twoSpeakerWords, opts)
+  );
+
+  // End-to-end through buildHybrid25DFrameState: adapter applies speaker-aware chunking
+  const adapterProps = createGenericEpisodeProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 3, totalFrames: 90 },
+    audio: {
+      localPath: "final_audio.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 3,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: twoSpeakerWords.length,
+    },
+    words: twoSpeakerWords,
+    speakerTimeline: twoSpeakerTimeline,
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 3,
+        durationSec: 3,
+        originalDurationSec: 3,
+        timeRange: "00:00-00:03",
+        location: "Pos Satpam",
+        character: "Kiko",
+        expressionOrPose: "datar",
+        camera: "medium_shot",
+        highlightText: "",
+        visibleActors: ["kiko", "pak_kumis"],
+      },
+    ],
+  });
+  // Frame 51 = 1.70s (Kiko saying "sepuasnya"): chunk MUST NOT contain Pak Kumis's "Betul"
+  const kikoFrame = buildHybrid25DFrameState(adapterProps, 51, 30);
+  assert.equal(kikoFrame.subtitle.line?.text, "sepuasnya");
+  assert.equal(kikoFrame.subtitle.activeWord?.word, "sepuasnya");
+  // Frame 66 = 2.20s (Pak Kumis saying "Betul"): chunk MUST start fresh with Pak Kumis
+  const pkFrame = buildHybrid25DFrameState(adapterProps, 66, 30);
+  assert.equal(pkFrame.subtitle.line?.text, "Betul Kiko Tapi");
+  assert.equal(pkFrame.subtitle.activeWord?.word, "Betul");
+});

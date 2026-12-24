@@ -23,7 +23,6 @@ import {
   type RenderWordTimestamp,
 } from "../../contracts";
 import {
-  groupWordsIntoSubtitleLines,
   resolveActiveSubtitleLineAtFrame,
   resolveActiveWordAtFrame,
   type ActiveSubtitleLineResolution,
@@ -57,6 +56,7 @@ import {
   classifySpeakerLabel,
   evaluateHybrid25DSpeakerGating,
 } from "./speakerGating";
+import { groupWordsIntoSpeakerAwareSubtitleLines } from "./subtitleChunking";
 import {
   HYBRID25D_ACTOR_IDS,
   type Hybrid25DActorId,
@@ -393,10 +393,17 @@ export function buildHybrid25DFrameState(
           : null;
   const pakKumisVariantRes = resolvePakKumisAccessoryVariant(rawVerifiedAccessory);
 
+  const effectiveSpeakerTimeline =
+    options?.speakerTimeline !== undefined
+      ? options.speakerTimeline
+      : safeProps.speakerTimeline;
+
   const wordsArray = Array.isArray(safeProps.words) ? safeProps.words : [];
-  const subtitleLines = groupWordsIntoSubtitleLines(
+  const subtitleLines = groupWordsIntoSpeakerAwareSubtitleLines(
     wordsArray,
-    SUBTITLE_GROUPING_OPTIONS
+    SUBTITLE_GROUPING_OPTIONS,
+    effectiveSpeakerTimeline,
+    durationSec
   );
   const rawLineResolution = resolveActiveSubtitleLineAtFrame(
     subtitleLines,
@@ -430,11 +437,6 @@ export function buildHybrid25DFrameState(
   };
 
   const audioFileName = extractSafeAudioFileName(safeProps.audio?.localPath);
-
-  const effectiveSpeakerTimeline =
-    options?.speakerTimeline !== undefined
-      ? options.speakerTimeline
-      : safeProps.speakerTimeline;
 
   const actorVisibility = resolveSceneActorVisibility({
     options,
