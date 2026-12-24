@@ -1071,6 +1071,250 @@ class AudioAssemblyStep2CTests(unittest.TestCase):
             if rss_bytes is not None:
                 self.assertGreater(rss_bytes, 0)
 
+    # ------------------------------------------------------------------
+    # 9. Increment 3.6M-G-H2A: Safe Leading-Silence Trimming & Offset Correction
+    # ------------------------------------------------------------------
+    def test_09_leading_silence_trim_policy_and_dual_ceiling_cases(self) -> None:
+        from worker.src.marika.audio_assembly import (
+            AssembledSegmentTiming,
+            analyze_leading_silence_trim,
+            analyze_trailing_silence_trim,
+            apply_linear_fade_in_pcm_s16le,
+            pcm_frames_to_ticks,
+            resolve_leading_silence_policy,
+            resolve_trailing_silence_policy,
+        )
+
+        # Policy isolation: Distriklol enabled (1350ms trailing cap), LunaVault & legacy disabled for leading
+        d_lead = resolve_leading_silence_policy("distriklol")
+        self.assertFalse(d_lead.skip_trim)
+        self.assertEqual(d_lead.head_keep_ms, 30)
+        self.assertEqual(d_lead.head_word_guard_ms, 25)
+        self.assertEqual(d_lead.fade_in_ms, 5)
+        self.assertTrue(resolve_leading_silence_policy("lunavault").skip_trim)
+        self.assertTrue(resolve_leading_silence_policy("other").skip_trim)
+
+        d_trail = resolve_trailing_silence_policy("distriklol", "casual_setup")
+        self.assertEqual(d_trail.max_trim_ms, 1350)
+        self.assertEqual(d_trail.max_scan_ms, 1600)
+        lv_trail = resolve_trailing_silence_policy("lunavault", "calm_investigative")
+        self.assertEqual(lv_trail.max_trim_ms, 850)
+
+        sr = 44100
+
+        def _write_shaped_wav(path: Path, segments_ms_amp: list[tuple[int, int]], rate: int = sr) -> int:
+            total_frames = 0
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                for dur_ms, amp in segments_ms_amp:
+                    n_frames = int(round(rate * dur_ms / 1000.0))
+                    if amp == 0:
+                        wf.writeframes(b"\x00\x00\x00\x00" * n_frames)
+                    else:
+                        buf = bytearray()
+                        for k in range(n_frames):
+                            val = amp if (k % 2 == 0) else -amp
+                            buf.extend(struct.pack("<hh", val, val))
+                        wf.writeframes(bytes(buf))
+                    total_frames += n_frames
+            return total_frames
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Normal leading silence (220ms silence, word starts at 210ms) -> trims safely keeping >=25ms word guard & >=30ms head keep
+            wav_normal = tmp_path / "normal.wav"
+            n_normal = _write_shaped_wav(wav_normal, [(220, 0), (600, 4000), (100, 0)])
+            res_normal = analyze_leading_silence_trim(
+                wav_normal,
+                original_pcm_frames=n_normal,
+                local_timestamps=(_make_word("Halo", 2_100_000, 4_000_000),),
+                policy=d_lead,
+                sample_rate=sr,
+            )
+            self.assertTrue(res_normal.trim_applied)
+            self.assertEqual(res_normal.reason, "trimmed")
+            # word_ceiling = 210ms - 25ms = 185ms; rms_ceiling = 220ms - 30ms = 190ms -> min = 185ms
+            self.assertGreaterEqual(res_normal.lead_trimmed_ms, 180.0)
+            self.assertLessEqual(res_normal.lead_trimmed_ms, 186.0)
+            self.assertLessEqual(pcm_frames_to_ticks(res_normal.lead_trimmed_frames, sr), 2_100_000)
+
+            # 2. No leading silence (active at frame 0) -> 0 trim
+            wav_no_lead = tmp_path / "no_lead.wav"
+            n_no_lead = _write_shaped_wav(wav_no_lead, [(500, 4000)])
+            res_no_lead = analyze_leading_silence_trim(
+                wav_no_lead,
+                original_pcm_frames=n_no_lead,
+                local_timestamps=(_make_word("Langsung", 0, 4_500_000),),
+                policy=d_lead,
+                sample_rate=sr,
+            )
+            self.assertFalse(res_no_lead.trim_applied)
+            self.assertEqual(res_no_lead.lead_trimmed_frames, 0)
+
+            # 3. No trailing silence (active to end) -> 0 trailing trim
+            res_no_trail = analyze_trailing_silence_trim(
+                wav_no_lead,
+                original_pcm_frames=n_no_lead,
+                local_timestamps=(_make_word("Langsung", 0, 4_500_000),),
+                policy=d_trail,
+                sample_rate=sr,
+            )
+            self.assertFalse(res_no_trail.trim_applied)
+            self.assertEqual(res_no_trail.trimmed_pcm_frames, n_no_lead)
+
+            # 4. Very quiet speech / noise floor below threshold -> fail-closed (0 trim, never cuts soft speech)
+            wav_quiet = tmp_path / "quiet.wav"
+            n_quiet = _write_shaped_wav(wav_quiet, [(700, 90)])
+            res_quiet = analyze_leading_silence_trim(
+                wav_quiet,
+                original_pcm_frames=n_quiet,
+                local_timestamps=(_make_word("bisik", 2_500_000, 3_000_000),),
+                policy=d_lead,
+                sample_rate=sr,
+            )
+            self.assertFalse(res_quiet.trim_applied)
+            self.assertEqual(res_quiet.lead_trimmed_frames, 0)
+            self.assertEqual(res_quiet.reason, "no_active_signal_in_head_scan")
+
+            # 5. Soft initial consonant (/s/, /h/ at 140ms, amp=350 > 180) before main vowel at 220ms -> stops 30ms before consonant!
+            wav_cons = tmp_path / "soft_cons.wav"
+            n_cons = _write_shaped_wav(wav_cons, [(140, 0), (80, 350), (500, 5000)])
+            res_cons = analyze_leading_silence_trim(
+                wav_cons,
+                original_pcm_frames=n_cons,
+                local_timestamps=(_make_word("Siap", 2_000_000, 4_000_000),),
+                policy=d_lead,
+                sample_rate=sr,
+            )
+            self.assertTrue(res_cons.trim_applied)
+            # Must keep >=30ms before the 140ms soft consonant => trimmed <= 110ms
+            self.assertLessEqual(res_cons.lead_trimmed_ms, 111.0)
+
+            # 6. Single-word "Hah?!" with 250ms leading + 300ms active + 1300ms trailing -> trims both head & tail safely
+            wav_hah = tmp_path / "hah.wav"
+            n_hah = _write_shaped_wav(wav_hah, [(250, 0), (300, 6000), (1300, 0)])
+            hah_ts = (_make_word("Hah", 2_400_000, 3_000_000),)
+            hah_lead = analyze_leading_silence_trim(
+                wav_hah, original_pcm_frames=n_hah, local_timestamps=hah_ts, policy=d_lead, sample_rate=sr
+            )
+            hah_trail = analyze_trailing_silence_trim(
+                wav_hah, original_pcm_frames=n_hah, local_timestamps=hah_ts, policy=d_trail, sample_rate=sr
+            )
+            self.assertTrue(hah_lead.trim_applied)
+            self.assertTrue(hah_trail.trim_applied)
+            self.assertGreater(hah_trail.trimmed_ms, 1000.0)
+            eff_hah_frames = hah_trail.trimmed_pcm_frames - hah_lead.lead_trimmed_frames
+            self.assertGreater(eff_hah_frames, int(sr * 0.4))
+
+            # 7. First word very close to start (offset = 20ms < head_word_guard_ms=25ms) -> 0 leading trim
+            wav_early = tmp_path / "early_word.wav"
+            n_early = _write_shaped_wav(wav_early, [(200, 0), (500, 4000)])
+            res_early = analyze_leading_silence_trim(
+                wav_early,
+                original_pcm_frames=n_early,
+                local_timestamps=(_make_word("Eh", 200_000, 3_000_000),),
+                policy=d_lead,
+                sample_rate=sr,
+            )
+            self.assertFalse(res_early.trim_applied)
+            self.assertEqual(res_early.lead_trimmed_frames, 0)
+
+            # 8. Last word near end of segment -> trailing guard preserves end of word
+            wav_late = tmp_path / "late_word.wav"
+            n_late = _write_shaped_wav(wav_late, [(500, 4000), (80, 0)])
+            res_late = analyze_trailing_silence_trim(
+                wav_late,
+                original_pcm_frames=n_late,
+                local_timestamps=(_make_word("Habis", 1_000_000, 4_200_000),),
+                policy=d_trail,
+                sample_rate=sr,
+            )
+            self.assertFalse(res_late.trim_applied)
+            self.assertEqual(res_late.trimmed_pcm_frames, n_late)
+
+            # 9. Different sample rate (24000 Hz)
+            wav_24k = tmp_path / "sr24k.wav"
+            n_24k = _write_shaped_wav(wav_24k, [(200, 0), (500, 4000)], rate=24000)
+            res_24k = analyze_leading_silence_trim(
+                wav_24k,
+                original_pcm_frames=n_24k,
+                local_timestamps=(_make_word("Halo", 2_000_000, 4_000_000),),
+                policy=d_lead,
+                sample_rate=24000,
+            )
+            self.assertTrue(res_24k.trim_applied)
+            self.assertLessEqual(pcm_frames_to_ticks(res_24k.lead_trimmed_frames, 24000), 2_000_000)
+
+        # 10. Linear fade-in ramps smoothly from 0 without clipping
+        flat = struct.pack("<hh", 10000, 10000) * 10
+        faded = apply_linear_fade_in_pcm_s16le(flat, channels=2)
+        first_l, _ = struct.unpack_from("<hh", faded, 0)
+        last_l, _ = struct.unpack_from("<hh", faded, 9 * 4)
+        self.assertEqual(first_l, 0)
+        self.assertEqual(last_l, 9000)
+
+        # 11. TimestampReconstructor integer offset correction + fail-closed on negative adjusted offset
+        rec = TimestampReconstructor().reconstruct(
+            [
+                AssembledSegmentTiming(
+                    segment_index=0,
+                    delivery_style="casual_setup",
+                    pcm_frames=44100,  # 1.0s effective
+                    silence_frames=8820,  # 200ms pause
+                    pause_after_ms=200,
+                    wav_duration_sec=1.0,
+                    local_timestamps=(_make_word("Satu", 2_000_000, 3_000_000),),
+                    lead_trimmed_frames=4410,  # 100ms trimmed
+                    speaker="kiko",
+                    turn_index=0,
+                ),
+                AssembledSegmentTiming(
+                    segment_index=1,
+                    delivery_style="casual_setup",
+                    pcm_frames=44100,
+                    silence_frames=0,
+                    pause_after_ms=0,
+                    wav_duration_sec=1.0,
+                    local_timestamps=(_make_word("Dua", 1_500_000, 4_000_000),),
+                    lead_trimmed_frames=0,
+                    speaker="bara",
+                    turn_index=1,
+                ),
+            ],
+            sample_rate=44100,
+        )
+        # Word 0: 0 + (200ms - 100ms) = 100ms (1_000_000 ticks)
+        self.assertEqual(rec.words[0].offset_ticks, 1_000_000)
+        self.assertEqual(rec.words[0].start_sec, 0.1)
+        # Word 1: (1.0s + 0.2s) + 0.15s = 1.35s
+        self.assertEqual(rec.words[1].start_sec, 1.35)
+        # Speaker segments follow effective PCM frames (non-overlapping, monotonic)
+        self.assertEqual(rec.speaker_segments[0].start_sec, 0.0)
+        self.assertEqual(rec.speaker_segments[0].end_sec, 1.0)
+        self.assertEqual(rec.speaker_segments[1].start_sec, 1.2)
+        self.assertEqual(rec.speaker_segments[1].end_sec, 2.2)
+
+        # Negative adjusted offset -> fail-closed PermanentJobError
+        with self.assertRaises(PermanentJobError):
+            TimestampReconstructor().reconstruct(
+                [
+                    AssembledSegmentTiming(
+                        segment_index=0,
+                        delivery_style="casual_setup",
+                        pcm_frames=44100,
+                        silence_frames=0,
+                        pause_after_ms=0,
+                        wav_duration_sec=1.0,
+                        local_timestamps=(_make_word("Bad", 500_000, 2_000_000),),
+                        lead_trimmed_frames=4410,  # 100ms > 50ms -> negative!
+                    )
+                ],
+                sample_rate=44100,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

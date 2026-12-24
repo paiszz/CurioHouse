@@ -956,6 +956,119 @@ class TestIncrement36MC3BSpeakerAwareSynthesis(unittest.TestCase):
                     final_audio_path=tmp_path2 / "final_audio.mp3",
                 )
 
+    def test_12_leading_and_trailing_trim_end_to_end_speaker_offset_integrity(self) -> None:
+        """G-H2A: Leading + trailing trim on multi-speaker Distriklol preserves exact WAV frames,
+        non-overlapping speakerSegments, and integer-adjusted word timestamps."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            sr = 44100
+
+            class _LeadingSilenceSpeakerAdapter(_FakeSpeakerAdapter):
+                def synthesize(self, request: TtsSynthesisRequest) -> ProviderSynthesisResult:
+                    request.output_path.parent.mkdir(parents=True, exist_ok=True)
+                    # 220ms leading silence + 500ms active tone + 400ms trailing silence
+                    lead_f = int(sr * 0.22)
+                    tone_f = int(sr * 0.50)
+                    trail_f = int(sr * 0.40)
+                    with wave.open(str(request.output_path), "wb") as wf:
+                        wf.setnchannels(2)
+                        wf.setsampwidth(2)
+                        wf.setframerate(sr)
+                        wf.writeframes(b"\x00\x00\x00\x00" * lead_f)
+                        wf.writeframes(struct.pack("<hh", 4000, 4000) * tone_f)
+                        wf.writeframes(b"\x00\x00\x00\x00" * trail_f)
+                    # Word starts at 220ms, duration 450ms
+                    words = (
+                        WordTimestamp(
+                            word=request.script_text.split()[0].strip(".,!?") or "Kata",
+                            offset_ticks=2_200_000,
+                            duration_ticks=4_500_000,
+                            start_sec=0.22,
+                            end_sec=0.67,
+                            duration_sec=0.45,
+                        ),
+                    )
+                    return ProviderSynthesisResult(
+                        audio_path=request.output_path,
+                        provider_name=EDGE_TTS_PROVIDER_NAME,
+                        voice_id=request.voice_identity.voice_id,
+                        timestamps=words,
+                        bytes_written=request.output_path.stat().st_size,
+                    )
+
+            adapter = _LeadingSilenceSpeakerAdapter()
+            registry = TtsProviderRegistry(
+                adapters={EDGE_TTS_PROVIDER_NAME: adapter},
+                channel_providers={"distriklol": EDGE_TTS_PROVIDER_NAME},
+                default_provider=EDGE_TTS_PROVIDER_NAME,
+            )
+            segs = build_speaker_directed_plan(
+                dialogue_turns=[
+                    DialogueTurn(speaker="narrator", text="Pagi di komplek."),
+                    DialogueTurn(speaker="kiko", text="Hah!"),
+                    DialogueTurn(speaker="pak_kumis", text="Tenang dulu."),
+                ],
+                channel_slug="distriklol",
+                base_identity=resolve_provider_voice_identity("distriklol"),
+                capabilities=EDGE_TTS_CAPABILITIES,
+            )
+            synth = SegmentSynthesisOrchestrator(registry=registry).synthesize_segments(
+                segs, work_dir=tmp_path
+            )
+            base_runner = _make_fake_ffmpeg_runner()
+
+            def preserve_wav_runner(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                # Preserve exact synthetic WAV written by _LeadingSilenceSpeakerAdapter when decoding
+                if "pcm_s16le" in cmd and "-i" in cmd:
+                    in_path = Path(cmd[cmd.index("-i") + 1])
+                    out_path = Path(cmd[-1])
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(in_path.read_bytes())
+                    return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+                return base_runner(cmd, **kwargs)
+
+            assembled = AudioAssembler(runner=preserve_wav_runner).assemble(
+                synth,
+                work_dir=tmp_path,
+                voiceover_path=tmp_path / "voiceover.mp3",
+                final_audio_path=tmp_path / "final_audio.mp3",
+            )
+
+            # All 3 segments had 220ms leading silence -> leading trim applied on all 3
+            for timing in assembled.segment_timings:
+                self.assertTrue(timing.lead_trim_applied)
+                self.assertTrue(timing.fade_in_applied)
+                self.assertGreater(timing.lead_trimmed_frames, 0)
+                self.assertLess(timing.pcm_frames, timing.original_pcm_frames)
+
+            # Reconstructed word offsets must be shifted earlier by exact lead_trimmed_frames
+            rec = TimestampReconstructor().reconstruct(
+                assembled.segment_timings,
+                sample_rate=assembled.sample_rate,
+                max_audio_duration_sec=assembled.final_meta.duration_sec,
+            )
+            self.assertEqual(len(rec.words), 3)
+            self.assertLess(rec.words[0].start_sec, 0.05)  # shifted from 0.22s down to ~0.03s!
+            # Monotonic & non-overlapping speakerSegments (narrator excluded -> 2 visual speakers)
+            self.assertEqual(len(rec.speaker_segments), 2)
+            self.assertEqual(rec.speaker_segments[0].speaker, "kiko")
+            self.assertEqual(rec.speaker_segments[1].speaker, "pak_kumis")
+            self.assertLess(rec.speaker_segments[0].end_sec, rec.speaker_segments[1].start_sec)
+
+            # Pre-upload AudioValidator must PASS cleanly
+            ts_doc = {
+                "version": 1,
+                "episodeId": "11111111-1111-4111-8111-111111111111",
+                "channelSlug": "distriklol",
+                "voiceId": "id-ID-ArdiNeural",
+                "durationSec": assembled.final_meta.duration_sec,
+                "voiceoverDurationSec": assembled.voiceover_meta.duration_sec,
+                "wordCount": len(rec.words),
+                "words": [w.to_dict() for w in rec.words],
+                "speakerSegments": [s.to_dict() for s in rec.speaker_segments],
+            }
+            AudioValidator().validate(assembled=assembled, timestamps_doc=ts_doc)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -133,6 +133,24 @@ def ticks_to_pcm_frames_ceil(
     return (int(ticks) * int(sample_rate) + TICKS_PER_SECOND - 1) // TICKS_PER_SECOND
 
 
+def ticks_to_pcm_frames_floor(
+    ticks: int,
+    sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
+) -> int:
+    """Konversi integer 100-ns ticks -> integer PCM frames dengan pembulatan FLOOR.
+
+    Digunakan untuk batas aman atas (safety ceiling) WordBoundary saat leading trimming
+    agar tidak pernah membulatkan ke atas dan memotong konsonan awal kata pertama.
+    """
+    if ticks < 0:
+        raise PermanentJobError("Ticks cannot be negative.")
+    if sample_rate <= 0:
+        raise PermanentJobError("PCM sample rate must be positive.")
+    if ticks == 0:
+        return 0
+    return (int(ticks) * int(sample_rate)) // TICKS_PER_SECOND
+
+
 # =============================================================================
 # Hybrid Trailing-Silence Trimming Policy & Analysis (Phase 3.10 Step 2E.1)
 # =============================================================================
@@ -206,8 +224,8 @@ def resolve_trailing_silence_policy(
             silence_rms_threshold=180.0,
             tail_keep_ms=tail_keep,
             word_guard_ms=120,
-            max_trim_ms=950,
-            max_scan_ms=1250,
+            max_trim_ms=1350,
+            max_scan_ms=1600,
             window_ms=DEFAULT_TRIM_WINDOW_MS,
             min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
             fade_out_ms=DEFAULT_MICRO_FADE_OUT_MS,
@@ -470,6 +488,252 @@ def apply_linear_fade_out_pcm_s16le(
     return bytes(out)
 
 
+# =============================================================================
+# Safe Leading-Silence Trimming Policy & Analysis (Increment 3.6M-G-H2A)
+# =============================================================================
+
+DEFAULT_HEAD_KEEP_MS = 30
+DEFAULT_HEAD_WORD_GUARD_MS = 25
+DEFAULT_MICRO_FADE_IN_MS = 5
+
+
+@dataclass(frozen=True)
+class LeadingSilenceTrimPolicy:
+    """Kebijakan deterministik fail-closed pemangkasan leading silence per channel."""
+
+    policy_id: str
+    silence_rms_threshold: float
+    head_keep_ms: int
+    head_word_guard_ms: int
+    max_trim_ms: int
+    max_scan_ms: int
+    window_ms: int = DEFAULT_TRIM_WINDOW_MS
+    min_effective_trim_ms: int = DEFAULT_MIN_EFFECTIVE_TRIM_MS
+    fade_in_ms: int = DEFAULT_MICRO_FADE_IN_MS
+    skip_trim: bool = False
+
+
+@dataclass(frozen=True)
+class LeadingSilenceAnalysis:
+    """Hasil analisis pemangkasan leading silence yang deterministik & fail-closed."""
+
+    original_pcm_frames: int
+    lead_trimmed_frames: int
+    lead_trimmed_ms: float
+    trim_applied: bool
+    policy_id: str
+    reason: str
+
+
+def resolve_leading_silence_policy(channel_slug: str) -> LeadingSilenceTrimPolicy:
+    """Menentukan policy leading-silence (aktif khusus Distriklol; LunaVault/legacy skip)."""
+    clean_channel = (channel_slug or "").strip().lower()
+    if clean_channel == "distriklol":
+        return LeadingSilenceTrimPolicy(
+            policy_id="distriklol:safe_leading",
+            silence_rms_threshold=180.0,
+            head_keep_ms=DEFAULT_HEAD_KEEP_MS,
+            head_word_guard_ms=DEFAULT_HEAD_WORD_GUARD_MS,
+            max_trim_ms=450,
+            max_scan_ms=600,
+            window_ms=DEFAULT_TRIM_WINDOW_MS,
+            min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
+            fade_in_ms=DEFAULT_MICRO_FADE_IN_MS,
+            skip_trim=False,
+        )
+
+    return LeadingSilenceTrimPolicy(
+        policy_id=f"{clean_channel or 'default'}:leading_disabled",
+        silence_rms_threshold=180.0,
+        head_keep_ms=DEFAULT_HEAD_KEEP_MS,
+        head_word_guard_ms=DEFAULT_HEAD_WORD_GUARD_MS,
+        max_trim_ms=0,
+        max_scan_ms=0,
+        window_ms=DEFAULT_TRIM_WINDOW_MS,
+        min_effective_trim_ms=DEFAULT_MIN_EFFECTIVE_TRIM_MS,
+        fade_in_ms=0,
+        skip_trim=True,
+    )
+
+
+def analyze_leading_silence_trim(
+    wav_path: Path,
+    *,
+    original_pcm_frames: int,
+    local_timestamps: Sequence[WordTimestamp],
+    policy: LeadingSilenceTrimPolicy,
+    sample_rate: int = CANONICAL_PCM_SAMPLE_RATE,
+    channels: int = CANONICAL_PCM_CHANNELS,
+) -> LeadingSilenceAnalysis:
+    """Menganalisis kepala WAV (terbatas `max_scan_ms`) untuk menentukan `lead_trimmed_frames`.
+
+    Dual safety ceiling (fail-closed):
+    - `first_active_frame - head_keep_frames` (minimal 30 ms sebelum transien aktif)
+    - `first_word_offset_frames - head_word_guard_frames` (minimal 25 ms sebelum kata pertama)
+    - Tidak pernah menghasilkan nilai negatif atau `lead_trim_ticks > min_word_offset_ticks`.
+    """
+    if policy.skip_trim or policy.max_trim_ms <= 0 or policy.max_scan_ms <= 0:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="skip_policy",
+        )
+
+    max_word_end_ticks = _validate_local_timestamps_for_trim(
+        local_timestamps, original_pcm_frames, sample_rate
+    )
+    if max_word_end_ticks is None:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="untrusted_or_empty_timestamps",
+        )
+
+    min_word_offset_ticks = min(wt.offset_ticks for wt in local_timestamps)
+    window_frames = max(1, pause_ms_to_pcm_frames(policy.window_ms, sample_rate))
+    max_scan_frames = min(
+        original_pcm_frames, pause_ms_to_pcm_frames(policy.max_scan_ms, sample_rate)
+    )
+    if max_scan_frames < window_frames:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="segment_too_short",
+        )
+
+    with wave.open(str(wav_path), "rb") as wf:
+        wf.setpos(0)
+        raw = wf.readframes(max_scan_frames)
+
+    frame_bytes = channels * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
+    actual_read_frames = len(raw) // frame_bytes
+    if actual_read_frames < window_frames:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="short_head_read",
+        )
+
+    samples = array.array("h")
+    samples.frombytes(raw[: actual_read_frames * frame_bytes])
+    if sys.byteorder != "little":
+        samples.byteswap()
+
+    first_active_frame: int | None = None
+    threshold_sq = float(policy.silence_rms_threshold) ** 2
+    num_windows = (actual_read_frames + window_frames - 1) // window_frames
+
+    for w_idx in range(num_windows):
+        w_start = w_idx * window_frames
+        w_end = min(actual_read_frames, w_start + window_frames)
+        win_len = w_end - w_start
+        if win_len <= 0:
+            continue
+
+        sample_start = w_start * channels
+        sample_end = w_end * channels
+        sq_sum = 0.0
+        for s in samples[sample_start:sample_end]:
+            sq_sum += s * s
+        mean_energy = sq_sum / float(win_len * channels)
+        if mean_energy >= threshold_sq:
+            first_active_frame = w_start
+            break
+
+    # Fail-closed: jika tidak ditemukan sinyal aktif dalam area scan kepala (mis. speech sangat pelan)
+    if first_active_frame is None:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="no_active_signal_in_head_scan",
+        )
+
+    if first_active_frame == 0:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="active_signal_at_start",
+        )
+
+    head_keep_frames = pause_ms_to_pcm_frames(policy.head_keep_ms, sample_rate)
+    head_word_guard_frames = pause_ms_to_pcm_frames(policy.head_word_guard_ms, sample_rate)
+    max_trim_frames = pause_ms_to_pcm_frames(policy.max_trim_ms, sample_rate)
+    min_effective_frames = pause_ms_to_pcm_frames(policy.min_effective_trim_ms, sample_rate)
+
+    rms_ceiling = max(0, first_active_frame - head_keep_frames)
+    first_word_frames_floor = ticks_to_pcm_frames_floor(min_word_offset_ticks, sample_rate)
+    word_ceiling = max(0, first_word_frames_floor - head_word_guard_frames)
+
+    candidate_frames = max(0, min(rms_ceiling, word_ceiling, max_trim_frames))
+
+    # Pastikan konversi ticks tidak pernah melebihi min_word_offset_ticks (jaminan offset >= 0)
+    while candidate_frames > 0 and pcm_frames_to_ticks(candidate_frames, sample_rate) > min_word_offset_ticks:
+        candidate_frames -= 1
+
+    if candidate_frames < min_effective_frames:
+        return LeadingSilenceAnalysis(
+            original_pcm_frames=original_pcm_frames,
+            lead_trimmed_frames=0,
+            lead_trimmed_ms=0.0,
+            trim_applied=False,
+            policy_id=policy.policy_id,
+            reason="below_min_effective_trim",
+        )
+
+    lead_trimmed_ms = round((candidate_frames / float(sample_rate)) * 1000.0, 2)
+    return LeadingSilenceAnalysis(
+        original_pcm_frames=original_pcm_frames,
+        lead_trimmed_frames=candidate_frames,
+        lead_trimmed_ms=lead_trimmed_ms,
+        trim_applied=True,
+        policy_id=policy.policy_id,
+        reason="trimmed",
+    )
+
+
+def apply_linear_fade_in_pcm_s16le(
+    pcm_bytes: bytes,
+    *,
+    channels: int = CANONICAL_PCM_CHANNELS,
+) -> bytes:
+    """Menerapkan micro fade-in linear pada buffer PCM 16-bit LE tanpa clipping."""
+    frame_bytes = channels * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
+    num_frames = len(pcm_bytes) // frame_bytes
+    if num_frames <= 1:
+        return pcm_bytes
+
+    out = bytearray(pcm_bytes)
+    denom = float(num_frames)
+    for k in range(num_frames):
+        gain = k / denom
+        off = k * frame_bytes
+        for ch in range(channels):
+            sample_off = off + ch * CANONICAL_PCM_SAMPLE_WIDTH_BYTES
+            val = struct.unpack_from("<h", out, sample_off)[0]
+            faded = int(round(val * gain))
+            faded = max(-32768, min(32767, faded))
+            struct.pack_into("<h", out, sample_off, faded)
+    return bytes(out)
+
+
 def read_canonical_wav_frame_count(
     wav_path: Path,
     *,
@@ -701,6 +965,10 @@ class AssembledSegmentTiming:
     trim_analysis_sec: float = 0.0
     speaker: str | None = None
     turn_index: int | None = None
+    lead_trimmed_frames: int = 0
+    lead_trimmed_ms: float = 0.0
+    lead_trim_applied: bool = False
+    fade_in_applied: bool = False
 
 
 @dataclass(frozen=True)
@@ -740,6 +1008,7 @@ class AudioAssembler:
         channels: int = CANONICAL_PCM_CHANNELS,
         cleanup_raw_after_decode: bool = True,
         enable_trailing_silence_trim: bool = True,
+        enable_leading_silence_trim: bool = True,
     ) -> None:
         self._ffmpeg_bin = ffmpeg_bin
         self._ffprobe_bin = ffprobe_bin
@@ -748,6 +1017,7 @@ class AudioAssembler:
         self._channels = int(channels)
         self._cleanup_raw_after_decode = bool(cleanup_raw_after_decode)
         self._enable_trailing_silence_trim = bool(enable_trailing_silence_trim)
+        self._enable_leading_silence_trim = bool(enable_leading_silence_trim)
 
     def assemble(
         self,
@@ -772,7 +1042,7 @@ class AudioAssembler:
 
         # 1. Decode setiap segmen ke PCM WAV kanonik & ukur integer frames eksak
         t_decode_start = time.perf_counter()
-        decoded_items: list[tuple[Path, AssembledSegmentTiming, int]] = []
+        decoded_items: list[tuple[Path, AssembledSegmentTiming, int, int]] = []
         last_pos = len(synthesized_segments) - 1
         per_seg_timeout = min(60.0, max(10.0, float(timeout_sec) * 0.35))
         total_trim_analysis_sec = 0.0
@@ -817,7 +1087,7 @@ class AudioAssembler:
                 max_audio_duration_sec=original_wav_dur,
             )
 
-            # Analisis trailing silence hybrid (hanya ekor; tidak pernah mengubah WordBoundary lokal)
+            # Analisis trailing & leading silence hybrid (fail-closed, integer frames)
             t_trim0 = time.perf_counter()
             if self._enable_trailing_silence_trim:
                 trim_policy = resolve_trailing_silence_policy(
@@ -833,41 +1103,97 @@ class AudioAssembler:
                     sample_rate=self._sample_rate,
                     channels=self._channels,
                 )
-                effective_pcm_frames = trim_analysis.trimmed_pcm_frames
+                tail_end_frame = trim_analysis.trimmed_pcm_frames
                 trimmed_ms = trim_analysis.trimmed_ms
                 trim_applied = trim_analysis.trim_applied
                 trim_policy_id = trim_analysis.policy_id
-                fade_frames_candidate = (
+                fade_out_candidate = (
                     pause_ms_to_pcm_frames(trim_policy.fade_out_ms, self._sample_rate)
                     if trim_applied and trim_policy.fade_out_ms > 0
                     else 0
                 )
-                effective_fade_frames = (
-                    fade_frames_candidate
-                    if (
-                        fade_frames_candidate > 1
-                        and effective_pcm_frames > fade_frames_candidate * 2
-                    )
-                    else 0
-                )
             else:
-                effective_pcm_frames = original_pcm_frames
+                tail_end_frame = original_pcm_frames
                 trimmed_ms = 0.0
                 trim_applied = False
                 trim_policy_id = "disabled"
-                effective_fade_frames = 0
+                fade_out_candidate = 0
+
+            if self._enable_leading_silence_trim:
+                lead_policy = resolve_leading_silence_policy(
+                    item.segment.voice_identity.channel_slug
+                )
+                lead_analysis = analyze_leading_silence_trim(
+                    seg_wav_path,
+                    original_pcm_frames=original_pcm_frames,
+                    local_timestamps=item.synthesis.timestamps,
+                    policy=lead_policy,
+                    sample_rate=self._sample_rate,
+                    channels=self._channels,
+                )
+                lead_trimmed_frames = lead_analysis.lead_trimmed_frames
+                lead_trimmed_ms = lead_analysis.lead_trimmed_ms
+                lead_trim_applied = lead_analysis.trim_applied
+                fade_in_candidate = (
+                    pause_ms_to_pcm_frames(lead_policy.fade_in_ms, self._sample_rate)
+                    if lead_trim_applied and lead_policy.fade_in_ms > 0
+                    else 0
+                )
+            else:
+                lead_trimmed_frames = 0
+                lead_trimmed_ms = 0.0
+                lead_trim_applied = False
+                fade_in_candidate = 0
+
+            # Guard: pastikan segmen efektif tetap positif setelah leading + trailing trim
+            if lead_trimmed_frames >= tail_end_frame:
+                lead_trimmed_frames = 0
+                lead_trimmed_ms = 0.0
+                lead_trim_applied = False
+                fade_in_candidate = 0
+
+            effective_pcm_frames = tail_end_frame - lead_trimmed_frames
+            effective_fade_in_frames = (
+                fade_in_candidate
+                if (
+                    fade_in_candidate > 1
+                    and effective_pcm_frames > fade_in_candidate * 2
+                )
+                else 0
+            )
+            effective_fade_frames = (
+                fade_out_candidate
+                if (
+                    fade_out_candidate > 1
+                    and effective_pcm_frames - effective_fade_in_frames > fade_out_candidate * 2
+                )
+                else 0
+            )
 
             seg_trim_sec = time.perf_counter() - t_trim0
             total_trim_analysis_sec += seg_trim_sec
             effective_wav_dur = effective_pcm_frames / float(self._sample_rate)
 
-            # Validasi ulang WordBoundary lokal terhadap durasi PCM setelah trimming
-            if trim_applied:
-                validate_synthesis_result(
-                    item.synthesis,
-                    require_word_timestamps=require_word_timestamps,
-                    max_audio_duration_sec=effective_wav_dur,
+            # Validasi ulang WordBoundary lokal (setelah koreksi offset leading) terhadap durasi efektif
+            if trim_applied or lead_trim_applied:
+                lead_trim_ticks_check = pcm_frames_to_ticks(
+                    lead_trimmed_frames, self._sample_rate
                 )
+                max_effective_end_ticks = pcm_frames_to_ticks(
+                    effective_pcm_frames, self._sample_rate
+                ) + int(round(TIMESTAMP_AUDIO_DURATION_TOLERANCE_SEC * TICKS_PER_SECOND))
+                for wt in item.synthesis.timestamps:
+                    adj_off = wt.offset_ticks - lead_trim_ticks_check
+                    if adj_off < 0:
+                        raise PermanentJobError(
+                            f"Leading trim ({lead_trimmed_frames} frames) exceeded first word "
+                            f"offset in segment {item.segment.index}."
+                        )
+                    if adj_off + wt.duration_ticks > max_effective_end_ticks:
+                        raise PermanentJobError(
+                            f"Post-trim word timestamp exceeded effective duration in segment "
+                            f"{item.segment.index}."
+                        )
 
             pause_ms = 0 if pos == last_pos else max(0, int(item.segment.pause_after_ms))
             silence_frames = pause_ms_to_pcm_frames(pause_ms, self._sample_rate)
@@ -892,7 +1218,12 @@ class AudioAssembler:
                         trim_analysis_sec=round(seg_trim_sec, 6),
                         speaker=item.segment.speaker,
                         turn_index=item.segment.turn_index,
+                        lead_trimmed_frames=lead_trimmed_frames,
+                        lead_trimmed_ms=lead_trimmed_ms,
+                        lead_trim_applied=lead_trim_applied,
+                        fade_in_applied=effective_fade_in_frames > 0,
                     ),
+                    effective_fade_in_frames,
                     effective_fade_frames,
                 )
             )
@@ -919,9 +1250,24 @@ class AudioAssembler:
             out_wf.setsampwidth(CANONICAL_PCM_SAMPLE_WIDTH_BYTES)
             out_wf.setframerate(self._sample_rate)
 
-            for seg_wav_path, timing, fade_frames in decoded_items:
+            for seg_wav_path, timing, fade_in_frames, fade_frames in decoded_items:
                 with wave.open(str(seg_wav_path), "rb") as in_wf:
-                    body_frames = timing.pcm_frames - fade_frames
+                    if timing.lead_trimmed_frames > 0:
+                        in_wf.setpos(timing.lead_trimmed_frames)
+
+                    if fade_in_frames > 0:
+                        head_data = in_wf.readframes(fade_in_frames)
+                        if len(head_data) != fade_in_frames * frame_bytes:
+                            raise PermanentJobError(
+                                f"Unexpected EOF while applying fade-in to {seg_wav_path.name}."
+                            )
+                        out_wf.writeframesraw(
+                            apply_linear_fade_in_pcm_s16le(
+                                head_data, channels=self._channels
+                            )
+                        )
+
+                    body_frames = timing.pcm_frames - fade_in_frames - fade_frames
                     remaining_body = body_frames
                     while remaining_body > 0:
                         to_read = min(WAV_STREAM_CHUNK_FRAMES, remaining_body)
@@ -1022,7 +1368,7 @@ class AudioAssembler:
             sample_rate=self._sample_rate,
             total_pcm_frames=total_pcm_frames,
             assembled_wav_duration_sec=assembled_wav_duration_sec,
-            segment_timings=tuple(t for _, t, _ in decoded_items),
+            segment_timings=tuple(t for _, t, _, _ in decoded_items),
             stage_timings_sec=stage_timings,
         )
 
@@ -1112,6 +1458,9 @@ class TimestampReconstructor:
             silence_frames = _require_int_not_bool(
                 seg.silence_frames, f"segment[{seg.segment_index}].silence_frames"
             )
+            lead_trimmed_frames = _require_int_not_bool(
+                seg.lead_trimmed_frames, f"segment[{seg.segment_index}].lead_trimmed_frames"
+            )
             if pcm_frames <= 0:
                 raise PermanentJobError(
                     f"Segment {seg.segment_index} has non-positive pcm_frames ({pcm_frames})."
@@ -1119,6 +1468,10 @@ class TimestampReconstructor:
             if silence_frames < 0:
                 raise PermanentJobError(
                     f"Segment {seg.segment_index} has negative silence_frames ({silence_frames})."
+                )
+            if lead_trimmed_frames < 0:
+                raise PermanentJobError(
+                    f"Segment {seg.segment_index} has negative lead_trimmed_frames ({lead_trimmed_frames})."
                 )
             if not seg.local_timestamps:
                 raise PermanentJobError(
@@ -1129,6 +1482,7 @@ class TimestampReconstructor:
             seg_start_frames = cumulative_pcm_frames
             seg_end_frames = cumulative_pcm_frames + pcm_frames
             segment_offset_ticks = pcm_frames_to_ticks(seg_start_frames, sample_rate)
+            lead_trim_ticks = pcm_frames_to_ticks(lead_trimmed_frames, sample_rate)
 
             if seg.speaker is not None:
                 clean_speaker = seg.speaker.strip().lower()
@@ -1180,7 +1534,14 @@ class TimestampReconstructor:
                         f"Non-positive duration_ticks in segment {seg.segment_index} word[{w_idx}]."
                     )
 
-                global_offset_ticks = segment_offset_ticks + local_offset_ticks
+                adjusted_local_offset_ticks = local_offset_ticks - lead_trim_ticks
+                if adjusted_local_offset_ticks < 0:
+                    raise PermanentJobError(
+                        f"Negative adjusted offset_ticks in segment {seg.segment_index} "
+                        f"word[{w_idx}] ({local_offset_ticks} - {lead_trim_ticks} < 0)."
+                    )
+
+                global_offset_ticks = segment_offset_ticks + adjusted_local_offset_ticks
                 global_duration_ticks = local_duration_ticks
                 global_end_ticks = global_offset_ticks + global_duration_ticks
 
