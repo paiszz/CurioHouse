@@ -22,7 +22,10 @@ import {
 } from "remotion";
 import type * as THREE from "three";
 import type { RenderProps } from "../../contracts";
-import { BaraRigSvg } from "../prototype/BaraRigSvg";
+import {
+  BaraRigSvg,
+  type BaraExpressionId,
+} from "../prototype/BaraRigSvg";
 import {
   KikoRigSvg,
   type KikoRigSvgProps,
@@ -51,6 +54,38 @@ import {
   type Hybrid25DFrameState,
   type PakKumisAccessoryVariant,
 } from "./types";
+
+export function mapActorExpressionToBaraExpression(
+  expression: Hybrid25DFrameState["actors"]["bara"]["face"]["expression"]
+): BaraExpressionId {
+  if (expression === "senyum") {
+    return "sinis";
+  }
+  if (expression === "bingung" || expression === "kaget") {
+    return "angkat_alis";
+  }
+  return "datar";
+}
+
+export function buildHybrid25DBaraRigElement(
+  actor: Hybrid25DFrameState["actors"]["bara"]
+): React.ReactElement {
+  return (
+    <BaraRigSvg
+      pose={actor.pose}
+      face={{
+        expression: mapActorExpressionToBaraExpression(actor.face.expression),
+        viseme: actor.face.viseme,
+        blinkProgress: actor.face.blinkProgress,
+        gaze: actor.face.gaze,
+      }}
+      handsInPockets
+      width={HYBRID3D_SVG_WIDTH}
+      height={HYBRID3D_SVG_HEIGHT}
+      showGroundShadow={false}
+    />
+  );
+}
 
 export type Hybrid25DCompositionProps = Omit<RenderProps, "speakerTimeline"> & {
   /** Optional verified speaker attribution (never inferred from timeline/words). */
@@ -273,22 +308,8 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
     [state.actors.bara.face, state.actors.bara.pose]
   );
   const renderBaraSvg = useCallback(
-    () => (
-      <BaraRigSvg
-        pose={state.actors.bara.pose}
-        face={{
-          expression: "datar",
-          viseme: "REST",
-          blinkProgress: state.actors.bara.face.blinkProgress,
-          gaze: state.actors.bara.face.gaze,
-        }}
-        handsInPockets
-        width={HYBRID3D_SVG_WIDTH}
-        height={HYBRID3D_SVG_HEIGHT}
-        showGroundShadow={false}
-      />
-    ),
-    [state.actors.bara.pose, state.actors.bara.face]
+    () => buildHybrid25DBaraRigElement(state.actors.bara),
+    [state.actors.bara]
   );
   const baraTex = useHybrid25DSvgTexture({
     visible: state.actors.bara.visible,

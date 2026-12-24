@@ -12,14 +12,14 @@
  */
 
 import React from "react";
-import type { EyeGazeTarget, RigPoseState } from "./types";
+import type { EyeGazeTarget, RigPoseState, VisemeId } from "./types";
 
 export type BaraExpressionId = "datar" | "sinis" | "angkat_alis" | "malas";
 
 export type BaraFaceState = {
   expression: BaraExpressionId;
-  /** Always strictly `"REST"` in Increment 2 (Bara has no dialogue in 11.00–24.70s). */
-  viseme: "REST";
+  /** Supports full 8-viseme set; strictly `"REST"` when not speaking (fail-closed). */
+  viseme: VisemeId;
   blinkProgress: number;
   gaze: EyeGazeTarget;
 };
@@ -36,6 +36,167 @@ export type BaraRigSvgProps = {
 function rotateAround(deg: number, cx: number, cy: number): string {
   return `rotate(${deg} ${cx} ${cy})`;
 }
+
+const BaraMouth: React.FC<{
+  expression: BaraExpressionId;
+  viseme: VisemeId;
+}> = ({ expression, viseme }) => {
+  if (viseme === "REST") {
+    if (expression === "sinis") {
+      return (
+        <g data-bara-viseme="REST">
+          <path
+            d="M228 308 Q260 310 290 292"
+            fill="none"
+            stroke="#111827"
+            strokeWidth={7}
+            strokeLinecap="round"
+          />
+        </g>
+      );
+    }
+    if (expression === "malas") {
+      return (
+        <g data-bara-viseme="REST">
+          <line
+            x1={234}
+            y1={308}
+            x2={278}
+            y2={308}
+            stroke="#111827"
+            strokeWidth={7}
+            strokeLinecap="round"
+          />
+        </g>
+      );
+    }
+    return (
+      <g data-bara-viseme="REST">
+        <path
+          d="M230 308 L276 302 Q284 300 288 294"
+          fill="none"
+          stroke="#111827"
+          strokeWidth={7}
+          strokeLinecap="round"
+        />
+      </g>
+    );
+  }
+
+  if (viseme === "MBP") {
+    return (
+      <g data-bara-viseme="MBP">
+        <path
+          d="M234 308 Q256 303 278 308 Q256 313 234 308 Z"
+          fill="#E5A989"
+          stroke="#111827"
+          strokeWidth={5.5}
+          strokeLinejoin="round"
+        />
+      </g>
+    );
+  }
+
+  if (viseme === "FV") {
+    return (
+      <g data-bara-viseme="FV">
+        <path
+          d="M236 304 L276 304 L272 314 Q256 318 240 314 Z"
+          fill="#FFFFFF"
+          stroke="#111827"
+          strokeWidth={5.5}
+          strokeLinejoin="round"
+        />
+        <path
+          d="M234 314 Q256 322 278 314"
+          fill="none"
+          stroke="#111827"
+          strokeWidth={5.5}
+          strokeLinecap="round"
+        />
+      </g>
+    );
+  }
+
+  if (viseme === "LNT") {
+    return (
+      <g data-bara-viseme="LNT">
+        <path
+          d="M234 302 Q256 298 278 302 Q278 320 256 321 Q234 320 234 302 Z"
+          fill="#7F1D1D"
+          stroke="#111827"
+          strokeWidth={5.5}
+          strokeLinejoin="round"
+        />
+        <rect x={240} y={302} width={32} height={6} rx={2} fill="#FFFFFF" />
+      </g>
+    );
+  }
+
+  if (viseme === "EE") {
+    return (
+      <g data-bara-viseme="EE">
+        <path
+          d="M226 302 Q256 298 286 302 Q284 322 256 322 Q228 322 226 302 Z"
+          fill="#7F1D1D"
+          stroke="#111827"
+          strokeWidth={5.5}
+          strokeLinejoin="round"
+        />
+        <path d="M232 303 L280 303 L278 310 L234 310 Z" fill="#FFFFFF" />
+      </g>
+    );
+  }
+
+  if (viseme === "OO") {
+    return (
+      <g data-bara-viseme="OO">
+        <ellipse
+          cx={256}
+          cy={310}
+          rx={14}
+          ry={17}
+          fill="#7F1D1D"
+          stroke="#111827"
+          strokeWidth={6}
+        />
+        <ellipse cx={256} cy={320} rx={7} ry={4.5} fill="#EF4444" />
+      </g>
+    );
+  }
+
+  if (viseme === "AA") {
+    return (
+      <g data-bara-viseme="AA">
+        <path
+          d="M232 298 Q256 295 280 298 Q282 328 256 330 Q230 328 232 298 Z"
+          fill="#7F1D1D"
+          stroke="#111827"
+          strokeWidth={6}
+          strokeLinejoin="round"
+        />
+        <rect x={239} y={299} width={34} height={6} rx={2} fill="#FFFFFF" />
+        <ellipse cx={256} cy={322} rx={13} ry={6.5} fill="#EF4444" />
+      </g>
+    );
+  }
+
+  // `WIDE`
+  return (
+    <g data-bara-viseme="WIDE">
+      <ellipse
+        cx={256}
+        cy={312}
+        rx={22}
+        ry={24}
+        fill="#7F1D1D"
+        stroke="#111827"
+        strokeWidth={6}
+      />
+      <ellipse cx={256} cy={324} rx={11} ry={7.5} fill="#EF4444" />
+    </g>
+  );
+};
 
 export const BaraRigSvg: React.FC<BaraRigSvgProps> = ({
   pose,
@@ -71,7 +232,7 @@ export const BaraRigSvg: React.FC<BaraRigSvgProps> = ({
       width={width}
       height={height}
       role="img"
-      aria-label={`Bara Rig - ${face.expression} (REST)`}
+      aria-label={`Bara Rig - ${face.expression} (${face.viseme})`}
       style={{ overflow: "visible" }}
     >
       {showGroundShadow ? (
@@ -417,35 +578,8 @@ export const BaraRigSvg: React.FC<BaraRigSvgProps> = ({
               </>
             )}
 
-            {/* Strictly REST Non-Speaking Mouth (varied only by deadpan/sarcastic mood) */}
-            {face.expression === "sinis" ? (
-              <path
-                d="M228 308 Q260 310 290 292"
-                fill="none"
-                stroke="#111827"
-                strokeWidth={7}
-                strokeLinecap="round"
-              />
-            ) : face.expression === "malas" ? (
-              <line
-                x1={234}
-                y1={308}
-                x2={278}
-                y2={308}
-                stroke="#111827"
-                strokeWidth={7}
-                strokeLinecap="round"
-              />
-            ) : (
-              /* Exact original subtle sarcastic half-smirk from `bara/datar.svg` */
-              <path
-                d="M230 308 L276 302 Q284 300 288 294"
-                fill="none"
-                stroke="#111827"
-                strokeWidth={7}
-                strokeLinecap="round"
-              />
-            )}
+            {/* Articulated 8-Viseme Mouth (REST preserves original deadpan/sarcastic mood) */}
+            <BaraMouth expression={face.expression} viseme={face.viseme} />
           </g>
         </g>
       </g>

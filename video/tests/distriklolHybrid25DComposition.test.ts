@@ -1072,3 +1072,173 @@ test("Increment 3.6M-F-B: Root.tsx additively registers DistriklolHybrid25D alon
     /<Composition[\s\S]*?id="LunaVaultComposition"[\s\S]*?component=\{LunaVaultComposition\}/
   );
 });
+
+test("Increment 3.6M-G-C: BaraRigSvg supports all 8 visemes and Hybrid25DComposition forwards Bara viseme & expression without regressing Kiko/Pak Kumis", async () => {
+  const { BaraRigSvg } = await import("../src/distriklol/prototype/BaraRigSvg");
+  const { ALL_VISEME_IDS } = await import("../src/distriklol/prototype/types");
+  const { buildHybrid25DFrameState } = await import(
+    "../src/distriklol/hybrid25d/adapter"
+  );
+
+  // 1. All 8 system visemes render distinct mouth markup in BaraRigSvg
+  const basePose = {
+    torsoTiltDeg: 0,
+    torsoTranslateY: 0,
+    headTiltDeg: 0,
+    headTranslateY: 0,
+    leftUpperArmDeg: 0,
+    leftForearmDeg: 0,
+    rightUpperArmDeg: 0,
+    rightForearmDeg: 0,
+    leftThighDeg: 0,
+    leftShinDeg: 0,
+    rightThighDeg: 0,
+    rightShinDeg: 0,
+    squashX: 1,
+    stretchY: 1,
+  };
+  const renderedByViseme = new Map<string, string>();
+  for (const viseme of ALL_VISEME_IDS) {
+    const svg = renderToStaticMarkup(
+      React.createElement(BaraRigSvg, {
+        pose: basePose,
+        face: {
+          expression: "datar",
+          viseme,
+          blinkProgress: 0,
+          gaze: { x: 0, y: 0 },
+        },
+      })
+    );
+    assert.ok(svg.includes(`data-bara-viseme="${viseme}"`), `Missing viseme ${viseme}`);
+    assert.ok(svg.includes(`(${viseme})`), `Missing aria-label viseme ${viseme}`);
+    renderedByViseme.set(viseme, svg);
+  }
+  // Speaking visemes must visually differ from REST
+  for (const viseme of ALL_VISEME_IDS) {
+    if (viseme !== "REST") {
+      assert.notEqual(renderedByViseme.get(viseme), renderedByViseme.get("REST"));
+    }
+  }
+
+  // 2. End-to-end through Hybrid25DCompositionView + adapter with verified speakerTimeline
+  const trioProps = createGenericEpisodeProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 8, totalFrames: 240 },
+    audio: {
+      localPath: "final_audio.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 8,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 4,
+    },
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 8,
+        durationSec: 8,
+        originalDurationSec: 8,
+        timeRange: "00:00-00:08",
+        location: "Warung Kopi Distrik",
+        character: "Bara",
+        expressionOrPose: "bingung",
+        camera: "medium_shot",
+        highlightText: "GALON HABIS",
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+      },
+    ],
+    words: [
+      { word: "Narasi", offsetTicks: 2000000, durationTicks: 8000000, startSec: 0.2, endSec: 1.0, durationSec: 0.8 },
+      { word: "Halo", offsetTicks: 20000000, durationTicks: 8000000, startSec: 2.0, endSec: 2.8, durationSec: 0.8 },
+      { word: "Betul", offsetTicks: 40000000, durationTicks: 8000000, startSec: 4.0, endSec: 4.8, durationSec: 0.8 },
+      { word: "Galon", offsetTicks: 60000000, durationTicks: 8000000, startSec: 6.0, endSec: 6.8, durationSec: 0.8 },
+    ],
+    speakerTimeline: [
+      { speaker: "kiko", startSec: 1.9, endSec: 2.9, verified: true },
+      { speaker: "pak_kumis", startSec: 3.9, endSec: 4.9, verified: true },
+      { speaker: "bara", startSec: 5.9, endSec: 6.9, verified: true },
+    ],
+  });
+
+  // Narrator window (0.5s = frame 15): all 3 actors REST
+  const narratorState = buildHybrid25DFrameState(trioProps, 15, 30);
+  assert.equal(narratorState.actors.bara.face.viseme, "REST");
+  assert.equal(narratorState.actors.kiko.face.viseme, "REST");
+  assert.equal(narratorState.actors.pak_kumis.face.viseme, "REST");
+
+  // Kiko speaking (2.4s = frame 72): Kiko active, Bara & Pak Kumis REST
+  const kikoState = buildHybrid25DFrameState(trioProps, 72, 30);
+  assert.notEqual(kikoState.actors.kiko.face.viseme, "REST");
+  assert.equal(kikoState.actors.bara.face.viseme, "REST");
+  assert.equal(kikoState.actors.pak_kumis.face.viseme, "REST");
+
+  // Inter-word gap (3.4s = frame 102): all 3 actors REST
+  const gapState = buildHybrid25DFrameState(trioProps, 102, 30);
+  assert.equal(gapState.actors.bara.face.viseme, "REST");
+  assert.equal(gapState.actors.kiko.face.viseme, "REST");
+  assert.equal(gapState.actors.pak_kumis.face.viseme, "REST");
+
+  // Pak Kumis speaking (4.4s = frame 132): Pak Kumis active, Bara & Kiko REST
+  const pkState = buildHybrid25DFrameState(trioProps, 132, 30);
+  assert.notEqual(pkState.actors.pak_kumis.face.viseme, "REST");
+  assert.equal(pkState.actors.bara.face.viseme, "REST");
+  assert.equal(pkState.actors.kiko.face.viseme, "REST");
+
+  // Bara speaking (6.4s = frame 192): Bara active viseme + expression forwarded to BaraRigSvg
+  const baraState = buildHybrid25DFrameState(trioProps, 192, 30);
+  assert.equal(baraState.speaker.activeSpeaker, "bara");
+  assert.notEqual(baraState.actors.bara.face.viseme, "REST");
+  assert.equal(baraState.actors.kiko.face.viseme, "REST");
+  assert.equal(baraState.actors.pak_kumis.face.viseme, "REST");
+
+  // Verify real Hybrid25DCompositionView -> buildHybrid25DBaraRigElement renders active Bara viseme & expression
+  const {
+    buildHybrid25DBaraRigElement,
+    mapActorExpressionToBaraExpression,
+  } = await import("../src/distriklol/hybrid25d/Hybrid25DComposition");
+  const baraSpeakingRender = renderCompositionForTest({ props: trioProps, frame: 192 });
+  assert.ok(baraSpeakingRender.frameState);
+  const baraActor = baraSpeakingRender.frameState.actors.bara;
+  const baraSpeakingSvg = renderToStaticMarkup(buildHybrid25DBaraRigElement(baraActor));
+  assert.ok(
+    baraSpeakingSvg.includes(`data-bara-viseme="${baraState.actors.bara.face.viseme}"`),
+    "Hybrid25DCompositionView must forward Bara's active viseme into BaraRigSvg"
+  );
+  assert.ok(
+    !baraSpeakingSvg.includes(`data-bara-viseme="REST"`),
+    "Bara must NOT render REST when actively speaking"
+  );
+  const expectedExpr = mapActorExpressionToBaraExpression(baraActor.face.expression);
+  assert.ok(
+    baraSpeakingSvg.includes(`Bara Rig - ${expectedExpr} (`),
+    `Expected Bara expression forwarded as ${expectedExpr}`
+  );
+  // Verify expression forwarding across actor expression states (bingung -> angkat_alis, senyum -> sinis)
+  const bingungSvg = renderToStaticMarkup(
+    buildHybrid25DBaraRigElement({
+      ...baraActor,
+      face: { ...baraActor.face, expression: "bingung" },
+    })
+  );
+  assert.ok(bingungSvg.includes("Bara Rig - angkat_alis ("));
+  const senyumSvg = renderToStaticMarkup(
+    buildHybrid25DBaraRigElement({
+      ...baraActor,
+      face: { ...baraActor.face, expression: "senyum" },
+    })
+  );
+  assert.ok(senyumSvg.includes("Bara Rig - sinis ("));
+
+  // Verify Hybrid25DCompositionView renders REST during narrator frame 15 and inter-word gap frame 102
+  for (const silentFrame of [15, 72, 102, 132]) {
+    const silentRender = renderCompositionForTest({ props: trioProps, frame: silentFrame });
+    assert.ok(silentRender.frameState);
+    const silentBaraSvg = renderToStaticMarkup(
+      buildHybrid25DBaraRigElement(silentRender.frameState.actors.bara)
+    );
+    assert.ok(
+      silentBaraSvg.includes(`data-bara-viseme="REST"`),
+      `Expected Bara REST at frame ${silentFrame}`
+    );
+  }
+});
