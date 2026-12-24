@@ -1772,3 +1772,109 @@ test("Increment 3.6M-G-G: Expressive character acting, conservative expression p
     baraAskSt
   );
 });
+
+test("Increment 3.6M-G-H3B: Subtitle micro-gap highlight hold, comedy beat separation ('Hah'), and reset across lines/speakers", async () => {
+  const { buildHybrid25DFrameState } = await import(
+    "../src/distriklol/hybrid25d/adapter"
+  );
+  const { resolveActiveSubtitleLineAtFrame, groupWordsIntoSubtitleLines } = await import(
+    "../src/shared/subtitles"
+  );
+
+  const mkWord = (word: string, startSec: number, endSec: number) => ({
+    word,
+    offsetTicks: Math.round(startSec * 10_000_000),
+    durationTicks: Math.round((endSec - startSec) * 10_000_000),
+    startSec,
+    endSec,
+    durationSec: Number((endSec - startSec).toFixed(6)),
+  });
+
+  // Scenario:
+  // - Kiko says "Hah" (1.00..1.40s), then 0.47s comedy pause, then "Pak" (1.87..2.10s) + 0.20s micro-gap + "Kumis" (2.30..2.65s)
+  // - 0.35s speaker switch gap
+  // - Pak Kumis says "Betul" (3.00..3.30s) + "Kiko" (3.35..3.70s)
+  const words = [
+    mkWord("Hah", 1.0, 1.4),
+    mkWord("Pak", 1.87, 2.1),
+    mkWord("Kumis", 2.3, 2.65),
+    mkWord("Betul", 3.0, 3.3),
+    mkWord("Kiko", 3.35, 3.7),
+  ];
+  const speakerTimeline = [
+    { speaker: "kiko", startSec: 0.95, endSec: 2.7, verified: true },
+    { speaker: "pak_kumis", startSec: 2.95, endSec: 3.75, verified: true },
+  ];
+
+  const props = createGenericEpisodeProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 4.5, totalFrames: 135 },
+    audio: {
+      localPath: "final_audio.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 4.5,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: words.length,
+    },
+    words,
+    speakerTimeline,
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 4.5,
+        durationSec: 4.5,
+        originalDurationSec: 4.5,
+        timeRange: "00:00-00:04",
+        location: "Pos Satpam Distrik",
+        character: "Kiko",
+        expressionOrPose: "kaget",
+        camera: "medium_shot",
+        highlightText: "",
+        visibleActors: ["kiko", "pak_kumis"],
+      },
+    ],
+  });
+
+  // 6. Comedy beat "Hah" is separated from "Pak Kumis" (0.47s pause > 0.40s maxPauseGapSec)
+  const hahFrame = buildHybrid25DFrameState(props, 36, 30); // 1.20s
+  assert.equal(hahFrame.subtitle.line?.text, "Hah");
+  assert.equal(hahFrame.subtitle.activeWordIndexInLine, 0);
+
+  // 3 & 4. After "Hah" ends (1.60s = frame 48): line is null and highlight resets to -1
+  const comedyGapFrame = buildHybrid25DFrameState(props, 48, 30);
+  assert.equal(comedyGapFrame.subtitle.line, null);
+  assert.equal(comedyGapFrame.subtitle.activeWordIndexInLine, -1);
+
+  // 7. "Pak" and "Kumis" (0.20s micro-gap <= 0.40s) stay grouped in one line
+  const pakFrame = buildHybrid25DFrameState(props, 60, 30); // 2.00s ("Pak")
+  assert.equal(pakFrame.subtitle.line?.text, "Pak Kumis");
+  assert.equal(pakFrame.subtitle.activeWordIndexInLine, 0);
+
+  // 1. Intra-line micro-gap (2.20s = frame 66, between "Pak" end 2.10s and "Kumis" start 2.30s):
+  //    highlight HOLDS on word 0 ("Pak") instead of flickering to -1!
+  const microGapFrame = buildHybrid25DFrameState(props, 66, 30);
+  assert.equal(microGapFrame.subtitle.line?.text, "Pak Kumis");
+  assert.equal(microGapFrame.subtitle.activeWordIndexInLine, 0);
+  assert.equal(microGapFrame.subtitle.lineResolution.activeWordIndexInLine, 0);
+  // Strict: word-level speaking state & timestamps remain untouched
+  assert.equal(microGapFrame.subtitle.isSpeaking, false);
+
+  // 2. Next word active (2.45s = frame 74, "Kumis"): highlight advances cleanly to word 1
+  const kumisFrame = buildHybrid25DFrameState(props, 74, 30);
+  assert.equal(kumisFrame.subtitle.line?.text, "Pak Kumis");
+  assert.equal(kumisFrame.subtitle.activeWordIndexInLine, 1);
+
+  // 5. Speaker switch gap (2.85s = frame 85): highlight resets to -1 and NEVER leaks into Pak Kumis
+  const spkGapFrame = buildHybrid25DFrameState(props, 85, 30);
+  assert.equal(spkGapFrame.subtitle.line, null);
+  assert.equal(spkGapFrame.subtitle.activeWordIndexInLine, -1);
+
+  const pkFrame = buildHybrid25DFrameState(props, 94, 30); // 3.13s ("Betul")
+  assert.equal(pkFrame.subtitle.line?.text, "Betul Kiko");
+  assert.equal(pkFrame.subtitle.activeWordIndexInLine, 0);
+
+  // 8. Legacy `shared/subtitles.ts` behavior is 100% untouched (still returns -1 during micro-gap)
+  const sharedLines = groupWordsIntoSubtitleLines(words, { minWordsPerLine: 2, maxWordsPerLine: 4, maxPauseGapSec: 0.4 });
+  const sharedMicroGap = resolveActiveSubtitleLineAtFrame(sharedLines, 66, 30);
+  assert.equal(sharedMicroGap.activeWordIndexInLine, -1);
+});

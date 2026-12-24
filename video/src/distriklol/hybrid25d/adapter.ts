@@ -74,8 +74,36 @@ import {
 const SUBTITLE_GROUPING_OPTIONS = {
   minWordsPerLine: 2,
   maxWordsPerLine: 4,
-  maxPauseGapSec: 0.55,
+  maxPauseGapSec: 0.4,
 } as const;
+
+/**
+ * Pure deterministic highlight hold for intra-line micro-gaps (Increment 3.6M-G-H3B).
+ * When a subtitle line is active and `currentSec` falls in a brief pause between two
+ * words within that exact same line (`rawIndex === -1`), retains highlight on the most
+ * recently spoken word inside `line` without ever leaking across lines or speakers.
+ */
+function resolveEffectiveActiveWordIndexInLine(
+  line: SubtitleLine | null,
+  rawIndex: number,
+  currentSec: number
+): number {
+  if (!line || line.words.length === 0) {
+    return -1;
+  }
+  if (rawIndex >= 0) {
+    return rawIndex;
+  }
+  let lastSpokenIdx = -1;
+  for (let i = 0; i < line.words.length; i += 1) {
+    if (line.words[i].effectiveStartSec <= currentSec + 1e-6) {
+      lastSpokenIdx = i;
+    } else {
+      break;
+    }
+  }
+  return lastSpokenIdx;
+}
 
 function round4(value: number): number {
   if (!Number.isFinite(value)) {
@@ -533,13 +561,18 @@ export function buildHybrid25DFrameState(
   );
 
   const clonedLine = cloneSubtitleLine(rawLineResolution.line);
+  const effectiveActiveWordIndexInLine = resolveEffectiveActiveWordIndexInLine(
+    clonedLine,
+    rawLineResolution.activeWordIndexInLine,
+    currentSec
+  );
   const clonedLineActiveWord = cloneWordTimestamp(rawLineResolution.activeWord);
   const clonedWord = cloneWordTimestamp(rawWordResolution.word);
 
   const lineResolution: ActiveSubtitleLineResolution = {
     line: clonedLine,
     activeWord: clonedLineActiveWord,
-    activeWordIndexInLine: rawLineResolution.activeWordIndexInLine,
+    activeWordIndexInLine: effectiveActiveWordIndexInLine,
     isBeforeFirst: rawLineResolution.isBeforeFirst,
     isAfterLast: rawLineResolution.isAfterLast,
     isInGap: rawLineResolution.isInGap,
@@ -745,7 +778,7 @@ export function buildHybrid25DFrameState(
       activeWord: clonedWord,
       activeWordText: clonedWord?.word ?? null,
       activeWordIndex: rawWordResolution.wordIndex,
-      activeWordIndexInLine: rawLineResolution.activeWordIndexInLine,
+      activeWordIndexInLine: effectiveActiveWordIndexInLine,
       isSpeaking: clonedWord !== null,
       highlightText: rawHighlight,
       lineResolution,
