@@ -131,10 +131,10 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
       outlineColor: COMIC_OUTLINE,
     },
     props: [
-      { propId: "guard_post_building", role: "landmark", position: [1.9, 0.18, -3.85] },
-      { propId: "boom_barrier", role: "occluder", position: [0.0, 0.84, 0.45] },
-      { propId: "water_gallon", role: "foreground_prop", position: [-1.22, 0.0, 0.98] },
-      { propId: "traffic_cone", role: "foreground_prop", position: [1.14, 0.0, 1.5] },
+      { propId: "guard_post_building", role: "landmark", position: [-2.2, 0.0, -4.8] },
+      { propId: "boom_barrier", role: "occluder", position: [0.4, 1.22, -2.85] },
+      { propId: "water_gallon", role: "foreground_prop", position: [-1.08, 0.0, 2.75] },
+      { propId: "traffic_cone", role: "foreground_prop", position: [1.12, 0.0, 2.55] },
     ],
   },
   house_yard: {
@@ -302,10 +302,10 @@ const INTERNAL_ENVIRONMENT_REGISTRY: Readonly<
       outlineColor: COMIC_OUTLINE,
     },
     props: [
-      { propId: "warung_stall", role: "landmark", position: [1.65, 0.08, -3.55] },
-      { propId: "warung_counter", role: "occluder", position: [0.65, 0.48, 0.35] },
-      { propId: "snack_jar_rack", role: "background_prop", position: [1.35, 0.92, -0.95] },
-      { propId: "plastic_stool", role: "foreground_prop", position: [-1.26, 0.0, 1.15] },
+      { propId: "warung_stall", role: "landmark", position: [0.0, 0.0, -4.4] },
+      { propId: "warung_counter", role: "occluder", position: [0.0, 1.05, -3.62] },
+      { propId: "snack_jar_rack", role: "background_prop", position: [0.0, 1.92, -3.82] },
+      { propId: "plastic_stool", role: "foreground_prop", position: [-0.92, 0.0, 2.95] },
     ],
   },
   sidewalk_street: {

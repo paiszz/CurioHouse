@@ -330,3 +330,79 @@ test("3.6D [27-32]: adapter integration, unknown variant fallback, determinism, 
   assert.equal(a.speaker.activeSpeaker, "pak_kumis");
   assert.equal(a.cameraPreset, "medium_shot");
 });
+
+test("Increment 3.6M-G-H1: GuardPost & ShopWarung props sit inside 9:16 viewport and boom_barrier sits cleanly behind Bara", async () => {
+  const { projectWorldPointToScreenXY } = await import(
+    "../src/distriklol/prototype/hybrid3d/multiChar3dMath"
+  );
+  const { GuardPostEnv } = await import(
+    "../src/distriklol/scene/environments/GuardPostEnv"
+  );
+  const { ShopWarungEnv } = await import(
+    "../src/distriklol/scene/environments/ShopWarungEnv"
+  );
+
+  // 1. GuardPost registry & viewport visibility check
+  const guardEnv = resolveHybrid25DEnvironment("guard_post").config;
+  const barrier = guardEnv.props.find((p) => p.propId === "boom_barrier");
+  const gallon = guardEnv.props.find((p) => p.propId === "water_gallon");
+  const cone = guardEnv.props.find((p) => p.propId === "traffic_cone");
+  assert.ok(barrier && gallon && cone, "GuardPost must define boom_barrier, water_gallon, and traffic_cone");
+  assert.ok(
+    barrier.position[2] < guardEnv.actors.bara.groundPos[2] - 0.5,
+    `boom_barrier (z=${barrier.position[2]}) must sit cleanly behind Bara (z=${guardEnv.actors.bara.groundPos[2]})`
+  );
+
+  const guardState = buildHybrid25DFrameState(
+    createProductionPropsForLocation("Pos Satpam Distrik"),
+    15,
+    30,
+    { visibleActors: ["kiko", "pak_kumis", "bara"] }
+  );
+  const gallonScreen = projectWorldPointToScreenXY({
+    worldPoint: [gallon.position[0], 0.3, gallon.position[2]],
+    camera: guardState.camera,
+  });
+  const coneScreen = projectWorldPointToScreenXY({
+    worldPoint: [cone.position[0], 0.3, cone.position[2]],
+    camera: guardState.camera,
+  });
+  assert.ok(
+    gallonScreen.x >= 40 && gallonScreen.x <= 1040 && gallonScreen.y >= 1150 && gallonScreen.y <= 1860,
+    `water_gallon out of 9:16 foreground viewport: (${gallonScreen.x}, ${gallonScreen.y})`
+  );
+  assert.ok(
+    coneScreen.x >= 40 && coneScreen.x <= 1040 && coneScreen.y >= 1150 && coneScreen.y <= 1860,
+    `traffic_cone out of 9:16 foreground viewport: (${coneScreen.x}, ${coneScreen.y})`
+  );
+
+  // 2. ShopWarung registry & viewport visibility check
+  const warungEnv = resolveHybrid25DEnvironment("shop_warung").config;
+  const stool = warungEnv.props.find((p) => p.propId === "plastic_stool");
+  assert.ok(stool, "ShopWarung must define plastic_stool");
+  const warungState = buildHybrid25DFrameState(
+    createProductionPropsForLocation("Warung Kopi Distrik"),
+    15,
+    30,
+    { visibleActors: ["kiko", "pak_kumis", "bara"] }
+  );
+  const stoolScreen = projectWorldPointToScreenXY({
+    worldPoint: [stool.position[0], 0.25, stool.position[2]],
+    camera: warungState.camera,
+  });
+  assert.ok(
+    stoolScreen.x >= 40 && stoolScreen.x <= 1040 && stoolScreen.y >= 1150 && stoolScreen.y <= 1860,
+    `plastic_stool out of 9:16 foreground viewport: (${stoolScreen.x}, ${stoolScreen.y})`
+  );
+
+  // 3. Component structure check (React element tree renders cleanly with expected prop groups)
+  const guardTree = JSON.stringify(GuardPostEnv({}));
+  assert.ok(guardTree.includes("prop-water-gallon"));
+  assert.ok(guardTree.includes("prop-traffic-cone"));
+  assert.ok(guardTree.includes("prop-boom-barrier"));
+
+  const warungTree = JSON.stringify(ShopWarungEnv({}));
+  assert.ok(warungTree.includes("prop-plastic-stool-left"));
+  assert.ok(warungTree.includes("prop-plastic-stool-right"));
+  assert.ok(warungTree.includes("prop-warung-signboard"));
+});
