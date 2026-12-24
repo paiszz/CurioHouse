@@ -1458,3 +1458,123 @@ test("Increment 3.6M-G-E: Speaker-aware subtitle chunking enforces speaker/turn 
   assert.equal(pkFrame.subtitle.line?.text, "Betul Kiko Tapi");
   assert.equal(pkFrame.subtitle.activeWord?.word, "Betul");
 });
+
+test("Increment 3.6M-G-F: Listener interaction posture, Bara dynamic handsInPockets gesture, and zero mouth/subtitle regression", async () => {
+  const { buildHybrid25DFrameState } = await import(
+    "../src/distriklol/hybrid25d/adapter"
+  );
+  const { buildHybrid25DBaraRigElement } = await import(
+    "../src/distriklol/hybrid25d/Hybrid25DComposition"
+  );
+
+  const props = createGenericEpisodeProps({
+    video: { width: 1080, height: 1920, fps: 30, durationSec: 9, totalFrames: 270 },
+    audio: {
+      localPath: "final_audio.mp3",
+      timestampsPath: "timestamps.json",
+      durationSec: 9,
+      voiceId: "id-ID-ArdiNeural",
+      wordCount: 5,
+    },
+    timeline: [
+      {
+        sceneIndex: 0,
+        startSec: 0,
+        endSec: 9,
+        durationSec: 9,
+        originalDurationSec: 9,
+        timeRange: "00:00-00:09",
+        location: "Pos Satpam Distrik",
+        character: "Kiko",
+        expressionOrPose: "datar",
+        camera: "medium_shot",
+        highlightText: "",
+        visibleActors: ["kiko", "pak_kumis", "bara"],
+      },
+    ],
+    words: [
+      { word: "Narasi", offsetTicks: 2000000, durationTicks: 6000000, startSec: 0.2, endSec: 0.8, durationSec: 0.6 },
+      { word: "Halo", offsetTicks: 15000000, durationTicks: 8000000, startSec: 1.5, endSec: 2.3, durationSec: 0.8 },
+      { word: "Lanjut", offsetTicks: 27000000, durationTicks: 7000000, startSec: 2.7, endSec: 3.4, durationSec: 0.7 },
+      { word: "Betul", offsetTicks: 40000000, durationTicks: 8000000, startSec: 4.0, endSec: 4.8, durationSec: 0.8 },
+      { word: "Galon", offsetTicks: 60000000, durationTicks: 10000000, startSec: 6.0, endSec: 7.0, durationSec: 1.0 },
+    ],
+    speakerTimeline: [
+      { speaker: "kiko", startSec: 1.4, endSec: 3.5, verified: true },
+      { speaker: "pak_kumis", startSec: 3.9, endSec: 5.0, verified: true },
+      { speaker: "bara", startSec: 5.9, endSec: 7.2, verified: true },
+    ],
+  });
+
+  // 1. Narrator window (0.5s = frame 15): all actors REST, neutral gaze, Bara handsInPockets=true
+  const narratorSt = buildHybrid25DFrameState(props, 15, 30);
+  for (const id of HYBRID25D_ACTOR_IDS) {
+    assert.equal(narratorSt.actors[id].isSpeaking, false);
+    assert.equal(narratorSt.actors[id].face.viseme, "REST");
+    assert.equal(narratorSt.actors[id].face.gaze.x, 0);
+  }
+  const baraRestEl = buildHybrid25DBaraRigElement(narratorSt.actors.bara);
+  assert.equal((baraRestEl.props as { handsInPockets?: boolean }).handsInPockets, true);
+  const baraRestSvg = renderToStaticMarkup(baraRestEl);
+  // Hands-in-pockets path from BaraRigSvg
+  assert.ok(baraRestSvg.includes("M164 398 Q128 468 196 522"), "Bara REST must render hands-in-pockets");
+
+  // 2. Kiko speaking (2.0s = frame 60): Pak Kumis & Bara look left toward Kiko with distinct subtle head tilts, strictly REST
+  const kikoSpeakSt = buildHybrid25DFrameState(props, 60, 30);
+  assert.equal(kikoSpeakSt.actors.kiko.isSpeaking, true);
+  assert.notEqual(kikoSpeakSt.actors.kiko.face.viseme, "REST");
+  assert.equal(kikoSpeakSt.actors.pak_kumis.isSpeaking, false);
+  assert.equal(kikoSpeakSt.actors.pak_kumis.face.viseme, "REST");
+  assert.equal(kikoSpeakSt.actors.bara.isSpeaking, false);
+  assert.equal(kikoSpeakSt.actors.bara.face.viseme, "REST");
+  assert.ok(kikoSpeakSt.actors.pak_kumis.face.gaze.x < -0.4, "Pak Kumis should look left toward Kiko");
+  assert.ok(kikoSpeakSt.actors.bara.face.gaze.x < -0.3, "Bara should look left toward Kiko");
+  assert.ok(kikoSpeakSt.actors.pak_kumis.pose.headTiltDeg < 0, "Pak Kumis head tilts subtly toward Kiko");
+  assert.ok(kikoSpeakSt.actors.bara.pose.headTiltDeg < 0, "Bara head tilts subtly toward Kiko");
+  assert.notEqual(
+    kikoSpeakSt.actors.pak_kumis.pose.headTiltDeg,
+    kikoSpeakSt.actors.bara.pose.headTiltDeg,
+    "Listeners must have distinct posture profiles (not identical motion)"
+  );
+
+  // 3. Inter-word gap inside Kiko's turn (2.5s = frame 75): listeners keep gentle orientation, all mouths REST
+  const kikoGapSt = buildHybrid25DFrameState(props, 75, 30);
+  assert.equal(kikoGapSt.actors.kiko.isSpeaking, false);
+  assert.equal(kikoGapSt.actors.kiko.face.viseme, "REST");
+  assert.equal(kikoGapSt.actors.pak_kumis.face.viseme, "REST");
+  assert.equal(kikoGapSt.actors.bara.face.viseme, "REST");
+  assert.ok(kikoGapSt.actors.pak_kumis.face.gaze.x < -0.4, "Listener gaze stays smooth across micro-gap");
+
+  // 4. Bara speaking (6.5s = frame 195): Bara switches to articulated sleeves (`handsInPockets=false`), active viseme,
+  //    Kiko looks right & Pak Kumis looks left toward Bara (both strictly REST)
+  const baraSpeakSt = buildHybrid25DFrameState(props, 195, 30);
+  assert.equal(baraSpeakSt.actors.bara.isSpeaking, true);
+  assert.notEqual(baraSpeakSt.actors.bara.face.viseme, "REST");
+  assert.equal(baraSpeakSt.actors.kiko.isSpeaking, false);
+  assert.equal(baraSpeakSt.actors.kiko.face.viseme, "REST");
+  assert.equal(baraSpeakSt.actors.pak_kumis.isSpeaking, false);
+  assert.equal(baraSpeakSt.actors.pak_kumis.face.viseme, "REST");
+  assert.ok(baraSpeakSt.actors.kiko.face.gaze.x > 0.4, "Kiko looks right toward Bara");
+  assert.ok(baraSpeakSt.actors.pak_kumis.face.gaze.x < -0.4, "Pak Kumis looks left toward Bara");
+
+  const baraSpeakEl = buildHybrid25DBaraRigElement(baraSpeakSt.actors.bara);
+  assert.equal((baraSpeakEl.props as { handsInPockets?: boolean }).handsInPockets, false);
+  const baraSpeakSvg = renderToStaticMarkup(baraSpeakEl);
+  // Articulated maroon sleeves & hands rendered when handsInPockets=false
+  assert.ok(
+    baraSpeakSvg.includes("M146 402 Q134 434 134 466 L166 468 L178 408 Z"),
+    "Bara speaking must render articulated maroon sleeves"
+  );
+  assert.ok(
+    !baraSpeakSvg.includes("M164 398 Q128 468 196 522"),
+    "Bara speaking must not stay locked in hands-in-pockets"
+  );
+  assert.notEqual(baraSpeakSvg, baraRestSvg);
+
+  // 5. Return to REST after Bara finishes (8.0s = frame 240): no lingering speaking gesture
+  const afterBaraSt = buildHybrid25DFrameState(props, 240, 30);
+  assert.equal(afterBaraSt.actors.bara.isSpeaking, false);
+  assert.equal(afterBaraSt.actors.bara.face.viseme, "REST");
+  const afterBaraEl = buildHybrid25DBaraRigElement(afterBaraSt.actors.bara);
+  assert.equal((afterBaraEl.props as { handsInPockets?: boolean }).handsInPockets, true);
+});

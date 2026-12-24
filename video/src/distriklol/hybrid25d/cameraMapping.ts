@@ -23,7 +23,8 @@ import type {
   Vec3,
 } from "../prototype/hybrid3d/hybrid3dMath";
 import type { PrototypeSpeakerId } from "../prototype/types";
-import type { Hybrid25DActorId } from "./types";
+import { classifySpeakerLabel } from "./speakerGating";
+import type { Hybrid25DActorId, Hybrid25DSpeakerSegment } from "./types";
 
 /** Safe 3D perspective camera bounds calibrated for 1080×1920 vertical framing. */
 export const HYBRID25D_CAMERA_Z_MIN = 6.8;
@@ -35,6 +36,14 @@ export const HYBRID25D_LOOKAT_Y_MAX = 1.05;
 export const HYBRID25D_CAMERA_FOV_MIN = 36;
 export const HYBRID25D_CAMERA_FOV_MAX = 42;
 export const HYBRID25D_BASE_FOV = 40;
+
+/** Smooth speaker-focus transition duration (seconds) using ease-in-out sine. */
+export const SPEAKER_CAMERA_BLEND_SEC = 0.45;
+/**
+ * Inter-turn gap hysteresis threshold (seconds): brief pauses between consecutive
+ * speaker turns hold the current speaker focus instead of oscillating back to center.
+ */
+export const SPEAKER_CAMERA_GAP_HYSTERESIS_SEC = 0.35;
 
 type EnvironmentCameraEnvelope = Readonly<{
   zPad: number;
@@ -73,6 +82,12 @@ export type Hybrid25DCameraMappingInput = {
   environmentId: DistriklolEnvironmentId;
   actors: readonly Hybrid25DActorCameraAnchor[];
   activeSpeaker: PrototypeSpeakerId;
+  /** Optional composition time in seconds for smooth speaker camera transitions. */
+  currentSec?: number;
+  /** Optional verified speaker timeline for deterministic speaker camera interpolation. */
+  speakerTimeline?: readonly Hybrid25DSpeakerSegment[] | null;
+  /** Optional audio duration bound used when validating `speakerTimeline`. */
+  audioDurationSec?: number;
 };
 
 export type Hybrid25DCameraMappingResult = {
@@ -91,6 +106,221 @@ function clamp(value: number, min: number, max: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * clamp(t, 0, 1);
+}
+
+function easeInOutSine(t: number): number {
+  const k = clamp(t, 0, 1);
+  return 0.5 - 0.5 * Math.cos(Math.PI * k);
+}
+
+type SpeakerFocusTarget = {
+  focusX: number;
+  focusZ: number;
+  zoomPullZ: number;
+  fovPull: number;
+  lookAtYBoost: number;
+};
+
+type ValidVerifiedActorSegment = {
+  actorId: Hybrid25DActorId;
+  startSec: number;
+  endSec: number;
+};
+
+function computeStaticSpeakerTarget(
+  speakerId: PrototypeSpeakerId,
+  centerX: number,
+  avgZ: number,
+  visible: readonly Hybrid25DActorCameraAnchor[]
+): SpeakerFocusTarget {
+  if (visible.length <= 1 || speakerId === "none") {
+    return {
+      focusX: centerX,
+      focusZ: avgZ,
+      zoomPullZ: 0,
+      fovPull: 0,
+      lookAtYBoost: 0,
+    };
+  }
+
+  const anchor = visible.find((a) => a.actorId === speakerId) ?? null;
+  if (!anchor) {
+    return {
+      focusX: centerX,
+      focusZ: avgZ,
+      zoomPullZ: 0,
+      fovPull: 0,
+      lookAtYBoost: 0,
+    };
+  }
+
+  const isBackRow = anchor.groundPos[2] < -1.0;
+
+  if (visible.length === 2) {
+    return {
+      focusX: lerp(centerX, anchor.groundPos[0], 0.28),
+      focusZ: lerp(avgZ, anchor.groundPos[2], 0.22),
+      zoomPullZ: isBackRow ? 0.8 : 0.35,
+      fovPull: isBackRow ? 1.2 : 0.7,
+      lookAtYBoost: isBackRow ? 0.06 : 0,
+    };
+  }
+
+  // Trio framing: emphasize speaker gently while keeping all 3 actors inside 9:16 viewport
+  // across all 5 environments (including tight `living_room` with `zPad = -0.25`).
+  // Back-row speaker (Bara, z < -1.0) gets calibrated depth compensation without clipping sides.
+  return {
+    focusX: lerp(centerX, anchor.groundPos[0], isBackRow ? 0.22 : 0.15),
+    focusZ: lerp(avgZ, anchor.groundPos[2], isBackRow ? 0.3 : 0.16),
+    zoomPullZ: isBackRow ? 0.72 : 0.22,
+    fovPull: isBackRow ? 1.05 : 0.45,
+    lookAtYBoost: isBackRow ? 0.07 : 0,
+  };
+}
+
+function lerpSpeakerTarget(
+  a: SpeakerFocusTarget,
+  b: SpeakerFocusTarget,
+  t: number
+): SpeakerFocusTarget {
+  const k = clamp(t, 0, 1);
+  return {
+    focusX: lerp(a.focusX, b.focusX, k),
+    focusZ: lerp(a.focusZ, b.focusZ, k),
+    zoomPullZ: lerp(a.zoomPullZ, b.zoomPullZ, k),
+    fovPull: lerp(a.fovPull, b.fovPull, k),
+    lookAtYBoost: lerp(a.lookAtYBoost, b.lookAtYBoost, k),
+  };
+}
+
+function extractVerifiedVisibleSegments(
+  speakerTimeline: readonly Hybrid25DSpeakerSegment[] | null | undefined,
+  visible: readonly Hybrid25DActorCameraAnchor[],
+  audioDurationSec?: number
+): ValidVerifiedActorSegment[] {
+  if (!Array.isArray(speakerTimeline) || speakerTimeline.length === 0) {
+    return [];
+  }
+  const visibleIds = new Set<Hybrid25DActorId>(visible.map((a) => a.actorId));
+  const hasAudioBound =
+    typeof audioDurationSec === "number" &&
+    Number.isFinite(audioDurationSec) &&
+    audioDurationSec > 0;
+
+  const result: ValidVerifiedActorSegment[] = [];
+  for (const seg of speakerTimeline) {
+    if (!seg || typeof seg !== "object" || seg.verified === false) {
+      continue;
+    }
+    if (
+      typeof seg.startSec !== "number" ||
+      !Number.isFinite(seg.startSec) ||
+      seg.startSec < 0 ||
+      typeof seg.endSec !== "number" ||
+      !Number.isFinite(seg.endSec) ||
+      seg.endSec <= seg.startSec ||
+      (hasAudioBound && seg.endSec > (audioDurationSec as number) + 1e-4)
+    ) {
+      continue;
+    }
+    const parsed = classifySpeakerLabel(seg.speaker);
+    if (parsed.kind === "actor" && visibleIds.has(parsed.actorId)) {
+      result.push({
+        actorId: parsed.actorId,
+        startSec: seg.startSec,
+        endSec: seg.endSec,
+      });
+    }
+  }
+
+  result.sort((a, b) =>
+    a.startSec !== b.startSec ? a.startSec - b.startSec : a.endSec - b.endSec
+  );
+  return result;
+}
+
+/**
+ * Evaluates a C0-continuous, deterministic speaker focus target at `currentSec`
+ * across verified `speakerTimeline` segments with hysteresis on short inter-turn gaps.
+ */
+function resolveDynamicSpeakerFocus(params: {
+  currentSec: number;
+  speakerTimeline: readonly Hybrid25DSpeakerSegment[] | null | undefined;
+  audioDurationSec?: number;
+  visible: readonly Hybrid25DActorCameraAnchor[];
+  centerX: number;
+  avgZ: number;
+}): SpeakerFocusTarget | null {
+  const segments = extractVerifiedVisibleSegments(
+    params.speakerTimeline,
+    params.visible,
+    params.audioDurationSec
+  );
+  if (segments.length === 0) {
+    return null;
+  }
+
+  const targetOf = (id: PrototypeSpeakerId): SpeakerFocusTarget =>
+    computeStaticSpeakerTarget(id, params.centerX, params.avgZ, params.visible);
+
+  const neutral = targetOf("none");
+  const t = Math.max(0, params.currentSec);
+
+  if (t < segments[0].startSec) {
+    return neutral;
+  }
+
+  // Iteratively advance C0-continuous focus state up to `t`
+  let stateAtBoundary = neutral;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    const segTarget = targetOf(seg.actorId);
+
+    if (t <= seg.endSec) {
+      const elapsed = Math.max(0, t - seg.startSec);
+      const blend = easeInOutSine(elapsed / SPEAKER_CAMERA_BLEND_SEC);
+      return lerpSpeakerTarget(stateAtBoundary, segTarget, blend);
+    }
+
+    // State reached at `seg.endSec`
+    const segDuration = Math.max(0, seg.endSec - seg.startSec);
+    const stateAtSegEnd = lerpSpeakerTarget(
+      stateAtBoundary,
+      segTarget,
+      easeInOutSine(segDuration / SPEAKER_CAMERA_BLEND_SEC)
+    );
+
+    const nextSeg = i + 1 < segments.length ? segments[i + 1] : null;
+    const gapSec = nextSeg ? Math.max(0, nextSeg.startSec - seg.endSec) : Infinity;
+
+    if (nextSeg && t < nextSeg.startSec) {
+      if (gapSec <= SPEAKER_CAMERA_GAP_HYSTERESIS_SEC) {
+        // Hysteresis hold during brief inter-turn pause -> zero oscillation
+        return stateAtSegEnd;
+      }
+      const gapElapsed = Math.max(0, t - seg.endSec);
+      const returnBlend = easeInOutSine(gapElapsed / SPEAKER_CAMERA_BLEND_SEC);
+      return lerpSpeakerTarget(stateAtSegEnd, neutral, returnBlend);
+    }
+
+    if (!nextSeg) {
+      // After the final speaker segment -> smoothly return to neutral framing
+      const afterElapsed = Math.max(0, t - seg.endSec);
+      const returnBlend = easeInOutSine(afterElapsed / SPEAKER_CAMERA_BLEND_SEC);
+      return lerpSpeakerTarget(stateAtSegEnd, neutral, returnBlend);
+    }
+
+    // Advance boundary state into `nextSeg.startSec`
+    if (gapSec <= SPEAKER_CAMERA_GAP_HYSTERESIS_SEC) {
+      stateAtBoundary = stateAtSegEnd;
+    } else {
+      const returnBlend = easeInOutSine(gapSec / SPEAKER_CAMERA_BLEND_SEC);
+      stateAtBoundary = lerpSpeakerTarget(stateAtSegEnd, neutral, returnBlend);
+    }
+  }
+
+  return neutral;
 }
 
 function round4(value: number): number {
@@ -215,8 +445,49 @@ export function mapProductionCameraToHybrid3D(
     ENVIRONMENT_CAMERA_ENVELOPES[input.environmentId] ??
     ENVIRONMENT_CAMERA_ENVELOPES.sidewalk_street;
 
-  const group = resolveGroupFocus(input.actors, input.activeSpeaker);
+  const isStaticPreset = prodState.activePreset === "static";
+  const group = resolveGroupFocus(
+    input.actors,
+    isStaticPreset ? "none" : input.activeSpeaker
+  );
   const { scale, translateXPx, translateYPx, rotateDeg } = prodState.puppet25D;
+
+  // Dynamic smooth speaker camera (pure & deterministic from speakerTimeline + currentSec).
+  // Preserves `static` preset completely still and keeps legacy behavior when speakerTimeline is omitted.
+  const visibleActors = input.actors.filter((a) => a.visible);
+  const hasDynamicTimeline =
+    !isStaticPreset &&
+    visibleActors.length >= 2 &&
+    typeof input.currentSec === "number" &&
+    Number.isFinite(input.currentSec) &&
+    Array.isArray(input.speakerTimeline) &&
+    input.speakerTimeline.length > 0;
+
+  let centerX = group.focusX;
+  let avgZ = group.focusZ;
+  if (hasDynamicTimeline) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let sumZ = 0;
+    for (const a of visibleActors) {
+      minX = Math.min(minX, a.groundPos[0]);
+      maxX = Math.max(maxX, a.groundPos[0]);
+      sumZ += a.groundPos[2];
+    }
+    centerX = (minX + maxX) / 2;
+    avgZ = sumZ / visibleActors.length;
+  }
+
+  const dynamicFocus = hasDynamicTimeline
+    ? resolveDynamicSpeakerFocus({
+        currentSec: input.currentSec as number,
+        speakerTimeline: input.speakerTimeline,
+        audioDurationSec: input.audioDurationSec,
+        visible: visibleActors,
+        centerX,
+        avgZ,
+      })
+    : null;
 
   // 1. Zoom & perspective FOV from Production scale (0.88..1.32, neutral 1.0)
   const zoomDelta = clamp(scale - 1.0, -0.12, 0.32);
@@ -235,14 +506,23 @@ export function mapProductionCameraToHybrid3D(
         : isClosePreset
           ? 4.4
           : 3.8;
-  const rawCamZ = group.baseZ + envEnvelope.zPad - zoomDelta * zoomStrength;
+  // Disable extra speaker zoom on trio `snap_zoom_in` to preserve Increment 3.6K framing guarantee
+  const speakerZoomPullZ =
+    dynamicFocus !== null && !isTrioSnapZoomIn ? dynamicFocus.zoomPullZ : 0;
+  const speakerFovPull =
+    dynamicFocus !== null && !isTrioSnapZoomIn ? dynamicFocus.fovPull : 0;
+  const speakerLookAtYBoost =
+    dynamicFocus !== null && !isTrioSnapZoomIn ? dynamicFocus.lookAtYBoost : 0;
+
+  const rawCamZ =
+    group.baseZ + envEnvelope.zPad - zoomDelta * zoomStrength - speakerZoomPullZ;
   const camZ = round4(
     clamp(rawCamZ, HYBRID25D_CAMERA_Z_MIN, HYBRID25D_CAMERA_Z_MAX)
   );
   const fovZoomScale = isTrioSnapZoomIn ? 3.5 : 7.5;
   const fov = round4(
     clamp(
-      HYBRID25D_BASE_FOV - zoomDelta * fovZoomScale,
+      HYBRID25D_BASE_FOV - zoomDelta * fovZoomScale - speakerFovPull,
       HYBRID25D_CAMERA_FOV_MIN,
       HYBRID25D_CAMERA_FOV_MAX
     )
@@ -260,10 +540,12 @@ export function mapProductionCameraToHybrid3D(
     isClosePreset && group.speakerX !== null
       ? clamp(zoomDelta / 0.22, 0, maxCloseFocusWeight)
       : 0;
+  const effectiveFocusX = dynamicFocus !== null ? dynamicFocus.focusX : group.focusX;
+  const effectiveFocusZ = dynamicFocus !== null ? dynamicFocus.focusZ : group.focusZ;
   const baseTargetX =
     group.speakerX !== null
-      ? lerp(group.focusX, group.speakerX, closeFocusWeight)
-      : group.focusX;
+      ? lerp(effectiveFocusX, group.speakerX, closeFocusWeight)
+      : effectiveFocusX;
 
   // 3. Controlled deterministic reaction shake (from Production rotateDeg -6..+6)
   const normShake = clamp(rotateDeg / 6, -1, 1);
@@ -273,7 +555,8 @@ export function mapProductionCameraToHybrid3D(
   // 4. Vertical framing (protect top head clearance and bottom subtitle safe area)
   const normY = clamp(translateYPx / 90, -1, 1);
   // Negative translateYPx in Production means zooming up toward character face
-  const rawLookAtY = envEnvelope.baseLookAtY - normY * 0.24 + shakeY * 0.5;
+  const rawLookAtY =
+    envEnvelope.baseLookAtY - normY * 0.24 + shakeY * 0.5 + speakerLookAtYBoost;
   const lookAtY = round4(
     clamp(rawLookAtY, HYBRID25D_LOOKAT_Y_MIN, HYBRID25D_LOOKAT_Y_MAX)
   );
@@ -286,8 +569,8 @@ export function mapProductionCameraToHybrid3D(
   const lookAtX = round4(baseTargetX + panOffsetX * 0.45 + shakeX * 0.35);
   const lookAtZ = round4(
     group.speakerZ !== null
-      ? lerp(group.focusZ, group.speakerZ, closeFocusWeight * 0.5)
-      : group.focusZ
+      ? lerp(effectiveFocusZ, group.speakerZ, closeFocusWeight * 0.5)
+      : effectiveFocusZ
   );
 
   const camera: Hybrid3DCameraState = {

@@ -63,6 +63,7 @@ import {
   type Hybrid25DActorSlotState,
   type Hybrid25DFrameOptions,
   type Hybrid25DFrameState,
+  type Hybrid25DSpeakerSegment,
   type PakKumisAccessoryVariant,
 } from "./types";
 
@@ -279,6 +280,117 @@ function resolveSceneActorVisibility(params: {
   return { kiko: true, pak_kumis: false, bara: false };
 }
 
+const LISTENER_INTERACTION_BLEND_SEC = 0.3;
+
+const LISTENER_POSTURE_PROFILES: Readonly<
+  Record<
+    Hybrid25DActorId,
+    { headTiltMaxDeg: number; torsoTiltMaxDeg: number; gazeXMag: number }
+  >
+> = {
+  kiko: { headTiltMaxDeg: 3.4, torsoTiltMaxDeg: 1.4, gazeXMag: 0.72 },
+  pak_kumis: { headTiltMaxDeg: 2.2, torsoTiltMaxDeg: 0.9, gazeXMag: 0.65 },
+  bara: { headTiltMaxDeg: 1.8, torsoTiltMaxDeg: 0.6, gazeXMag: 0.58 },
+};
+
+function round3(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  const r = Math.round(value * 1000) / 1000;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function easeInOutSine01(t: number): number {
+  const k = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  return 0.5 - 0.5 * Math.cos(Math.PI * k);
+}
+
+/**
+ * Applies subtle, non-intrusive listener orientation (gaze, head tilt, micro torso lean)
+ * toward `designatedSpeaker` without ever mutating `isSpeaking`, `role`, or `viseme`
+ * (mouth stays strictly `"REST"`).
+ */
+function applyListenerInteractionPosture(params: {
+  actorId: Hybrid25DActorId;
+  visible: boolean;
+  designatedSpeaker: Hybrid25DActorId | null;
+  envActors: Readonly<Record<Hybrid25DActorId, Hybrid25DEnvironmentActorAnchor>>;
+  currentSec: number;
+  speakerTimeline: readonly Hybrid25DSpeakerSegment[];
+  gating: {
+    role: Hybrid25DActorSlotState["role"];
+    isSpeaking: boolean;
+    gesture: string;
+    pose: RigPoseState;
+    face: RigFaceState;
+  };
+}): {
+  role: Hybrid25DActorSlotState["role"];
+  isSpeaking: boolean;
+  gesture: string;
+  pose: RigPoseState;
+  face: RigFaceState;
+} {
+  const { actorId, visible, designatedSpeaker, envActors, currentSec, speakerTimeline, gating } =
+    params;
+
+  // Never alter active speakers, hidden actors, or narrator/idle windows without a verified speaker
+  if (
+    !visible ||
+    gating.isSpeaking ||
+    designatedSpeaker === null ||
+    designatedSpeaker === actorId
+  ) {
+    return gating;
+  }
+
+  const deltaX =
+    envActors[designatedSpeaker].groundPos[0] - envActors[actorId].groundPos[0];
+  const dir = deltaX > 0.01 ? 1 : deltaX < -0.01 ? -1 : 0;
+  if (dir === 0) {
+    return gating;
+  }
+
+  // Smoothly ramp in listener orientation at the start of the active speaker segment
+  let blendWeight = 1;
+  for (const seg of speakerTimeline) {
+    if (
+      seg &&
+      seg.verified !== false &&
+      classifySpeakerLabel(seg.speaker).kind === "actor" &&
+      currentSec >= seg.startSec - 1e-4 &&
+      currentSec <= seg.endSec + 1e-4
+    ) {
+      const elapsed = Math.max(0, currentSec - seg.startSec);
+      blendWeight = easeInOutSine01(elapsed / LISTENER_INTERACTION_BLEND_SEC);
+      break;
+    }
+  }
+
+  const profile = LISTENER_POSTURE_PROFILES[actorId];
+  return {
+    ...gating,
+    pose: {
+      ...gating.pose,
+      headTiltDeg: round3(
+        gating.pose.headTiltDeg + dir * profile.headTiltMaxDeg * blendWeight
+      ),
+      torsoTiltDeg: round3(
+        gating.pose.torsoTiltDeg + dir * profile.torsoTiltMaxDeg * blendWeight
+      ),
+    },
+    face: {
+      ...gating.face,
+      // Strict invariant: viseme stays untouched ("REST")
+      gaze: {
+        x: round3(dir * profile.gazeXMag * blendWeight),
+        y: round3(gating.face.gaze.y),
+      },
+    },
+  };
+}
+
 function buildBaselineActorSlot(
   actorId: Hybrid25DActorId,
   visible: boolean,
@@ -474,9 +586,15 @@ export function buildHybrid25DFrameState(
     // Keep camera focus steady across inter-word pauses inside a verified speaker segment
     activeSpeaker:
       speakerEval.designatedSegmentSpeaker ?? speakerEval.activeSpeaker,
+    currentSec,
+    speakerTimeline: effectiveSpeakerTimeline,
+    audioDurationSec: durationSec,
   });
 
   const camera = cameraResult.camera;
+  const safeTimelineList = Array.isArray(effectiveSpeakerTimeline)
+    ? effectiveSpeakerTimeline
+    : [];
 
   const actors: Record<Hybrid25DActorId, Hybrid25DActorSlotState> = {
     kiko: buildBaselineActorSlot(
@@ -485,7 +603,15 @@ export function buildHybrid25DFrameState(
       envConfig.actors.kiko,
       camera.position,
       "none",
-      speakerEval.actors.kiko
+      applyListenerInteractionPosture({
+        actorId: "kiko",
+        visible: actorVisibility.kiko,
+        designatedSpeaker: speakerEval.designatedSegmentSpeaker,
+        envActors: envConfig.actors,
+        currentSec,
+        speakerTimeline: safeTimelineList,
+        gating: speakerEval.actors.kiko,
+      })
     ),
     pak_kumis: buildBaselineActorSlot(
       "pak_kumis",
@@ -493,7 +619,15 @@ export function buildHybrid25DFrameState(
       envConfig.actors.pak_kumis,
       camera.position,
       pakKumisVariantRes.variant,
-      speakerEval.actors.pak_kumis
+      applyListenerInteractionPosture({
+        actorId: "pak_kumis",
+        visible: actorVisibility.pak_kumis,
+        designatedSpeaker: speakerEval.designatedSegmentSpeaker,
+        envActors: envConfig.actors,
+        currentSec,
+        speakerTimeline: safeTimelineList,
+        gating: speakerEval.actors.pak_kumis,
+      })
     ),
     bara: buildBaselineActorSlot(
       "bara",
@@ -501,7 +635,15 @@ export function buildHybrid25DFrameState(
       envConfig.actors.bara,
       camera.position,
       "none",
-      speakerEval.actors.bara
+      applyListenerInteractionPosture({
+        actorId: "bara",
+        visible: actorVisibility.bara,
+        designatedSpeaker: speakerEval.designatedSegmentSpeaker,
+        envActors: envConfig.actors,
+        currentSec,
+        speakerTimeline: safeTimelineList,
+        gating: speakerEval.actors.bara,
+      })
     ),
   };
 

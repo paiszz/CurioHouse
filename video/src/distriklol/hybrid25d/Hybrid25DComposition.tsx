@@ -70,6 +70,9 @@ export function mapActorExpressionToBaraExpression(
 export function buildHybrid25DBaraRigElement(
   actor: Hybrid25DFrameState["actors"]["bara"]
 ): React.ReactElement {
+  // Bara keeps iconic hands-in-pockets during REST/listener/idle and uses his
+  // articulated maroon sleeves (`handsInPockets=false`) while actively speaking.
+  const handsInPockets = !actor.isSpeaking;
   return (
     <BaraRigSvg
       pose={actor.pose}
@@ -79,7 +82,7 @@ export function buildHybrid25DBaraRigElement(
         blinkProgress: actor.face.blinkProgress,
         gaze: actor.face.gaze,
       }}
-      handsInPockets
+      handsInPockets={handsInPockets}
       width={HYBRID3D_SVG_WIDTH}
       height={HYBRID3D_SVG_HEIGHT}
       showGroundShadow={false}
@@ -295,17 +298,18 @@ export const Hybrid25DCompositionView: React.FC<Hybrid25DCompositionViewProps> =
   });
 
   // 3. Bara cached SVG texture (skipped when hidden)
+  const baraHandsInPockets = !state.actors.bara.isSpeaking;
   const baraVisualState = useMemo(
     () => ({
       actorId: "bara" as const,
       width: HYBRID3D_SVG_WIDTH,
       height: HYBRID3D_SVG_HEIGHT,
       accessoryVariant: "none" as const,
-      handsInPockets: true,
+      handsInPockets: baraHandsInPockets,
       face: state.actors.bara.face,
       pose: state.actors.bara.pose,
     }),
-    [state.actors.bara.face, state.actors.bara.pose]
+    [baraHandsInPockets, state.actors.bara.face, state.actors.bara.pose]
   );
   const renderBaraSvg = useCallback(
     () => buildHybrid25DBaraRigElement(state.actors.bara),
