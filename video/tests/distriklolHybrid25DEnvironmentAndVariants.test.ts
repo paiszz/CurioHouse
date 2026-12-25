@@ -406,3 +406,122 @@ test("Increment 3.6M-G-H1: GuardPost & ShopWarung props sit inside 9:16 viewport
   assert.ok(warungTree.includes("prop-plastic-stool-right"));
   assert.ok(warungTree.includes("prop-warung-signboard"));
 });
+
+test("Increment 3.6M-G-H3E: Pak Kumis accessory alias compatibility ('penjual' -> 'pedagang')", () => {
+  // 1. Explicit alias 'penjual' resolves to canonical 'pedagang' without fallback
+  const aliasRes = resolvePakKumisAccessoryVariant("penjual");
+  assert.equal(aliasRes.variant, "pedagang");
+  assert.equal(aliasRes.spec.id, "pedagang");
+  assert.equal(aliasRes.usedVariantFallback, false);
+
+  const aliasTrimmedRes = resolvePakKumisAccessoryVariant("  Penjual  ");
+  assert.equal(aliasTrimmedRes.variant, "pedagang");
+  assert.equal(aliasTrimmedRes.usedVariantFallback, false);
+
+  // 2. Canonical 'pedagang' remains 'pedagang'
+  const pedagangRes = resolvePakKumisAccessoryVariant("pedagang");
+  assert.equal(pedagangRes.variant, "pedagang");
+  assert.equal(pedagangRes.usedVariantFallback, false);
+
+  // 3. Canonical 'satpam' remains 'satpam'
+  const satpamRes = resolvePakKumisAccessoryVariant("satpam");
+  assert.equal(satpamRes.variant, "satpam");
+  assert.equal(satpamRes.usedVariantFallback, false);
+
+  // 4. Unknown alias preserves deterministic fallback to 'satpam' with usedVariantFallback = true
+  const unknownRes = resolvePakKumisAccessoryVariant("kasir_tidak_dikenal");
+  assert.equal(unknownRes.variant, "satpam");
+  assert.equal(unknownRes.usedVariantFallback, true);
+
+  // 5 & 7. Real Ekko visibleActorAssets ('penjual') in shop_warung resolves Pak Kumis to 'pedagang'
+  // while Kiko and Bara remain completely unaffected
+  const baseWarung = createProductionPropsForLocation("Warung Kopi Distrik");
+  const dummyAsset = {
+    assetId: "base",
+    format: "svg" as const,
+    hasAlpha: false,
+    height: 768,
+    publicPath: "assets/distriklol/characters/pak_kumis/base.svg",
+    width: 512,
+  };
+  baseWarung.timeline[0].visibleActors = ["kiko", "pak_kumis", "bara"];
+  baseWarung.timeline[0].assets = {
+    characterId: "bara",
+    characterName: "Bara",
+    variantId: "datar",
+    accessoryId: null,
+    characterAsset: dummyAsset,
+    accessoryAsset: null,
+    usedCharacterFallback: false,
+    usedVariantFallback: false,
+    fallbackReasons: [],
+    visibleActorAssets: [
+      {
+        actorId: "kiko",
+        characterId: "kiko",
+        characterName: "Kiko",
+        variantId: "datar",
+        accessoryId: null,
+        characterAsset: dummyAsset,
+        accessoryAsset: null,
+        usedVariantFallback: false,
+        fallbackReasons: [],
+      },
+      {
+        actorId: "pak_kumis",
+        characterId: "pak_kumis",
+        characterName: "Pak Kumis",
+        variantId: "base",
+        accessoryId: "penjual",
+        characterAsset: dummyAsset,
+        accessoryAsset: null,
+        usedVariantFallback: false,
+        fallbackReasons: [],
+      },
+      {
+        actorId: "bara",
+        characterId: "bara",
+        characterName: "Bara",
+        variantId: "datar",
+        accessoryId: null,
+        characterAsset: dummyAsset,
+        accessoryAsset: null,
+        usedVariantFallback: false,
+        fallbackReasons: [],
+      },
+    ],
+  };
+
+  const warungState = buildHybrid25DFrameState(baseWarung, 15, 30);
+  assert.equal(warungState.environmentId, "shop_warung");
+  assert.equal(warungState.actors.pak_kumis.accessoryVariant, "pedagang");
+  assert.equal(warungState.actors.kiko.accessoryVariant, "none");
+  assert.equal(warungState.actors.bara.accessoryVariant, "none");
+  assert.equal(warungState.usedFallback, false);
+
+  // Direct SVG render with 'penjual' alias produces canonical pedagang markup
+  const markup = renderToStaticMarkup(
+    React.createElement(PakKumisHybridRigSvg, {
+      accessoryVariant: "penjual",
+      pose: NEUTRAL_POSE,
+      face: {
+        expression: "datar",
+        viseme: "REST",
+        jawOpen: 0,
+        blinkProgress: 0,
+        gaze: { x: 0, y: 0 },
+      },
+    })
+  );
+  assert.ok(markup.includes('data-pak-kumis-variant="pedagang"'));
+
+  // 6 & 7. guard_post with staged 'satpam' accessory remains 'satpam', Kiko/Bara unaffected
+  const baseGuard = createProductionPropsForLocation("Pos Satpam Distrik", "satpam");
+  baseGuard.timeline[0].visibleActors = ["kiko", "pak_kumis", "bara"];
+  const guardState = buildHybrid25DFrameState(baseGuard, 15, 30);
+  assert.equal(guardState.environmentId, "guard_post");
+  assert.equal(guardState.actors.pak_kumis.accessoryVariant, "satpam");
+  assert.equal(guardState.actors.kiko.accessoryVariant, "none");
+  assert.equal(guardState.actors.bara.accessoryVariant, "none");
+  assert.equal(guardState.usedFallback, false);
+});

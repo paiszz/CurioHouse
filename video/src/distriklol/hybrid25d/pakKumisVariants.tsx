@@ -110,9 +110,20 @@ function normalizeVariantToken(raw: unknown): string {
 }
 
 /**
+ * Explicit compatibility aliases from Ekko staged accessory asset IDs to
+ * canonical Hybrid 2.5D Pak Kumis variant IDs (Increment 3.6M-G-H3E).
+ */
+const PAK_KUMIS_VARIANT_ALIASES: Readonly<
+  Record<string, Exclude<PakKumisAccessoryVariant, "none">>
+> = {
+  penjual: "pedagang",
+};
+
+/**
  * Resolves a verified Pak Kumis accessory variant deterministically.
  * - Omitted (`null`/`undefined`/`""`): returns default `"satpam"` (`usedVariantFallback: false`).
- * - Known variant (`satpam`, `pak_rt`, `pedagang`, `bos`): returns matched variant (`usedVariantFallback: false`).
+ * - Known variant (`satpam`, `pak_rt`, `pedagang`, `bos`) or explicit alias (`penjual` -> `pedagang`):
+ *   returns matched canonical variant (`usedVariantFallback: false`).
  * - Unknown non-empty value: falls back deterministically to `"satpam"` (`usedVariantFallback: true`).
  */
 export function resolvePakKumisAccessoryVariant(
@@ -144,15 +155,16 @@ export function resolvePakKumisAccessoryVariant(
   }
 
   const normalized = normalizeVariantToken(trimmed);
+  const canonical = PAK_KUMIS_VARIANT_ALIASES[normalized] ?? normalized;
   if (
-    normalized === "satpam" ||
-    normalized === "pak_rt" ||
-    normalized === "pedagang" ||
-    normalized === "bos"
+    canonical === "satpam" ||
+    canonical === "pak_rt" ||
+    canonical === "pedagang" ||
+    canonical === "bos"
   ) {
     return {
-      variant: normalized,
-      spec: VARIANT_SPECS[normalized],
+      variant: canonical,
+      spec: VARIANT_SPECS[canonical],
       usedVariantFallback: false,
     };
   }
