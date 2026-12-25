@@ -54,6 +54,7 @@ from worker.src.marika.providers.base import (
     TtsSynthesisRequest,
     validate_synthesis_result,
 )
+from worker.src.marika.providers.edge_tts_adapter import is_no_audio_received_error
 from worker.src.marika.tts import TICKS_PER_SECOND, WordTimestamp
 from worker.src.marika.voice_direction import (
     ALLOWED_TURN_SPEAKERS,
@@ -63,8 +64,12 @@ from worker.src.marika.voice_direction import (
 from worker.src.temp_storage import safe_resolve_child_path
 
 DEFAULT_MAX_SEGMENT_RETRIES = 2  # Maks 2 retry tambahan (3 percobaan total)
-MAX_ALLOWED_SEGMENT_RETRIES = 2
+MAX_ALLOWED_SEGMENT_RETRIES = 3  # Batas atas eksplisit retry per segmen
 DEFAULT_RETRY_BACKOFF_BASE_SEC = 0.5
+DEFAULT_NO_AUDIO_BACKOFF_BASE_SEC = 1.0  # Exponential backoff base khusus NoAudioReceived
+MAX_RETRY_BACKOFF_SEC = 8.0
+DEFAULT_INTER_SEGMENT_PACING_SEC = 0.5  # Jeda aman antarsegmen untuk mencegah throttling burst
+MAX_INTER_SEGMENT_PACING_SEC = 5.0
 FINAL_DURATION_SANITY_TOLERANCE_SEC = 0.30  # Sanity check kasar; BUKAN pengganti validasi kata
 TICK_TO_SECOND_CONSISTENCY_EPSILON = 0.00015  # Toleransi pembulatan 4 desimal (0.0001s)
 WAV_STREAM_CHUNK_FRAMES = 16384  # 16384 frames * 4 bytes = 65536 bytes (64 KB)
@@ -792,8 +797,9 @@ class SegmentSynthesisOrchestrator:
     Jaminan:
     - Mengunci tepat 1 `provider_name` dan 1 `voice_id` untuk seluruh episode.
     - Tidak pernah mengembalikan hasil parsial.
-    - Retry maks `max_retries` (default 2, maks 2 -> total 3 percobaan) hanya untuk
-      `RetryableJobError` & `JobTimeoutError`; menghapus file attempt gagal segera.
+    - Pemilik tunggal (single owner) retry per segmen dengan batas eksplisit
+      (`max_retries <= MAX_ALLOWED_SEGMENT_RETRIES`), jeda pacing antarsegmen,
+      dan exponential backoff terukur khusus untuk `NoAudioReceived` transient.
     """
 
     def __init__(
@@ -802,16 +808,33 @@ class SegmentSynthesisOrchestrator:
         registry: TtsProviderRegistry,
         max_retries: int = DEFAULT_MAX_SEGMENT_RETRIES,
         retry_backoff_base_sec: float = DEFAULT_RETRY_BACKOFF_BASE_SEC,
+        inter_segment_pacing_sec: float = DEFAULT_INTER_SEGMENT_PACING_SEC,
         sleep_fn: Callable[[float], None] = time.sleep,
+        clock_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         if max_retries < 0 or max_retries > MAX_ALLOWED_SEGMENT_RETRIES:
             raise PermanentJobError(
                 f"max_retries must be between 0 and {MAX_ALLOWED_SEGMENT_RETRIES}."
             )
+        pacing = _require_finite_float(inter_segment_pacing_sec, "inter_segment_pacing_sec")
+        if pacing < 0.0 or pacing > MAX_INTER_SEGMENT_PACING_SEC:
+            raise PermanentJobError(
+                f"inter_segment_pacing_sec must be between 0.0 and {MAX_INTER_SEGMENT_PACING_SEC}."
+            )
         self._registry = registry
         self._max_retries = int(max_retries)
         self._retry_backoff_base_sec = max(0.0, float(retry_backoff_base_sec))
+        self._inter_segment_pacing_sec = pacing
         self._sleep_fn = sleep_fn
+        self._clock_fn = clock_fn
+
+    def _compute_retry_backoff_sec(self, exc: BaseException, attempt: int) -> float:
+        if self._retry_backoff_base_sec <= 0.0:
+            return 0.0
+        if is_no_audio_received_error(exc):
+            base = max(self._retry_backoff_base_sec, DEFAULT_NO_AUDIO_BACKOFF_BASE_SEC)
+            return min(MAX_RETRY_BACKOFF_SEC, base * (2 ** max(0, attempt - 1)))
+        return min(MAX_RETRY_BACKOFF_SEC, self._retry_backoff_base_sec * attempt)
 
     def synthesize_segments(
         self,
@@ -856,11 +879,19 @@ class SegmentSynthesisOrchestrator:
         segments_dir = safe_resolve_child_path(work_dir, "segments")
         segments_dir.mkdir(parents=True, exist_ok=True)
 
-        deadline = time.monotonic() + max(1.0, float(total_timeout_sec))
+        deadline = self._clock_fn() + max(1.0, float(total_timeout_sec))
         results: list[SynthesizedSegment] = []
 
-        for seg in segments:
+        for seg_pos, seg in enumerate(segments):
             _check_abort_signals(check_lease=check_lease, cancel_event=cancel_event)
+            if seg_pos > 0 and self._inter_segment_pacing_sec > 0.0:
+                remaining_for_pacing = deadline - self._clock_fn()
+                if remaining_for_pacing <= 0.0:
+                    raise JobTimeoutError(
+                        f"Total synthesis timeout exceeded before segment {seg.index}."
+                    )
+                self._sleep_fn(min(self._inter_segment_pacing_sec, remaining_for_pacing))
+                _check_abort_signals(check_lease=check_lease, cancel_event=cancel_event)
             validated_identity = adapter.validate_config(seg.voice_identity)
 
             max_attempts = 1 + self._max_retries
@@ -870,7 +901,7 @@ class SegmentSynthesisOrchestrator:
 
             for attempt in range(1, max_attempts + 1):
                 _check_abort_signals(check_lease=check_lease, cancel_event=cancel_event)
-                remaining_sec = deadline - time.monotonic()
+                remaining_sec = deadline - self._clock_fn()
                 if remaining_sec <= 0.0:
                     raise JobTimeoutError(
                         f"Total synthesis timeout exceeded before segment {seg.index}."
@@ -910,12 +941,24 @@ class SegmentSynthesisOrchestrator:
                                 f"Segment {seg.index} attempt {attempt}/{max_attempts} failed "
                                 f"({type(exc).__name__}); retrying..."
                             )
-                        backoff = self._retry_backoff_base_sec * attempt
+                        backoff = self._compute_retry_backoff_sec(exc, attempt)
                         if backoff > 0.0:
+                            remaining_for_backoff = deadline - self._clock_fn()
+                            if remaining_for_backoff <= 0.0:
+                                raise JobTimeoutError(
+                                    f"Total synthesis timeout exceeded before retry backoff for segment {seg.index}."
+                                ) from exc
                             _check_abort_signals(
                                 check_lease=check_lease, cancel_event=cancel_event
                             )
-                            self._sleep_fn(backoff)
+                            self._sleep_fn(min(backoff, remaining_for_backoff))
+                            _check_abort_signals(
+                                check_lease=check_lease, cancel_event=cancel_event
+                            )
+                            if deadline - self._clock_fn() <= 0.0:
+                                raise JobTimeoutError(
+                                    f"Total synthesis timeout exceeded after retry backoff for segment {seg.index}."
+                                ) from exc
                     else:
                         raise exc
                 except Exception as exc:

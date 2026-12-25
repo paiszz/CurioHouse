@@ -21,14 +21,16 @@ import asyncio
 import math
 import struct
 import tempfile
+import threading
 import unittest
 import wave
 from pathlib import Path
 from typing import Any
 
-from worker.src.errors import JobTimeoutError, RetryableJobError
+from worker.src.errors import JobTimeoutError, LeaseLostError, PermanentJobError, RetryableJobError
 from worker.src.marika.audio_assembly import (
     AudioAssembler,
+    MAX_ALLOWED_SEGMENT_RETRIES,
     SegmentSynthesisOrchestrator,
     TimestampReconstructor,
 )
@@ -40,6 +42,11 @@ from worker.src.marika.providers import (
     ProviderVoiceIdentity,
     TtsProviderRegistry,
     TtsSynthesisRequest,
+)
+from worker.src.marika.providers.edge_tts_adapter import (
+    DEFAULT_PROSODY_FALLBACK_DELAY_SEC,
+    MAX_PROSODY_FALLBACK_DELAY_SEC,
+    is_no_audio_received_error,
 )
 from worker.src.marika.storage_repo import DialogueTurn
 from worker.src.marika.tts import WordTimestamp
@@ -397,6 +404,302 @@ class EdgeTtsProsodyFallbackTests(unittest.TestCase):
                         ),
                     )
                 )
+
+    def test_13_transient_no_audio_retry_succeeds_with_exponential_backoff_and_pacing(self) -> None:
+        sleeps: list[float] = []
+        call_count = 0
+
+        def factory(**kwargs: Any) -> _FakeCommunicate:
+            nonlocal call_count
+            call_count += 1
+            # Attempt 1 (primary + neutral fallback = calls 1 & 2) both hit transient NoAudioReceived
+            # Attempt 2 (call 3, primary prosody) succeeds!
+            if call_count <= 2:
+                return _FakeCommunicate(error=NoAudioReceived("transient drop"))
+            return _FakeCommunicate(chunks=_valid_chunks(kwargs["text"]))
+
+        adapter = EdgeTtsAdapter(
+            communicate_factory=factory, fallback_delay_sec=0.35, sleep_fn=sleeps.append
+        )
+        registry = TtsProviderRegistry()
+        registry.register(adapter)
+        base_identity = resolve_provider_voice_identity(
+            channel_slug="distriklol",
+            provider_name=adapter.name,
+            legacy_db_voice_id="id-ID-ArdiNeural",
+            strict_channel=True,
+        )
+        plan = build_speaker_directed_plan(
+            dialogue_turns=(
+                DialogueTurn(speaker="kiko", text="Halo Pak Kumis!"),
+                DialogueTurn(speaker="pak_kumis", text="Halo juga Kiko!"),
+            ),
+            channel_slug="distriklol",
+            base_identity=base_identity,
+            capabilities=adapter.capabilities,
+        )
+        orch = SegmentSynthesisOrchestrator(
+            registry=registry,
+            max_retries=3,
+            retry_backoff_base_sec=0.5,
+            inter_segment_pacing_sec=0.5,
+            sleep_fn=sleeps.append,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            res = orch.synthesize_segments(plan, work_dir=Path(tmp))
+            # Verify no orphan failed attempt files remain
+            seg_files = list((Path(tmp) / "segments").glob("*"))
+            self.assertEqual(len(seg_files), 2)
+
+        self.assertEqual(len(res), 2)
+        self.assertEqual(res[0].attempts_used, 2)
+        self.assertFalse(res[0].synthesis.metadata["prosodyFallbackUsed"])
+        self.assertEqual(res[1].attempts_used, 1)
+        # Sleep sequence: 0.35 (fallback delay on attempt 1) -> 1.0 (exp backoff for NoAudioReceived) -> 0.5 (inter-segment pacing)
+        self.assertEqual(sleeps, [0.35, 1.0, 0.5])
+
+    def test_14_exponential_backoff_cap_and_retry_limit_validation(self) -> None:
+        sleeps: list[float] = []
+
+        def always_no_audio(**kwargs: Any) -> _FakeCommunicate:
+            return _FakeCommunicate(error=NoAudioReceived("persistent drop"))
+
+        adapter = EdgeTtsAdapter(
+            communicate_factory=always_no_audio, fallback_delay_sec=0.0, sleep_fn=sleeps.append
+        )
+        registry = TtsProviderRegistry()
+        registry.register(adapter)
+        base_identity = resolve_provider_voice_identity(
+            channel_slug="distriklol",
+            provider_name=adapter.name,
+            legacy_db_voice_id="id-ID-ArdiNeural",
+            strict_channel=True,
+        )
+        plan = build_speaker_directed_plan(
+            dialogue_turns=(DialogueTurn(speaker="kiko", text="Tes gagal."),),
+            channel_slug="distriklol",
+            base_identity=base_identity,
+            capabilities=adapter.capabilities,
+        )
+        orch = SegmentSynthesisOrchestrator(
+            registry=registry,
+            max_retries=3,
+            retry_backoff_base_sec=0.5,
+            inter_segment_pacing_sec=0.0,
+            sleep_fn=sleeps.append,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RetryableJobError):
+                orch.synthesize_segments(plan, work_dir=Path(tmp))
+            # All failed attempt files must be cleaned up
+            self.assertEqual(list((Path(tmp) / "segments").glob("*")), [])
+        # Exponential NoAudioReceived backoff: 1.0s, 2.0s, 4.0s
+        self.assertEqual(sleeps, [1.0, 2.0, 4.0])
+
+        # Bounds enforcement
+        with self.assertRaises(PermanentJobError):
+            SegmentSynthesisOrchestrator(
+                registry=registry, max_retries=MAX_ALLOWED_SEGMENT_RETRIES + 1
+            )
+        with self.assertRaises(PermanentJobError):
+            SegmentSynthesisOrchestrator(
+                registry=registry, inter_segment_pacing_sec=-0.1
+            )
+
+    def test_15_deadline_aware_backoff_deterministic_clock(self) -> None:
+        base_identity = resolve_provider_voice_identity(
+            channel_slug="distriklol",
+            provider_name=EDGE_TTS_PROVIDER_NAME,
+            legacy_db_voice_id="id-ID-ArdiNeural",
+            strict_channel=True,
+        )
+
+        # A. Deadline already expired before backoff -> immediate JobTimeoutError, 0 sleep, 0 retry
+        now = [100.0]
+        sleeps: list[float] = []
+        synth_calls = [0]
+
+        def factory_advance_past_deadline(**kwargs: Any) -> _FakeCommunicate:
+            synth_calls[0] += 1
+            now[0] += 2.0  # exceeds 1.0s total_timeout_sec
+            return _FakeCommunicate(error=NoAudioReceived("drop"))
+
+        adapter_a = EdgeTtsAdapter(
+            communicate_factory=factory_advance_past_deadline,
+            fallback_delay_sec=0.0,
+            sleep_fn=sleeps.append,
+        )
+        reg_a = TtsProviderRegistry()
+        reg_a.register(adapter_a)
+        plan = build_speaker_directed_plan(
+            dialogue_turns=(DialogueTurn(speaker="kiko", text="Tes timeout."),),
+            channel_slug="distriklol",
+            base_identity=base_identity,
+            capabilities=adapter_a.capabilities,
+        )
+        orch_a = SegmentSynthesisOrchestrator(
+            registry=reg_a,
+            max_retries=2,
+            retry_backoff_base_sec=0.5,
+            inter_segment_pacing_sec=0.0,
+            sleep_fn=lambda d: (sleeps.append(d), now.__setitem__(0, now[0] + d)),
+            clock_fn=lambda: now[0],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(JobTimeoutError):
+                orch_a.synthesize_segments(plan, work_dir=Path(tmp), total_timeout_sec=1.0)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(synth_calls[0], 2)  # Attempt 1 (primary + neutral fallback), 0 retry
+
+        # B. Remaining deadline (0.3s) shorter than backoff (1.0s) -> sleep clamped to 0.3s, 0 retry
+        now = [200.0]
+        sleeps = []
+        synth_calls = [0]
+
+        def factory_leave_03s(**kwargs: Any) -> _FakeCommunicate:
+            synth_calls[0] += 1
+            if synth_calls[0] == 1:
+                now[0] += 0.7  # leaves 0.3s out of 1.0s deadline
+            return _FakeCommunicate(error=NoAudioReceived("drop"))
+
+        adapter_b = EdgeTtsAdapter(
+            communicate_factory=factory_leave_03s,
+            fallback_delay_sec=0.0,
+            sleep_fn=sleeps.append,
+        )
+        reg_b = TtsProviderRegistry()
+        reg_b.register(adapter_b)
+        orch_b = SegmentSynthesisOrchestrator(
+            registry=reg_b,
+            max_retries=2,
+            retry_backoff_base_sec=0.5,
+            inter_segment_pacing_sec=0.0,
+            sleep_fn=lambda d: (sleeps.append(round(d, 4)), now.__setitem__(0, now[0] + d)),
+            clock_fn=lambda: now[0],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(JobTimeoutError):
+                orch_b.synthesize_segments(plan, work_dir=Path(tmp), total_timeout_sec=1.0)
+        self.assertEqual(sleeps, [0.3])
+        self.assertEqual(synth_calls[0], 2)  # No retry synthesis after deadline expires
+
+        # C. Deadline sufficient -> full 1.0s backoff, retry succeeds on attempt 2
+        now = [300.0]
+        sleeps = []
+        synth_calls = [0]
+
+        def factory_recover_attempt2(**kwargs: Any) -> _FakeCommunicate:
+            synth_calls[0] += 1
+            if synth_calls[0] <= 2:
+                return _FakeCommunicate(error=NoAudioReceived("transient"))
+            return _FakeCommunicate(chunks=_valid_chunks(kwargs["text"]))
+
+        adapter_c = EdgeTtsAdapter(
+            communicate_factory=factory_recover_attempt2,
+            fallback_delay_sec=0.0,
+            sleep_fn=sleeps.append,
+        )
+        reg_c = TtsProviderRegistry()
+        reg_c.register(adapter_c)
+        orch_c = SegmentSynthesisOrchestrator(
+            registry=reg_c,
+            max_retries=2,
+            retry_backoff_base_sec=0.5,
+            inter_segment_pacing_sec=0.0,
+            sleep_fn=lambda d: (sleeps.append(round(d, 4)), now.__setitem__(0, now[0] + d)),
+            clock_fn=lambda: now[0],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            res_c = orch_c.synthesize_segments(plan, work_dir=Path(tmp), total_timeout_sec=10.0)
+        self.assertEqual(sleeps, [1.0])
+        self.assertEqual(res_c[0].attempts_used, 2)
+
+        # D. Abort triggered during backoff sleep -> raises immediately after sleep, 0 retry
+        now = [400.0]
+        sleeps = []
+        synth_calls = [0]
+        cancel_ev = threading.Event()
+
+        def sleep_and_cancel(d: float) -> None:
+            sleeps.append(round(d, 4))
+            now[0] += d
+            cancel_ev.set()
+
+        adapter_d = EdgeTtsAdapter(
+            communicate_factory=lambda **kw: (
+                synth_calls.__setitem__(0, synth_calls[0] + 1),
+                _FakeCommunicate(error=NoAudioReceived("drop")),
+            )[1],
+            fallback_delay_sec=0.0,
+            sleep_fn=sleeps.append,
+        )
+        reg_d = TtsProviderRegistry()
+        reg_d.register(adapter_d)
+        orch_d = SegmentSynthesisOrchestrator(
+            registry=reg_d,
+            max_retries=2,
+            retry_backoff_base_sec=0.5,
+            inter_segment_pacing_sec=0.0,
+            sleep_fn=sleep_and_cancel,
+            clock_fn=lambda: now[0],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(JobTimeoutError):
+                orch_d.synthesize_segments(
+                    plan, work_dir=Path(tmp), total_timeout_sec=10.0, cancel_event=cancel_ev
+                )
+        self.assertEqual(sleeps, [1.0])
+        self.assertEqual(synth_calls[0], 2)  # No retry after abort
+
+    def test_16_fallback_delay_finite_validation(self) -> None:
+        # Reject NaN, +Inf, -Inf, and bool
+        for bad in (float("nan"), float("inf"), float("-inf"), True):
+            with self.assertRaises(PermanentJobError):
+                EdgeTtsAdapter(fallback_delay_sec=bad)  # type: ignore[arg-type]
+
+        # Clamp negative and above-max finite values; preserve default and normal values
+        self.assertEqual(EdgeTtsAdapter()._fallback_delay_sec, DEFAULT_PROSODY_FALLBACK_DELAY_SEC)
+        self.assertEqual(EdgeTtsAdapter(fallback_delay_sec=-2.5)._fallback_delay_sec, 0.0)
+        self.assertEqual(
+            EdgeTtsAdapter(fallback_delay_sec=9.0)._fallback_delay_sec,
+            MAX_PROSODY_FALLBACK_DELAY_SEC,
+        )
+        self.assertEqual(EdgeTtsAdapter(fallback_delay_sec=1.25)._fallback_delay_sec, 1.25)
+
+    def test_17_shared_bounded_no_audio_received_helper(self) -> None:
+        # 1. Direct error
+        direct = NoAudioReceived("direct")
+        self.assertTrue(is_no_audio_received_error(direct))
+
+        # 2. 1-hop wrapped error
+        wrapped = RetryableJobError("wrap1")
+        wrapped.__cause__ = direct
+        self.assertTrue(is_no_audio_received_error(wrapped))
+
+        # 3. Multi-hop nested error (within 5-hop bound)
+        e2 = RuntimeError("hop2")
+        e2.__cause__ = wrapped
+        e3 = RetryableJobError("hop3")
+        e3.__cause__ = e2
+        self.assertTrue(is_no_audio_received_error(e3))
+
+        # 4. Beyond 5-hop bound -> False
+        deep: BaseException = direct
+        for i in range(6):
+            nxt = RuntimeError(f"depth_{i}")
+            nxt.__cause__ = deep
+            deep = nxt
+        self.assertFalse(is_no_audio_received_error(deep))
+
+        # 5. Non-matching error
+        self.assertFalse(is_no_audio_received_error(ConnectionError("net")))
+
+        # 6. Circular __cause__ chain -> terminates safely with False
+        cyc_a = RuntimeError("a")
+        cyc_b = RuntimeError("b")
+        cyc_a.__cause__ = cyc_b
+        cyc_b.__cause__ = cyc_a
+        self.assertFalse(is_no_audio_received_error(cyc_a))
 
 
 if __name__ == "__main__":
