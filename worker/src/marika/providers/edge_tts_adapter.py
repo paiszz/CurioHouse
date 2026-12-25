@@ -6,7 +6,7 @@ perilaku produksi, format output audio, maupun struktur `WordBoundary` timestamp
 
 from __future__ import annotations
 
-from worker.src.errors import PermanentJobError
+from worker.src.errors import PermanentJobError, RetryableJobError
 from worker.src.marika.providers.base import (
     DEFAULT_TTS_PROVIDER_NAME,
     ProviderCapabilities,
@@ -22,6 +22,19 @@ from worker.src.marika.tts import (
 )
 
 EDGE_TTS_PROVIDER_NAME = DEFAULT_TTS_PROVIDER_NAME
+NEUTRAL_EDGE_TTS_RATE = "+0%"
+NEUTRAL_EDGE_TTS_PITCH = "+0Hz"
+
+
+def _is_neutral_prosody(rate: str, pitch: str) -> bool:
+    return rate in ("+0%", "-0%") and pitch in ("+0Hz", "-0Hz")
+
+
+def _is_no_audio_received_error(exc: BaseException) -> bool:
+    cause = exc.__cause__
+    if cause is not None and type(cause).__name__ == "NoAudioReceived":
+        return True
+    return type(exc).__name__ == "NoAudioReceived"
 
 # Daftar voice resmi Bahasa Indonesia yang didukung adapter Edge-TTS.
 EDGE_TTS_SUPPORTED_VOICES: frozenset[str] = frozenset(
@@ -68,21 +81,54 @@ class EdgeTtsAdapter:
         return validate_provider_voice_identity(identity, self.capabilities)
 
     def synthesize(self, request: TtsSynthesisRequest) -> ProviderSynthesisResult:
-        """Menjalankan sintesis Edge-TTS tervalidasi dan mengembalikan `ProviderSynthesisResult`."""
+        """Menjalankan sintesis Edge-TTS tervalidasi dan mengembalikan `ProviderSynthesisResult`.
+
+        Jika sintesis dengan prosody non-zero gagal spesifik dengan `NoAudioReceived`,
+        adapter mencoba tepat satu kali fallback aman ke prosody netral (`+0%`, `+0Hz`)
+        tanpa mengubah profil permanen maupun menyamarkan kegagalan lain.
+        """
         if not isinstance(request, TtsSynthesisRequest):
             raise PermanentJobError("Invalid TTS request: expected TtsSynthesisRequest.")
 
         validated_identity = self.validate_config(request.voice_identity)
+        requested_rate = validated_identity.rate
+        requested_pitch = validated_identity.pitch
+        effective_rate = requested_rate
+        effective_pitch = requested_pitch
+        prosody_fallback_used = False
+        prosody_fallback_reason: str | None = None
 
-        tts_res = synthesize_voiceover_edge_tts(
-            script_text=request.script_text,
-            output_path=request.output_path,
-            voice_id=validated_identity.voice_id,
-            rate=validated_identity.rate,
-            pitch=validated_identity.pitch,
-            timeout_sec=request.timeout_sec,
-            communicate_factory=self._communicate_factory,
-        )
+        try:
+            tts_res = synthesize_voiceover_edge_tts(
+                script_text=request.script_text,
+                output_path=request.output_path,
+                voice_id=validated_identity.voice_id,
+                rate=requested_rate,
+                pitch=requested_pitch,
+                timeout_sec=request.timeout_sec,
+                communicate_factory=self._communicate_factory,
+            )
+        except RetryableJobError as exc:
+            if (
+                _is_no_audio_received_error(exc)
+                and not _is_neutral_prosody(requested_rate, requested_pitch)
+            ):
+                request.output_path.unlink(missing_ok=True)
+                tts_res = synthesize_voiceover_edge_tts(
+                    script_text=request.script_text,
+                    output_path=request.output_path,
+                    voice_id=validated_identity.voice_id,
+                    rate=NEUTRAL_EDGE_TTS_RATE,
+                    pitch=NEUTRAL_EDGE_TTS_PITCH,
+                    timeout_sec=request.timeout_sec,
+                    communicate_factory=self._communicate_factory,
+                )
+                effective_rate = NEUTRAL_EDGE_TTS_RATE
+                effective_pitch = NEUTRAL_EDGE_TTS_PITCH
+                prosody_fallback_used = True
+                prosody_fallback_reason = "NoAudioReceived"
+            else:
+                raise
 
         result = ProviderSynthesisResult(
             audio_path=tts_res.voiceover_path,
@@ -92,8 +138,14 @@ class EdgeTtsAdapter:
             bytes_written=tts_res.bytes_written,
             metadata={
                 "profileId": validated_identity.profile_id,
-                "rate": validated_identity.rate,
-                "pitch": validated_identity.pitch,
+                "rate": effective_rate,
+                "pitch": effective_pitch,
+                "requestedRate": requested_rate,
+                "requestedPitch": requested_pitch,
+                "effectiveRate": effective_rate,
+                "effectivePitch": effective_pitch,
+                "prosodyFallbackUsed": prosody_fallback_used,
+                "prosodyFallbackReason": prosody_fallback_reason,
                 "channelSlug": validated_identity.channel_slug,
             },
         )
